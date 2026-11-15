@@ -95,7 +95,6 @@ dailyLife: # one is picked each morning and stays true all day
 - 经常看百合插画和色图。
 - 有的时候偶尔也玩一些黄油。
 - 前端框架又出新东西
-- 猫
 
 # Things I don't like
 
