@@ -91,6 +91,10 @@ web:
 
 backends:
   anthropic: { type: anthropic }
+  # Any server that speaks OpenAI's chat completions API. baseUrl goes up to the version, and apiKeyEnv names the variable in .env holding its key.
+  # A role's options are sent as extra fields of the request, such as temperature or reasoning_effort.
+  # If the server rejects response_format, add structured: json_object or none. If it rejects a system message after the chat, add trailingSystem: false.
+  # other: { type: openai-compatible, baseUrl: https://example.com/v1, apiKeyEnv: OTHER_API_KEY }
 
 # Each job picks its own model. Change a model here and no code needs to change.
 # `options` are passed straight to that backend.

@@ -4,7 +4,7 @@ import { chatOf, type Entry, entriesOf, type Filter, nextPair, ORIGINAL, pending
 import { SystemClock } from "../lib/clock.ts";
 import { costOf } from "../lib/cost.ts";
 import { Rng } from "../lib/rng.ts";
-import { BACKEND_FACTORIES } from "../llm/factories.ts";
+import { BACKEND_FACTORIES, missingKeys } from "../llm/factories.ts";
 import { FakeBackend } from "../llm/fake.ts";
 import { type BackendFactory, LlmRegistry } from "../llm/registry.ts";
 import { MemoryStore } from "../memory/store.ts";
@@ -103,12 +103,12 @@ async function run(): Promise<void> {
     if (candidates.length === 0) fail("No candidates. Add some under replay.candidates in config.");
     if (unknown.length > 0) fail(`Not in replay.candidates: ${unknown.join(", ")}`);
     const useFake = flag("fake");
-    if (!useFake && !process.env.ANTHROPIC_API_KEY && Object.values(config.backends).some((backend) => backend.type === "anthropic")) {
-        fail("ANTHROPIC_API_KEY is not set. Put it in .env, or pass --fake.");
-    }
+    const roles = Object.fromEntries(candidates.flatMap((name) => (config.replay.candidates[name] ? [[name, config.replay.candidates[name]]] : [])));
+    const missing = useFake ? [] : missingKeys({ backends: config.backends, roles }, process.env);
+    if (missing.length > 0) fail(`${missing.join(", ")} is not set. Put it in .env, pick other candidates with --only, or pass --fake.`);
     const fakeFactory: BackendFactory = () => new FakeBackend(() => JSON.stringify({ messages: ["（假的回复）"] }));
     const factories = useFake ? Object.fromEntries(Object.keys(BACKEND_FACTORIES).map((type) => [type, fakeFactory])) : BACKEND_FACTORIES;
-    const llm = new LlmRegistry({ backends: config.backends, roles: config.replay.candidates }, factories);
+    const llm = new LlmRegistry({ backends: config.backends, roles }, factories);
     const limit = numberOption("limit", 50);
     const maxUsd = numberOption("max-usd", 1);
     // The same fork twice, so the run picks exactly the captures the estimate was for.

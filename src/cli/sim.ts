@@ -11,7 +11,7 @@ import { DecisionTrace } from "../lib/trace.ts";
 import { createLinkOpener } from "../links/config.ts";
 import { LinkOpener } from "../links/open.ts";
 import { createEmbedder, NullEmbedder } from "../llm/embedder.ts";
-import { BACKEND_FACTORIES, createSearchBackend } from "../llm/factories.ts";
+import { BACKEND_FACTORIES, createSearchBackend, missingKeys } from "../llm/factories.ts";
 import { CannedLinkReader, FakeBackend } from "../llm/fake.ts";
 import { type BackendFactory, LlmRegistry, llmConfigSchema } from "../llm/registry.ts";
 import { MemoryStore } from "../memory/store.ts";
@@ -48,8 +48,9 @@ const { config, path: configPath } = loadConfig();
 const timezoneOverride = process.env.AKANEBOT_TIMEZONE || undefined;
 const persona = loadPersona(config.persona, timezoneOverride);
 
-if (!useFake && !process.env.ANTHROPIC_API_KEY && Object.values(config.backends).some((backend) => backend.type === "anthropic")) {
-    console.error("ANTHROPIC_API_KEY is not set. Put it in .env, or run `pnpm sim --fake` for canned replies.");
+const missing = useFake ? [] : missingKeys(config, process.env);
+if (missing.length > 0) {
+    console.error(`${missing.join(", ")} is not set. Put it in .env, or run \`pnpm sim --fake\` for canned replies.`);
     process.exit(1);
 }
 

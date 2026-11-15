@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { AnthropicLinkReader } from "../src/llm/anthropic.ts";
 import type { LlmResult } from "../src/llm/backend.ts";
+import { missingKeys } from "../src/llm/factories.ts";
 import { FakeBackend, type FakeResponse } from "../src/llm/fake.ts";
 import { LINK_INSTRUCTIONS, parseLinkReply } from "../src/llm/links.ts";
+import { OpenAiCompatibleBackend } from "../src/llm/openai-compatible.ts";
 import { LlmRegistry, llmConfigSchema } from "../src/llm/registry.ts";
 
 const signal = new AbortController().signal;
@@ -174,5 +176,134 @@ describe("parseLinkReply", () => {
         expect(parseLinkReply("EXPLICIT")).toEqual({ kind: "explicit" });
         expect(parseLinkReply("")).toEqual({ kind: "nothing" });
         expect(parseLinkReply("Sure! Here is the page.")).toEqual({ kind: "nothing" });
+    });
+});
+
+describe("OpenAiCompatibleBackend", () => {
+    const schema = z.object({ messages: z.array(z.string()) });
+
+    function backend(reply: unknown, status = 200, options: Partial<ConstructorParameters<typeof OpenAiCompatibleBackend>[0]> = {}) {
+        const sent: { url: string; headers: Record<string, string>; body: Record<string, unknown> }[] = [];
+        const stub = (async (url: string, init: RequestInit) => {
+            sent.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(init.body as string) });
+            return new Response(typeof reply === "string" ? reply : JSON.stringify(reply), { status });
+        }) as typeof fetch;
+        return {
+            sent,
+            llm: new OpenAiCompatibleBackend({ baseUrl: "https://example.test/v1/", apiKey: "key", model: "m", fetch: stub, ...options }),
+        };
+    }
+
+    function completion(content: string, finishReason = "stop") {
+        return {
+            choices: [{ finish_reason: finishReason, message: { role: "assistant", content } }],
+            usage: { prompt_tokens: 100, completion_tokens: 7, prompt_tokens_details: { cached_tokens: 60 } },
+        };
+    }
+
+    it("sends the instructions, the chat and the changing state, with the role's options as extra fields", async () => {
+        const { llm, sent } = backend(completion('{"messages":["hi"]}'));
+        const result = await llm.generate({ ...request, schema, options: { reasoning_effort: "low" } });
+        expect(result).toMatchObject({ kind: "ok", data: { messages: ["hi"] } });
+        expect(sent[0]?.url).toBe("https://example.test/v1/chat/completions");
+        expect(sent[0]?.headers.authorization).toBe("Bearer key");
+        expect(sent[0]?.body).toMatchObject({
+            model: "m",
+            max_tokens: 10,
+            reasoning_effort: "low",
+            response_format: { type: "json_schema", json_schema: { schema: { type: "object" } } },
+            messages: [
+                { role: "system", content: "s" },
+                { role: "user", content: "t" },
+                { role: "system", content: "v" },
+            ],
+        });
+    });
+
+    it("counts cached input apart from the rest", async () => {
+        const { llm } = backend(completion("hello"));
+        await expect(llm.generate({ ...request, options: {} })).resolves.toEqual({
+            kind: "ok",
+            text: "hello",
+            usage: { inputTokens: 40, cachedInputTokens: 60, outputTokens: 7 },
+        });
+    });
+
+    it("writes the schema and the changing state into the instructions for servers that take neither", async () => {
+        const { llm, sent } = backend(completion('```json\n{"messages":["hi"]}\n```'), 200, { structured: "none", trailingSystem: false });
+        await expect(llm.generate({ ...request, schema, options: {} })).resolves.toMatchObject({ kind: "ok", data: { messages: ["hi"] } });
+        const messages = sent[0]?.body.messages as { role: string; content: string }[];
+        expect(messages.map((message) => message.role)).toEqual(["system", "user"]);
+        expect(messages[0]?.content).toMatch(/^s\n\n.*JSON Schema.*\n\nv$/s);
+        expect(sent[0]?.body.response_format).toBeUndefined();
+    });
+
+    it("sends pictures before the chat, inline ones as data URLs", async () => {
+        const { llm, sent } = backend(completion("ok"));
+        const images = [
+            { url: "https://cdn.test/a.png", label: "[1]" },
+            { url: "unused", inline: { data: "QUJD", mediaType: "image/png" } },
+        ];
+        await llm.generate({ ...request, images, options: {} });
+        const messages = (sent[0]?.body.messages ?? []) as { content: unknown }[];
+        expect(messages[1]?.content).toEqual([
+            { type: "text", text: "[1]" },
+            { type: "image_url", image_url: { url: "https://cdn.test/a.png" } },
+            { type: "image_url", image_url: { url: "data:image/png;base64,QUJD" } },
+            { type: "text", text: "t" },
+        ]);
+    });
+
+    it("tells refusals and truncation from answers", async () => {
+        await expect(backend(completion("", "content_filter")).llm.generate({ ...request, options: {} })).resolves.toMatchObject({ kind: "refused" });
+        await expect(backend(completion("half", "length")).llm.generate({ ...request, options: {} })).resolves.toMatchObject({ kind: "truncated" });
+    });
+
+    it("turns failures into errors, retryable only when trying again could help", async () => {
+        const limited = await backend({ error: { message: "slow down" } }, 429).llm.generate({ ...request, options: {} });
+        expect(limited).toEqual({ kind: "error", retryable: true, detail: "429: slow down" });
+        await expect(backend({ error: { message: "bad key" } }, 401).llm.generate({ ...request, options: {} })).resolves.toMatchObject({
+            kind: "error",
+            retryable: false,
+        });
+        await expect(backend(completion("not json")).llm.generate({ ...request, schema, options: {} })).resolves.toMatchObject({
+            kind: "error",
+            retryable: false,
+        });
+        await expect(backend("<html>bad gateway</html>").llm.generate({ ...request, options: {} })).resolves.toMatchObject({
+            kind: "error",
+            retryable: true,
+        });
+    });
+
+    it("reports an aborted lease as aborted", async () => {
+        const controller = new AbortController();
+        controller.abort();
+        const stub = (async (_url: string, init: RequestInit) => {
+            init.signal?.throwIfAborted();
+            return new Response("{}");
+        }) as typeof fetch;
+        const llm = new OpenAiCompatibleBackend({ baseUrl: "https://example.test/v1", apiKey: "key", model: "m", fetch: stub });
+        await expect(llm.generate({ ...request, signal: controller.signal, options: {} })).resolves.toEqual({
+            kind: "error",
+            retryable: false,
+            detail: "aborted",
+        });
+    });
+});
+
+describe("missingKeys", () => {
+    const config = llmConfigSchema.parse({
+        backends: {
+            a: { type: "anthropic" },
+            b: { type: "openai-compatible", baseUrl: "https://example.test/v1", apiKeyEnv: "OTHER_KEY" },
+            unused: { type: "openai-compatible", baseUrl: "https://example.test/v1", apiKeyEnv: "UNUSED_KEY" },
+        },
+        roles: { reply: { backend: "a", model: "m", fallback: { backend: "b", model: "m" } } },
+    });
+
+    it("names the empty keys of the backends that roles use, fallbacks included", () => {
+        expect(missingKeys(config, {})).toEqual(["ANTHROPIC_API_KEY", "OTHER_KEY"]);
+        expect(missingKeys(config, { ANTHROPIC_API_KEY: "x", OTHER_KEY: "y" })).toEqual([]);
     });
 });

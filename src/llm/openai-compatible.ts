@@ -1,0 +1,181 @@
+// biome-ignore-all lint/style/useNamingConvention: these objects are the OpenAI chat completions wire format
+import { type ZodType, z } from "zod";
+import type { BackendCapabilities, LlmBackend, LlmRequest, LlmResult, Usage } from "./backend.ts";
+import type { BackendFactory } from "./registry.ts";
+
+const REQUEST_TIMEOUT_MS = 60_000;
+const ERROR_DETAIL_CHARS = 300;
+
+export const openAiCompatibleConfigSchema = z.looseObject({
+    /** Up to and including the version, like `https://example.com/v1`. `/chat/completions` is added to it. */
+    baseUrl: z.url(),
+    /** The name of the environment variable holding the key, so the key itself stays out of config. */
+    apiKeyEnv: z.string().min(1),
+    /** How a schema is asked for. Servers that reject `json_schema` get it written into the instructions instead. */
+    structured: z.enum(["json_schema", "json_object", "none"]).default("json_schema"),
+    /** False for servers that refuse a system message after the chat. The changing state then follows the instructions. */
+    trailingSystem: z.boolean().default(true),
+    vision: z.boolean().default(true),
+});
+
+export type OpenAiCompatibleOptions = {
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+    structured?: "json_schema" | "json_object" | "none";
+    trailingSystem?: boolean;
+    vision?: boolean;
+    fetch?: typeof fetch;
+};
+
+type Completion = {
+    choices?: { finish_reason?: string | null; message?: { content?: unknown; refusal?: unknown } }[];
+    usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } | null };
+};
+
+/**
+ * Any server that speaks OpenAI's chat completions API. A role's `options` are sent as extra fields of the request,
+ * so `temperature`, `reasoning_effort` and whatever else the server takes are set in config.
+ */
+export class OpenAiCompatibleBackend implements LlmBackend {
+    readonly capabilities: BackendCapabilities;
+    #url: string;
+    #apiKey: string;
+    #model: string;
+    #structured: "json_schema" | "json_object" | "none";
+    #fetch: typeof fetch;
+
+    constructor(options: OpenAiCompatibleOptions) {
+        this.#url = `${options.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+        this.#apiKey = options.apiKey;
+        this.#model = options.model;
+        this.#structured = options.structured ?? "json_schema";
+        this.#fetch = options.fetch ?? fetch;
+        this.capabilities = {
+            promptCache: false,
+            structured: this.#structured === "json_schema" ? "json_schema" : "none",
+            trailingSystem: options.trailingSystem ?? true,
+            vision: options.vision ?? true,
+        };
+    }
+
+    async generate<T>(request: LlmRequest<T>): Promise<LlmResult<T>> {
+        const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+        try {
+            const response = await this.#fetch(this.#url, {
+                method: "POST",
+                headers: { "content-type": "application/json", authorization: `Bearer ${this.#apiKey}` },
+                body: JSON.stringify(this.#body(request)),
+                signal: AbortSignal.any([request.signal, timeout]),
+            });
+            if (!response.ok) {
+                const status = response.status;
+                const retryable = status === 408 || status === 409 || status === 429 || status >= 500;
+                return { kind: "error", retryable, detail: `${status}: ${errorMessage(await response.text())}` };
+            }
+            return toResult((await response.json()) as Completion, request.schema);
+        } catch (error) {
+            if (request.signal.aborted) return { kind: "error", retryable: false, detail: "aborted" };
+            // Whatever else goes wrong here is the connection: a timeout, a dropped socket, or a body that isn't JSON.
+            return { kind: "error", retryable: true, detail: timeout.aborted ? "timed out" : String(error) };
+        }
+    }
+
+    #body<T>(request: LlmRequest<T>): Record<string, unknown> {
+        const jsonSchema = request.schema ? z.toJSONSchema(request.schema) : undefined;
+        const system = [
+            request.stable,
+            jsonSchema && this.#structured !== "json_schema"
+                ? `Answer with only a JSON object matching this JSON Schema, and nothing else:\n${JSON.stringify(jsonSchema)}`
+                : "",
+            this.capabilities.trailingSystem ? "" : request.volatile,
+        ].filter(Boolean);
+        const content = request.images?.length
+            ? [
+                  ...request.images.flatMap(({ url, label, inline }) => [
+                      ...(label ? [{ type: "text", text: label }] : []),
+                      { type: "image_url", image_url: { url: inline ? `data:${inline.mediaType};base64,${inline.data}` : url } },
+                  ]),
+                  { type: "text", text: request.transcript },
+              ]
+            : request.transcript;
+        const messages: unknown[] = [...(system.length > 0 ? [{ role: "system", content: system.join("\n\n") }] : []), { role: "user", content }];
+        if (this.capabilities.trailingSystem && request.volatile) messages.push({ role: "system", content: request.volatile });
+        const responseFormat =
+            jsonSchema && this.#structured === "json_schema"
+                ? { type: "json_schema", json_schema: { name: "response", schema: jsonSchema } }
+                : jsonSchema && this.#structured === "json_object"
+                  ? { type: "json_object" }
+                  : undefined;
+        return {
+            model: this.#model,
+            max_tokens: request.maxOutput,
+            ...(responseFormat ? { response_format: responseFormat } : {}),
+            ...request.options,
+            messages,
+        };
+    }
+}
+
+export const openAiCompatibleFactory: BackendFactory = (config, model) => {
+    const parsed = openAiCompatibleConfigSchema.parse(config);
+    const apiKey = process.env[parsed.apiKeyEnv];
+    if (!apiKey) throw new Error(`${parsed.apiKeyEnv} is not set. Add it to .env.`);
+    return new OpenAiCompatibleBackend({ ...parsed, apiKey, model });
+};
+
+function toResult<T>(completion: Completion, schema: ZodType<T> | undefined): LlmResult<T> {
+    const choice = completion.choices?.[0];
+    if (!choice) return { kind: "error", retryable: false, detail: "response had no choices" };
+    const usage = toUsage(completion.usage);
+    if (choice.finish_reason === "content_filter" || choice.message?.refusal) return { kind: "refused", usage };
+    if (choice.finish_reason === "length") return { kind: "truncated", usage };
+    const text = textOf(choice.message?.content);
+    if (!schema) return { kind: "ok", text, usage };
+    let raw: unknown;
+    try {
+        raw = JSON.parse(unfenced(text));
+    } catch {
+        return { kind: "error", retryable: false, detail: "structured response was not JSON" };
+    }
+    const parsed = schema.safeParse(raw);
+    if (!parsed.success) return { kind: "error", retryable: false, detail: `structured response failed its schema: ${parsed.error.message}` };
+    return { kind: "ok", text, data: parsed.data, usage };
+}
+
+/** Content is usually a string, but some servers send a list of parts. */
+function textOf(content: unknown): string {
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return "";
+    return content
+        .flatMap((part: { type?: unknown; text?: unknown }) => (part?.type === "text" && typeof part.text === "string" ? [part.text] : []))
+        .join("");
+}
+
+/** Models without real structured output like to wrap their JSON in a code fence. */
+function unfenced(text: string): string {
+    return (
+        text
+            .trim()
+            .match(/^```(?:json)?\s*([\s\S]*?)\s*```$/)?.[1]
+            ?.trim() ?? text
+    );
+}
+
+function toUsage(usage: Completion["usage"]): Usage {
+    // Unlike Anthropic's, the prompt count here includes what was read from cache.
+    const cached = usage?.prompt_tokens_details?.cached_tokens ?? 0;
+    return {
+        inputTokens: Math.max(0, (usage?.prompt_tokens ?? 0) - cached),
+        cachedInputTokens: cached,
+        outputTokens: usage?.completion_tokens ?? 0,
+    };
+}
+
+function errorMessage(body: string): string {
+    try {
+        const message = (JSON.parse(body) as { error?: { message?: unknown } }).error?.message;
+        if (typeof message === "string") return message.slice(0, ERROR_DETAIL_CHARS);
+    } catch {}
+    return body.slice(0, ERROR_DETAIL_CHARS);
+}
