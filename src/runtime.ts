@@ -34,6 +34,7 @@ import { type GateFeatures, gateFeaturesSchema, renderGateInstructions } from ".
 import { allAimedElsewhere, decideToRepeat, decideToSpeak, findFollowUp, findNamer, overruleMisaddress } from "./gate/policy.ts";
 import { findRepeatChain } from "./gate/repeat.ts";
 import { type DownloadResult, downloadImage, type ImageFetcher, linkedImage } from "./images/download.ts";
+import { fingerprint, fingerprintSavedImages, isSamePicture } from "./images/fingerprint.ts";
 import { type FrameSheet, frameSheet } from "./images/frames.ts";
 import { judgeImage } from "./images/keep.ts";
 import {
@@ -395,6 +396,8 @@ export class Runtime {
         );
         this.memory.start();
         this.#routine?.start();
+        // Pictures kept before fingerprints existed, so a re-encoded copy of one isn't kept again.
+        this.#inBackground(fingerprintSavedImages(this.memory.store).then(() => {}));
     }
 
     async stop(): Promise<void> {
@@ -1450,9 +1453,16 @@ export class Runtime {
             trace.record("image.skipped", { ...idFields, detail: { reason: "already_saved" } });
             return;
         }
+        const print = download.link === undefined ? await fingerprint(download.bytes) : undefined;
         const embedding = await embedder.embed(`${look.useFor} ${look.description}`, "passage");
         // They may have opted out while this was downloading, and nothing of theirs can be written after that.
         if (this.#state.isOptedOut(user)) return;
+        // Checked only now, with nothing left to wait for, so the same sticker posted twice in a row can't slip in twice.
+        // QQ re-encodes a sticker each time, so this catches what the hash above can't.
+        if (print && store.savedImageFingerprints().some((saved) => isSamePicture(saved.fingerprint, print))) {
+            trace.record("image.skipped", { ...idFields, detail: { reason: "looks_saved" } });
+            return;
+        }
         const id = store.saveImage({
             sha256: download.sha256,
             scope: key,
@@ -1467,6 +1477,7 @@ export class Runtime {
             embeddingModel: embedding ? embedder.modelId : null,
             savedAt: clock.now(),
             link: download.link,
+            fingerprint: print ?? "",
         });
         const trimmed = store.trimSavedImages(this.#persona.savedImages.maxKept);
         trace.record("image.saved", { ...idFields, detail: { id, mime: download.mime, size: download.bytes.length, trimmed } });

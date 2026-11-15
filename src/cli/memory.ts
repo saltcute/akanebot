@@ -1,5 +1,6 @@
 import { loadConfig } from "../config.ts";
 import { People } from "../control/people.ts";
+import { findDuplicates, fingerprintSavedImages } from "../images/fingerprint.ts";
 import { isShareable } from "../memory/reach.ts";
 import type { Memory } from "../memory/store.ts";
 import { MemoryStore } from "../memory/store.ts";
@@ -15,7 +16,8 @@ const USAGE = `Usage: pnpm memory [--sim] <command>
   forget-user <platform:id>     delete everything derived from a person, on all their linked accounts
   restore <id>                  undo a merge or archive
   images                        every picture she has saved
-  forget-image <id>             delete one saved picture so she can't send it`;
+  forget-image <id>             delete one saved picture so she can't send it
+  dedup-images [--dry-run]      delete pictures she saved more than once in a group, re-encoded or not`;
 
 const args = process.argv.slice(2);
 const useSim = args[0] === "--sim";
@@ -121,6 +123,19 @@ switch (command) {
     case "forget-image":
         console.log(store.deleteSavedImage(requireId(first)) ? "Deleted." : `No saved picture #${first}`);
         break;
+    case "dedup-images": {
+        const dryRun = first === "--dry-run";
+        const printed = await fingerprintSavedImages(store);
+        if (printed > 0) console.log(`Fingerprinted ${printed} older pictures.`);
+        const duplicates = findDuplicates(store.savedImageFingerprints());
+        for (const { id, sameAs } of duplicates) {
+            const image = store.savedImage(id);
+            console.log(`#${id} is the same picture as #${sameAs}${image ? `\n    ${image.description}` : ""}`);
+            if (!dryRun) store.deleteSavedImage(id);
+        }
+        console.log(`${duplicates.length} duplicates${dryRun ? " found, none deleted (--dry-run)" : " deleted"}.`);
+        break;
+    }
     default:
         console.log(USAGE);
 }

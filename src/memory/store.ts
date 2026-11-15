@@ -91,10 +91,12 @@ export type SavedImageDraft = {
     savedAt: number;
     /** Set when the picture is only a link, as Discord's GIF picker posts them. `bytes` is then empty. */
     link?: string | undefined;
+    /** What it looks like, from `src/images/fingerprint.ts`, so a re-encoded copy is known as the same picture. */
+    fingerprint?: string | undefined;
 };
 
 /** A saved picture without its bytes, which are only loaded to send it. */
-export type SavedImage = Omit<SavedImageDraft, "bytes" | "sha256" | "link"> & {
+export type SavedImage = Omit<SavedImageDraft, "bytes" | "sha256" | "link" | "fingerprint"> & {
     link: string | null;
     id: number;
     size: number;
@@ -229,7 +231,8 @@ CREATE TABLE IF NOT EXISTS relationships (
 CREATE TABLE IF NOT EXISTS savedImages (
     id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, scope TEXT NOT NULL, messageId TEXT NOT NULL, userKey TEXT NOT NULL,
     mime TEXT NOT NULL, bytes BLOB NOT NULL, description TEXT NOT NULL, useFor TEXT NOT NULL, appeal REAL NOT NULL,
-    embedding BLOB, embeddingModel TEXT, savedAt INTEGER NOT NULL, lastSentAt INTEGER, timesSent INTEGER NOT NULL DEFAULT 0, link TEXT
+    embedding BLOB, embeddingModel TEXT, savedAt INTEGER NOT NULL, lastSentAt INTEGER, timesSent INTEGER NOT NULL DEFAULT 0, link TEXT,
+    fingerprint TEXT
 );
 CREATE INDEX IF NOT EXISTS savedImagesUser ON savedImages (userKey, savedAt);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -301,6 +304,7 @@ export class MemoryStore {
         if (!memoryColumns.includes("reach")) this.#db.exec("ALTER TABLE memories ADD COLUMN reach TEXT NOT NULL DEFAULT 'group'");
         const imageColumns = this.#all<{ name: string }>("PRAGMA table_info(savedImages)").map((column) => column.name);
         if (!imageColumns.includes("link")) this.#db.exec("ALTER TABLE savedImages ADD COLUMN link TEXT");
+        if (!imageColumns.includes("fingerprint")) this.#db.exec("ALTER TABLE savedImages ADD COLUMN fingerprint TEXT");
     }
 
     setReactions(channel: string, messageId: string, reactions: readonly MessageReaction[]): void {
@@ -736,8 +740,8 @@ export class MemoryStore {
     /** Undefined if she already has this exact picture. */
     saveImage(draft: SavedImageDraft): number | undefined {
         const result = this.#run(
-            `INSERT OR IGNORE INTO savedImages (sha256, scope, messageId, userKey, mime, bytes, description, useFor, appeal, embedding, embeddingModel, savedAt, link)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT OR IGNORE INTO savedImages (sha256, scope, messageId, userKey, mime, bytes, description, useFor, appeal, embedding, embeddingModel, savedAt, link, fingerprint)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             draft.sha256,
             draft.scope,
             draft.messageId,
@@ -751,8 +755,23 @@ export class MemoryStore {
             draft.embedding ? draft.embeddingModel : null,
             draft.savedAt,
             draft.link ?? null,
+            draft.fingerprint ?? null,
         );
         return result.changes === 0 ? undefined : Number(result.lastInsertRowid);
+    }
+
+    /** Every saved picture that has a fingerprint, for telling a re-encoded copy from a new picture. */
+    savedImageFingerprints(): { id: number; scope: string; size: number; timesSent: number; fingerprint: string }[] {
+        return this.#all("SELECT id, scope, length(bytes) AS size, timesSent, fingerprint FROM savedImages WHERE fingerprint != '' ORDER BY id");
+    }
+
+    /** Pictures saved before fingerprints existed. Links have nothing to look at. */
+    unfingerprintedImages(): number[] {
+        return this.#all<{ id: number }>("SELECT id FROM savedImages WHERE fingerprint IS NULL AND link IS NULL ORDER BY id").map((row) => row.id);
+    }
+
+    setImageFingerprint(id: number, fingerprint: string): void {
+        this.#run("UPDATE savedImages SET fingerprint = ? WHERE id = ?", fingerprint, id);
     }
 
     /** Everything she has saved, with no image data. */

@@ -2,6 +2,7 @@ import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { People } from "../src/control/people.ts";
 import { downloadImage, type ImageFetcher, isImageSource, MAX_IMAGE_BYTES, sniffImageType } from "../src/images/download.ts";
+import { findDuplicates, fingerprint, fingerprintSavedImages, isSamePicture, type PrintedImage } from "../src/images/fingerprint.ts";
 import { frameSheet, pickFrames, sheetGrid } from "../src/images/frames.ts";
 import { canUseHere, offerChance } from "../src/images/offer.ts";
 import { shrinkImage } from "../src/images/shrink.ts";
@@ -269,5 +270,81 @@ describe("frameSheet", () => {
             .toBuffer();
         await expect(frameSheet(still, 300)).resolves.toBeUndefined();
         await expect(frameSheet(Uint8Array.of(1, 2, 3), 300)).resolves.toBeUndefined();
+    });
+});
+
+describe("fingerprints", () => {
+    /** A blocky picture of greys that differ from seed to seed, since a flat colour looks like every other flat colour. */
+    const pattern = (seed: number, size = 64) => {
+        const cells = 8;
+        const pixels = Buffer.alloc(size * size * 3);
+        for (let y = 0; y < size; y++) {
+            for (let x = 0; x < size; x++) {
+                const cell = Math.floor((y * cells) / size) * cells + Math.floor((x * cells) / size);
+                pixels.fill(((cell + 1) * (seed * 37 + 11) * 2654435761) % 251, (y * size + x) * 3, (y * size + x + 1) * 3);
+            }
+        }
+        return sharp(pixels, { raw: { width: size, height: size, channels: 3 } });
+    };
+    const still = async (seed: number) => fingerprint(await pattern(seed).png().toBuffer());
+    const animation = async (seeds: readonly number[], delay: number, size = 64) => {
+        const frames = await Promise.all(seeds.map((seed) => pattern(seed, size).png().toBuffer()));
+        return fingerprint(
+            await sharp(frames, { join: { animated: true } })
+                .gif({ delay: seeds.map(() => delay) })
+                .toBuffer(),
+        );
+    };
+    const same = (a: string | undefined, b: string | undefined) => isSamePicture(a ?? "", b ?? "");
+
+    it("knows a picture again after it's been resized and re-encoded", async () => {
+        const original = await still(1);
+        const copy = await fingerprint(await pattern(1, 64).resize(48).jpeg({ quality: 60 }).toBuffer());
+        expect(original).toBeDefined();
+        expect(same(original, copy)).toBe(true);
+        expect(same(original, await still(2))).toBe(false);
+    });
+
+    it("knows an animation again with some of its frames dropped", async () => {
+        const full = await animation([1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6], 50);
+        const thinned = await animation([1, 2, 3, 4, 5, 6], 100, 48);
+        expect(same(full, thinned)).toBe(true);
+    });
+
+    it("tells apart stickers that start the same and then do different things", async () => {
+        expect(same(await animation([1, 2, 3, 4, 5, 6], 100), await animation([1, 7, 8, 9, 10, 11], 100))).toBe(false);
+    });
+
+    it("has none for bytes that aren't a picture", async () => {
+        await expect(fingerprint(Uint8Array.of(1, 2, 3))).resolves.toBeUndefined();
+        expect(isSamePicture("", "")).toBe(false);
+    });
+
+    it("fingerprints pictures saved before fingerprints existed, once", async () => {
+        const store = new MemoryStore(":memory:");
+        const id = store.saveImage(draft({ bytes: await pattern(1).png().toBuffer() })) ?? 0;
+        store.saveImage(draft({ sha256: "b", bytes: Uint8Array.of(1, 2, 3) }));
+        store.saveImage(draft({ sha256: "c", bytes: new Uint8Array(), link: "https://tenor.com/view/cat-gif-1" }));
+        expect(await fingerprintSavedImages(store)).toBe(2);
+        expect(await fingerprintSavedImages(store)).toBe(0);
+        expect(store.savedImageFingerprints().map((image) => image.id)).toEqual([id]);
+    });
+
+    it("keeps the copy she has sent most, then the larger, and never merges across groups", async () => {
+        const print = (await still(1)) ?? "";
+        const image = (id: number, overrides: Partial<PrintedImage> = {}): PrintedImage => ({
+            id,
+            scope: "qq:1",
+            size: 100,
+            timesSent: 0,
+            fingerprint: print,
+            ...overrides,
+        });
+        expect(findDuplicates([image(1), image(2, { size: 500 }), image(3, { scope: "qq:2" })])).toEqual([{ id: 1, sameAs: 2 }]);
+        expect(findDuplicates([image(1), image(2, { size: 500 }), image(3, { timesSent: 1 })])).toEqual([
+            { id: 2, sameAs: 3 },
+            { id: 1, sameAs: 3 },
+        ]);
+        expect(findDuplicates([image(1), image(2, { fingerprint: (await still(2)) ?? "" })])).toEqual([]);
     });
 });

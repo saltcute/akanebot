@@ -12,7 +12,7 @@ const SHORTEST_DELAY_MS = 10;
 const DEFAULT_DELAY_MS = 100;
 
 /** How long each frame shows for, in milliseconds. */
-function frameDelays(pages: number, delay: readonly number[] | undefined): number[] {
+export function frameDelays(pages: number, delay: readonly number[] | undefined): number[] {
     return Array.from({ length: pages }, (_, index) => {
         const ms = delay?.[index] ?? 0;
         return ms > SHORTEST_DELAY_MS ? ms : DEFAULT_DELAY_MS;

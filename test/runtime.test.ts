@@ -1953,6 +1953,24 @@ describe("senses", () => {
                 expect(trace.ofKind("image.skipped").at(-1)?.detail).toMatchObject({ reason: "daily_quota" });
             });
 
+            it("doesn't keep a re-encoded copy of a picture she already has", async () => {
+                // Blocks of grey, since a flat colour looks like every other flat colour.
+                const pixels = Buffer.alloc(64 * 64 * 3);
+                for (let i = 0; i < 64 * 64; i++) pixels.fill(((Math.floor(i / 512) * 8 + Math.floor((i % 64) / 8)) * 97) % 251, i * 3, i * 3 + 3);
+                const picture = sharp(pixels, { raw: { width: 64, height: 64, channels: 3 } });
+                const copy = "https://x/copy.jpg";
+                const original = await picture.clone().png().toBuffer();
+                const reencoded = await picture.clone().resize(48).jpeg({ quality: 60 }).toBuffer();
+                const fetchImage: ImageFetcher = async (asked) => (asked === copy ? reencoded : original);
+                const { adapter, memoryStore, trace, settle } = await setup({ vision: liked, fetchImage });
+                adapter.say("alice", `[img:${url}]`);
+                await settle();
+                adapter.say("bob", `[img:${copy}]`);
+                await settle();
+                expect(memoryStore.savedImages()).toHaveLength(1);
+                expect(trace.ofKind("image.skipped").at(-1)?.detail).toMatchObject({ reason: "looks_saved" });
+            });
+
             it("carries on quietly if the download fails", async () => {
                 const failing: ImageFetcher = async () => {
                     throw new Error("expired");
