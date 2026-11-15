@@ -1,7 +1,9 @@
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "vite";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { CliAdapter } from "../src/adapters/cli.ts";
 import type { ChatMessage } from "../src/adapters/types.ts";
@@ -28,8 +30,18 @@ const CHANNEL_PATH = encodeURIComponent(CHANNEL);
 const ROLES = ["gate", "reply", "technical", "vision", "extract", "consolidate"];
 const EXTRACTION = JSON.stringify({ summary: "they talked about noodles", importance: 0.8, emotion: 0.2, memories: [] });
 
-const PUBLIC_DIRECTORY = new URL("../src/web/public/", import.meta.url);
-const PAGE_SCRIPTS = readdirSync(PUBLIC_DIRECTORY).filter((file) => file.endsWith(".js"));
+const PAGE_SOURCE = new URL("../src/web/page/", import.meta.url);
+const PAGE_SOURCES = readdirSync(PAGE_SOURCE).filter((file) => file.endsWith(".tsx"));
+/** The page is built once for every test here, into a directory of its own so a real build in src/web/dist is never touched. */
+const BUILT_PAGE = mkdtempSync(join(tmpdir(), "akanebot-page-"));
+
+beforeAll(async () => {
+    await build({
+        configFile: fileURLToPath(new URL("../src/web/vite.config.ts", import.meta.url)),
+        build: { outDir: BUILT_PAGE },
+        logLevel: "silent",
+    });
+}, 60_000);
 
 const running: WebServer[] = [];
 
@@ -98,6 +110,7 @@ async function setup(options: { people?: People; configView?: () => unknown } = 
         port: 0,
         onError: (message) => errors.push(message),
         configView: options.configView,
+        pageDirectory: pathToFileURL(`${BUILT_PAGE}/`),
     });
     running.push(server);
     const base = (await server.start()).replace(/\/$/, "");
@@ -135,26 +148,31 @@ describe("web console access", () => {
         expect(policy).toContain("default-src 'none'");
         expect(policy).toContain("script-src 'self'");
         expect(policy).not.toContain("unsafe-inline");
-        expect((await fetch(`${base}/app.js`)).status).toBe(200);
     });
 
-    it("serves every script the page is made of", async () => {
+    it("serves everything the built page asks for, and nothing inline", async () => {
         const { base } = await setup();
-        for (const script of PAGE_SCRIPTS) expect((await fetch(`${base}/${script}`)).status, script).toBe(200);
+        const page = await (await fetch(`${base}/`)).text();
+        const linked = [...page.matchAll(/(?:src|href)="([^"]+)"/g)].map((match) => match[1] ?? "");
+        expect(linked.some((path) => path.endsWith(".js"))).toBe(true);
+        for (const path of linked) expect((await fetch(`${base}${path}`)).status, path).toBe(200);
+        expect(page).not.toMatch(/<script(?![^>]*\ssrc=)[^>]*>/);
+        expect(page).not.toMatch(/<style|\sstyle=/);
     });
 
     it("serves only the known files", async () => {
         const { base } = await setup();
         expect((await fetch(`${base}/server.ts`)).status).toBe(404);
         expect((await fetch(`${base}/..%2fserver.ts`)).status).toBe(404);
-        expect((await fetch(`${base}/public/app.js`)).status).toBe(404);
+        expect((await fetch(`${base}/app.tsx`)).status).toBe(404);
+        expect((await fetch(`${base}/page/app.tsx`)).status).toBe(404);
     });
 
     it("never builds markup from strings in the browser", () => {
-        expect(PAGE_SCRIPTS).toContain("app.js");
-        for (const script of PAGE_SCRIPTS) {
-            expect(readFileSync(new URL(script, PUBLIC_DIRECTORY), "utf8"), script).not.toMatch(
-                /innerHTML|outerHTML|insertAdjacentHTML|document\.write/,
+        expect(PAGE_SOURCES).toContain("app.tsx");
+        for (const source of PAGE_SOURCES) {
+            expect(readFileSync(new URL(source, PAGE_SOURCE), "utf8"), source).not.toMatch(
+                /innerHTML|outerHTML|insertAdjacentHTML|document\.write|dangerouslySetInnerHTML/,
             );
         }
     });
@@ -789,6 +807,21 @@ describe("web console activity", () => {
         expect(await kinds("kind=body.away")).toEqual(["body.away"]);
         expect(await kinds(`channel=${CHANNEL_PATH}`)).toEqual(["body.expired"]);
         expect((await json("/api/trace")).kinds).toEqual(expect.arrayContaining(["body.away", "body.back", "body.expired"]));
+    });
+
+    it("carries on below the last event shown, even as newer ones arrive", async () => {
+        const { json, trace } = await setup();
+        const channel = { channel: "cli:elsewhere" };
+        const page = (query: string) => json(`/api/trace?channel=cli%3Aelsewhere&${query}`);
+        const kinds = (events: { kind: string }[]) => events.map((event) => event.kind);
+        for (const kind of ["body.a", "body.b", "body.c"]) trace.record(kind, channel);
+        const first = await page("limit=2");
+        expect(kinds(first.events)).toEqual(["body.c", "body.b"]);
+        expect(first.done).toBe(false);
+        trace.record("body.d", channel);
+        const rest = await page(`limit=2&before=${first.events[1].seq}`);
+        expect(kinds(rest.events)).toEqual(["body.a"]);
+        expect(rest.done).toBe(true);
     });
 
     it("rejects a bad limit", async () => {

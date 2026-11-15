@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 const ROOT = join(import.meta.dirname, "..");
 const SOURCE_FILES = readdirSync(join(ROOT, "src"), { recursive: true, encoding: "utf8" })
-    .filter((path) => path.endsWith(".ts"))
+    .filter((path) => /\.tsx?$/.test(path))
     .map((path) => join("src", path).replaceAll("\\", "/"));
 
 function violations(pattern: RegExp, allowed: (path: string) => boolean): string[] {
@@ -27,6 +27,7 @@ describe("architecture rules", () => {
 
     it("takes time and randomness only from the injected clock and RNG", () => {
         const ambient = /Date\.now\(|new Date\(\)|Math\.random\(|\bsetTimeout\(|\bsetInterval\(/;
-        expect(violations(ambient, (path) => path === "src/lib/clock.ts")).toEqual([]);
+        // The operator's page runs in a browser, where only display and polling need the time, and the bot's clock can't reach.
+        expect(violations(ambient, (path) => path === "src/lib/clock.ts" || path.startsWith("src/web/page/"))).toEqual([]);
     });
 });

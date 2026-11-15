@@ -1,0 +1,242 @@
+// Everything shown here can come from strangers in a chat, so text only ever enters the page as text nodes.
+
+import { type FunctionComponent, render } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { RuntimeStatus, StatusResponse, TraceEvent } from "../api-types.ts";
+import { activityTab } from "./activity.tsx";
+import { conversationsTab } from "./conversations.tsx";
+import { historyTab } from "./history.tsx";
+import { imagesTab } from "./images.tsx";
+import { memoriesTab } from "./memories.tsx";
+import { peopleTab } from "./people.tsx";
+import { settingsTab } from "./settings.tsx";
+import { statusTab } from "./status.tsx";
+import {
+    act,
+    api,
+    BODY_STATES,
+    confirm,
+    createStore,
+    Events,
+    errorMessage,
+    hooks,
+    Modals,
+    minutesLeft,
+    Pill,
+    session,
+    showModal,
+    tick,
+    useStore,
+} from "./ui.tsx";
+
+const POLL_MS = 3000;
+const TAB_KEY = "akanebot.tab";
+
+export type Tab = { label: string; view: FunctionComponent };
+
+const TABS = {
+    conversations: conversationsTab,
+    history: historyTab,
+    memories: memoriesTab,
+    images: imagesTab,
+    people: peopleTab,
+    status: statusTab,
+    activity: activityTab,
+    settings: settingsTab,
+} satisfies Record<string, Tab>;
+
+type TabId = keyof typeof TABS;
+
+/** What the bot last said about itself. Without a status, the sign-in form shows. */
+const shell = createStore<{ status: StatusResponse | undefined; error: string | undefined }>({ status: undefined, error: undefined });
+
+function signOut(error?: string): void {
+    session.clear();
+    shell.set({ status: undefined, error });
+}
+
+hooks.onUnauthorized = () => signOut();
+
+async function signIn(token: string): Promise<void> {
+    session.token = token;
+    try {
+        const response = await fetch("/api/status", { headers: { authorization: `Bearer ${token}` } });
+        if (!response.ok) throw new Error(response.status === 401 ? "That token isn't right." : "The server didn't respond properly.");
+        session.remember(token);
+        shell.set({ status: (await response.json()) as StatusResponse, error: undefined });
+    } catch (error) {
+        signOut(errorMessage(error));
+    }
+}
+
+async function refreshStatus(): Promise<void> {
+    const status = await api<StatusResponse>("/status");
+    shell.set((current) => ({ ...current, status }));
+}
+
+function Login({ error }: { error: string | undefined }) {
+    const input = useRef<HTMLInputElement>(null);
+    useEffect(() => input.current?.focus(), []);
+    const submit = (event: Event) => {
+        event.preventDefault();
+        signIn(input.current?.value.trim() ?? "");
+    };
+    return (
+        <div class="login">
+            <form onSubmit={submit}>
+                <h1>Akanebot Console</h1>
+                <p>Paste the token printed when the bot started, or your AKANEBOT_WEB_TOKEN.</p>
+                <input ref={input} type="password" autocomplete="current-password" required aria-label="Access token" placeholder="Access token" />
+                {error ? <div class="error">{error}</div> : undefined}
+                <button class="primary" type="submit">
+                    Sign in
+                </button>
+            </form>
+        </div>
+    );
+}
+
+/** The countdown only says when she's back if the routine is all that keeps her away. */
+function awayDetail(status: RuntimeStatus): string {
+    if (status.nextPhoneCheckInMs !== undefined && status.awayReasons.length === 1) return `${minutesLeft(status.nextPhoneCheckInMs)} min`;
+    return status.awayReasons.join(", ");
+}
+
+function SendingMode({ status: { shadowChannels, channels } }: { status: RuntimeStatus }) {
+    if (shadowChannels === 0) return <Pill tone="ok">Live</Pill>;
+    if (shadowChannels === channels) return <Pill tone="warn">Shadow, sends nothing</Pill>;
+    return <Pill tone="warn">{`Shadow in ${shadowChannels} of ${channels} groups`}</Pill>;
+}
+
+function control(action: "kill" | "resume", done: string): Promise<boolean> {
+    return act(async () => {
+        await api(`/control/${action}`, { method: "POST" });
+        await refreshStatus();
+    }, done);
+}
+
+async function stopEverywhere(): Promise<void> {
+    const agreed = await confirm({
+        title: "Stop everywhere?",
+        message: "She stops reading and replying in every channel. The bot stays connected, and Resume undoes this.",
+        action: "Stop everywhere",
+    });
+    if (agreed) control("kill", "Stopped everywhere");
+}
+
+function showAlerts(alerts: readonly TraceEvent[]): void {
+    showModal(() => (
+        <>
+            <h2>Recent alerts</h2>
+            <Events events={[...alerts].reverse()} />
+        </>
+    ));
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+    return (
+        <span>
+            {label} <b>{value}</b>
+        </span>
+    );
+}
+
+function Vitals({ status }: { status: StatusResponse }) {
+    const { spentTodayUsd, dailyBudgetUsd } = status.cost;
+    const body = BODY_STATES[status.body] ?? status.body;
+    const detail = awayDetail(status);
+    return (
+        <div class="vitals">
+            <Stat label="Now" value={detail ? `${body} (${detail})` : body} />
+            <Stat label="Battery" value={`${Math.round(status.battery * 100)}%`} />
+            <Stat label="Today" value={`$${spentTodayUsd.toFixed(2)} / $${dailyBudgetUsd.toFixed(2)}`} />
+            <SendingMode status={status} />
+            {status.alerts.length > 0 ? (
+                <button type="button" onClick={() => showAlerts(status.alerts)}>
+                    Alerts ({status.alerts.length})
+                </button>
+            ) : undefined}
+            {status.killed ? (
+                <button type="button" class="primary" onClick={() => control("resume", "Running again")}>
+                    Resume
+                </button>
+            ) : (
+                <button type="button" class="danger" onClick={stopEverywhere}>
+                    Stop everywhere
+                </button>
+            )}
+            <button type="button" onClick={() => signOut()}>
+                Sign out
+            </button>
+        </div>
+    );
+}
+
+function savedTab(): TabId {
+    const saved = sessionStorage.getItem(TAB_KEY);
+    return saved !== null && Object.hasOwn(TABS, saved) ? (saved as TabId) : "conversations";
+}
+
+function Console({ status }: { status: StatusResponse }) {
+    const [tab, setTab] = useState(savedTab);
+    const choose = (id: TabId) => {
+        sessionStorage.setItem(TAB_KEY, id);
+        setTab(id);
+    };
+    const View = TABS[tab].view;
+    return (
+        <div class="app">
+            <header class="top">
+                <div class="brand">{status.personaName}</div>
+                <nav aria-label="Tabs">
+                    <div class="tabs" role="tablist">
+                        {(Object.entries(TABS) as [TabId, Tab][]).map(([id, { label }]) => (
+                            <button type="button" key={id} role="tab" aria-selected={tab === id} onClick={() => choose(id)}>
+                                {label}
+                            </button>
+                        ))}
+                    </div>
+                </nav>
+                <Vitals status={status} />
+            </header>
+            {status.killed ? <div class="banner">Stopped everywhere. It isn't reading or replying until you resume.</div> : undefined}
+            <View key={tab} />
+        </div>
+    );
+}
+
+function App() {
+    const { status, error } = useStore(shell);
+    return (
+        <>
+            {status ? <Console status={status} /> : <Login error={error} />}
+            <Modals />
+        </>
+    );
+}
+
+async function poll(): Promise<void> {
+    if (!session.token || document.hidden || !shell.get().status) return;
+    try {
+        await refreshStatus();
+        tick.set((value) => value + 1);
+    } catch {
+        // The next poll tries again. A dropped connection shouldn't throw up an error every few seconds.
+    }
+}
+
+function start(): void {
+    const root = document.getElementById("root");
+    if (root) render(<App />, root);
+    const fromLink = new URLSearchParams(location.hash.slice(1)).get("token");
+    if (fromLink) {
+        // Kept out of the address bar and browser history once it has been read.
+        history.replaceState(null, "", location.pathname);
+        signIn(fromLink);
+    } else if (session.token) {
+        signIn(session.token);
+    }
+    setInterval(poll, POLL_MS);
+}
+
+start();

@@ -53,6 +53,9 @@ function diskStatus(running: AppConfig, path: string): DiskStatus {
 }
 
 /** `overrides` says what a run such as the simulator replaces, since the file then doesn't describe what's running. */
-export function createConfigView(config: AppConfig, path: string, overrides: readonly string[] = []): () => unknown {
+/** The running config as the operator's page receives it. */
+export type ConfigView = { path: string; overrides: readonly string[]; disk: DiskStatus; config: ReturnType<typeof describeConfig> };
+
+export function createConfigView(config: AppConfig, path: string, overrides: readonly string[] = []): () => ConfigView {
     return () => ({ path, overrides, disk: diskStatus(config, path), config: describeConfig(config) });
 }

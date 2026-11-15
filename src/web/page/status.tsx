@@ -1,0 +1,185 @@
+import type { ComponentChildren } from "preact";
+import { useEffect, useState } from "preact/hooks";
+import type { BodySnapshot } from "../api-types.ts";
+import type { Tab } from "./app.tsx";
+import { act, api, BODY_STATES, count, Facts, formatTime, minutesLeft, Pill, tick, useStore } from "./ui.tsx";
+
+const ACTIVITIES: Record<string, string> = { asleep: "Asleep", busy: "Busy with her day", free: "Free" };
+
+function Card({ title, children }: { title: string; children: ComponentChildren }) {
+    return (
+        <section class="card">
+            <h3>{title}</h3>
+            {children}
+        </section>
+    );
+}
+
+function percent(value: number): string {
+    return `${Math.round(value * 100)}%`;
+}
+
+function moodWord(mood: number): string {
+    if (mood > 0.5) return "Good";
+    if (mood < -0.5) return "Bad";
+    return "Ordinary";
+}
+
+function phoneCheckWait(ms: number): string {
+    const minutes = minutesLeft(ms);
+    return minutes <= 1 ? "Within a minute" : `In about ${minutes} minutes`;
+}
+
+function Now({ body }: { body: BodySnapshot }) {
+    return (
+        <Card title="Right now">
+            <Facts
+                rows={[
+                    ["Body", BODY_STATES[body.state] ?? body.state],
+                    ["Attending", body.attending?.name ?? "Nothing"],
+                    ["Away because", body.awayReasons.length > 0 ? body.awayReasons.join(", ") : "Not away"],
+                    ["Schedule", ACTIVITIES[body.activity] ?? body.activity],
+                    body.present !== undefined && ["Looking at chat", body.present ? "Yes" : "No"],
+                    body.nextPhoneCheckInMs !== undefined && ["Next phone check", phoneCheckWait(body.nextPhoneCheckInMs)],
+                ]}
+            />
+        </Card>
+    );
+}
+
+function Day({ body }: { body: BodySnapshot }) {
+    return (
+        <Card title="Today">
+            <Facts
+                rows={[
+                    ["Mood", `${moodWord(body.day.mood)} (${body.day.mood.toFixed(2)})`],
+                    ["Likelihood to join", `× ${body.day.joinFactor.toFixed(2)}`],
+                    ["Searches", `${body.searchesToday} of ${body.searchCap}`],
+                ]}
+            />
+            {body.day.notes.length > 0 ? (
+                <ul class="notes">
+                    {body.day.notes.map((note) => (
+                        <li key={note}>{note}</li>
+                    ))}
+                </ul>
+            ) : undefined}
+        </Card>
+    );
+}
+
+/** Holds what the operator is choosing, so a poll arriving mid-drag can't snap the slider back. */
+function Energy({ body, onChanged }: { body: BodySnapshot; onChanged: () => Promise<void> }) {
+    const [level, setLevel] = useState<number | undefined>(undefined);
+    const shown = level ?? body.battery;
+    const save = () =>
+        act(async () => {
+            await api("/body/battery", { method: "PUT", body: { level: shown } });
+            await onChanged();
+            setLevel(undefined);
+        }, "Saved");
+    return (
+        <Card title="Social battery">
+            <div class="range">
+                <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    aria-label="Social battery"
+                    value={shown}
+                    onInput={(event) => setLevel(Number(event.currentTarget.value))}
+                />
+                <output>{percent(shown)}</output>
+            </div>
+            <div class="actions">
+                <button type="button" onClick={save}>
+                    Set battery
+                </button>
+            </div>
+            <p class="meta">Refills by itself when her day rolls over.</p>
+        </Card>
+    );
+}
+
+function Guard({ body: { guard } }: { body: BodySnapshot }) {
+    return (
+        <Card title="Send limits">
+            <Facts
+                rows={[
+                    ["Rate tokens", `${guard.tokens} of ${guard.capacity}`],
+                    ["Most she may talk", percent(guard.maxShare)],
+                ]}
+            />
+            {guard.channels.map((channel) => (
+                <div class="source" key={channel.channel}>
+                    <b>{channel.name}</b> {channel.share > guard.maxShare ? <Pill tone="warn">Over the limit</Pill> : undefined}
+                    <p>{`${percent(channel.share)} of the last ${count(channel.sample, "message", "messages")}`}</p>
+                </div>
+            ))}
+        </Card>
+    );
+}
+
+function Spend({ body: { cost } }: { body: BodySnapshot }) {
+    return (
+        <Card title="Spend">
+            <Facts
+                rows={[
+                    ["Today", `$${cost.spentTodayUsd.toFixed(2)} of $${cost.dailyBudgetUsd.toFixed(2)}`],
+                    ["Since the bot last started", `$${cost.spentTotalUsd.toFixed(2)}`],
+                    cost.unpricedModels.length > 0 && ["No price set for", cost.unpricedModels.join(", ")],
+                ]}
+            />
+        </Card>
+    );
+}
+
+function Memory({ body: { memory, lastNight } }: { body: BodySnapshot }) {
+    return (
+        <Card title="Memory">
+            <Facts
+                rows={[
+                    ["Active", String(memory.active)],
+                    ["Archived", String(memory.archived)],
+                    ["Replaced", String(memory.replaced)],
+                    memory.unindexed > 0 && ["Not indexed", String(memory.unindexed)],
+                    ["Logged messages", String(memory.messages)],
+                    ["Last nightly run", lastNight.date ?? "Not yet"],
+                    lastNight.finishedAt !== undefined && ["Finished", formatTime(lastNight.finishedAt)],
+                    lastNight.report !== undefined && [
+                        "Result",
+                        Object.entries(lastNight.report)
+                            .map(([name, total]) => `${name} ${String(total)}`)
+                            .join(", "),
+                    ],
+                ]}
+            />
+        </Card>
+    );
+}
+
+function View() {
+    const polls = useStore(tick);
+    const [body, setBody] = useState<BodySnapshot | undefined>(undefined);
+    const load = async () => setBody(await api<BodySnapshot>("/body"));
+    // A new poll is the reason to fetch again.
+    useEffect(() => {
+        load().catch(() => {});
+    }, [polls]);
+    if (!body) return <main class="single" />;
+    return (
+        <main class="single">
+            <div class="cards">
+                <Now body={body} />
+                <Day body={body} />
+                <Energy body={body} onChanged={load} />
+                <Guard body={body} />
+                <Spend body={body} />
+                <Memory body={body} />
+            </div>
+        </main>
+    );
+}
+
+export const statusTab: Tab = { label: "Status", view: View };

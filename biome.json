@@ -7,7 +7,7 @@
     },
     "files": {
         "ignoreUnknown": false,
-        "includes": ["src/**/*", "test/**/*", "tools/**/*", "assets/**/*", ".vscode/**/*", "vite.config.ts"]
+        "includes": ["src/**/*", "!src/web/dist", "test/**/*", "tools/**/*", "assets/**/*", ".vscode/**/*", "vite.config.ts"]
     },
     "formatter": {
         "lineWidth": 150,

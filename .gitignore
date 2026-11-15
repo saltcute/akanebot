@@ -1,4 +1,6 @@
 node_modules/
+# The built operator page
+src/web/dist/
 coverage/
 
 # Secrets and local configuration

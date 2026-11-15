@@ -228,7 +228,7 @@ export type BodySnapshot = {
     searchCap: number;
     linksToday: number;
     linkCap: number;
-    guard: ReturnType<SendGuard["snapshot"]> & { channels: { channel: string; name: string; share: number; sample: number }[] };
+    guard: Omit<ReturnType<SendGuard["snapshot"]>, "channels"> & { channels: { channel: string; name: string; share: number; sample: number }[] };
     cost: ReturnType<CostMeter["summary"]>;
     memory: MemoryStats;
     lastNight: { date: string | undefined; finishedAt: number | undefined; report: Record<string, unknown> | undefined };
@@ -528,12 +528,20 @@ export class Runtime {
     }
 
     /** The most recent decisions since this process started, newest first. The caller chooses how much of each to show. */
-    recentTrace(query: { kind?: string | undefined; channel?: string | undefined; limit: number }): TraceEvent[] {
+    /** Newest first. `before` is the `seq` of the last event already shown. */
+    recentTrace(query: {
+        kind?: string | undefined;
+        channel?: string | undefined;
+        limit: number;
+        before?: number | undefined;
+    }): (TraceEvent & { seq: number })[] {
         return this.#options.trace
-            .all()
-            .filter((event) => (!query.kind || event.kind === query.kind) && (!query.channel || event.channel === query.channel))
-            .slice(-query.limit)
-            .reverse();
+            .newestFirst({
+                limit: query.limit,
+                before: query.before,
+                match: (event) => (!query.kind || event.kind === query.kind) && (!query.channel || event.channel === query.channel),
+            })
+            .map(({ seq, event }) => ({ ...event, seq }));
     }
 
     traceKinds(): string[] {

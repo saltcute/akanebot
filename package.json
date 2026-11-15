@@ -7,14 +7,15 @@
     "node": ">=24"
   },
   "scripts": {
-    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/main.ts",
+    "start": "pnpm build:web && node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/main.ts",
     "explain": "node --disable-warning=ExperimentalWarning src/cli/explain.ts",
-    "sim": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/cli/sim.ts",
+    "sim": "pnpm build:web && node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/cli/sim.ts",
     "memory": "node --disable-warning=ExperimentalWarning src/cli/memory.ts",
     "replay": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/cli/replay.ts",
+    "build:web": "vite build --config src/web/vite.config.ts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p src/web/page",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "check": "pnpm typecheck && pnpm lint && pnpm test"
@@ -30,7 +31,9 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.6",
     "@types/node": "^24.19.2",
+    "preact": "^10.29.8",
     "typescript": "^7.0.2",
+    "vite": "8.3.6",
     "vitest": "^5.1.0"
   }
 }

@@ -1,12 +1,15 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { extname, join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { MAX_MUTE_MINUTES } from "../control/admin.ts";
 import { isShareable } from "../memory/reach.ts";
 import type { MemoryView } from "../memory/store.ts";
 import type { Runtime } from "../runtime.ts";
+import type { ActivityPage, ImageEdit, MemoryDetail, MemoryItem } from "./api-types.ts";
 import { presentTraceEvent } from "./trace-view.ts";
 
 const MAX_BODY_BYTES = 64_000;
@@ -21,19 +24,37 @@ const DEFAULT_TRACE_EVENTS = 200;
 const MAX_IMAGE_DESCRIPTION_CHARS = 200;
 const MAX_IMAGE_USE_FOR_CHARS = 40;
 
-const ASSETS: ReadonlyMap<string, { file: string; type: string }> = new Map([
-    ["/", { file: "index.html", type: "text/html; charset=utf-8" }],
-    ["/app.js", { file: "app.js", type: "text/javascript; charset=utf-8" }],
-    ["/ui.js", { file: "ui.js", type: "text/javascript; charset=utf-8" }],
-    ["/dialogs.js", { file: "dialogs.js", type: "text/javascript; charset=utf-8" }],
-    ["/people.js", { file: "people.js", type: "text/javascript; charset=utf-8" }],
-    ["/status.js", { file: "status.js", type: "text/javascript; charset=utf-8" }],
-    ["/history.js", { file: "history.js", type: "text/javascript; charset=utf-8" }],
-    ["/images.js", { file: "images.js", type: "text/javascript; charset=utf-8" }],
-    ["/activity.js", { file: "activity.js", type: "text/javascript; charset=utf-8" }],
-    ["/settings.js", { file: "settings.js", type: "text/javascript; charset=utf-8" }],
-    ["/style.css", { file: "style.css", type: "text/css; charset=utf-8" }],
-]);
+/** Where `pnpm build:web` puts the page. */
+const BUILT_PAGE = new URL("./dist/", import.meta.url);
+
+/** Only these kinds of file are ever served from the build, each with its type. */
+const ASSET_TYPES: Readonly<Record<string, string>> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".woff2": "font/woff2",
+};
+
+/** Reads the built page once. Every file is served at exactly its own path, so nothing outside the build can be asked for. */
+function loadBuiltPage(directory: URL): Map<string, { content: Buffer; type: string }> {
+    const root = fileURLToPath(directory);
+    const assets = new Map<string, { content: Buffer; type: string }>();
+    let files: string[];
+    try {
+        files = readdirSync(root, { recursive: true, encoding: "utf8" });
+    } catch {
+        files = [];
+    }
+    for (const file of files) {
+        const type = ASSET_TYPES[extname(file)];
+        if (!type) continue;
+        const path = `/${file.split(sep).join("/")}`;
+        assets.set(path === "/index.html" ? "/" : path, { content: readFileSync(join(root, file)), type });
+    }
+    if (!assets.has("/")) throw new Error("The web page hasn't been built. Run pnpm build:web.");
+    return assets;
+}
 
 /** Chat text is written by strangers, so the page may only ever run its own script and talk to its own server. */
 const SECURITY_HEADERS = {
@@ -89,6 +110,7 @@ const traceQuerySchema = z.object({
     kind: z.string().min(1).optional(),
     channel: z.string().min(1).optional(),
     limit: z.coerce.number().int().min(1).max(MAX_TRACE_EVENTS).default(DEFAULT_TRACE_EVENTS),
+    before: z.coerce.number().int().min(0).optional(),
 });
 
 const standingSchema = z
@@ -128,6 +150,8 @@ export type WebServerOptions = {
     onError: (message: string) => void;
     /** What the running config looks like, made safe to display. */
     configView?: (() => unknown) | undefined;
+    /** The built page to serve, for tests. */
+    pageDirectory?: URL | undefined;
 };
 
 /** Uses the configured token, or makes one up for this run so the UI is never open by accident. */
@@ -146,16 +170,14 @@ export class WebServer {
     #options: WebServerOptions;
     #tokenDigest: Buffer;
     #routes: readonly Route[];
-    #assets = new Map<string, { content: Buffer; type: string }>();
+    #assets: ReadonlyMap<string, { content: Buffer; type: string }>;
     #server: Server | undefined;
 
     constructor(options: WebServerOptions) {
         this.#options = options;
         this.#tokenDigest = digest(options.token);
         this.#routes = buildRoutes(options.runtime, options.configView);
-        for (const [path, { file, type }] of ASSETS) {
-            this.#assets.set(path, { content: readFileSync(new URL(`./public/${file}`, import.meta.url)), type });
-        }
+        this.#assets = loadBuiltPage(options.pageDirectory ?? BUILT_PAGE);
     }
 
     /** Resolves with the address actually bound, which matters when the port is 0. */
@@ -262,7 +284,7 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
         return id;
     };
     const describeKey = (key: string | null): string | null => (key ? (store.stableNameOf(key) ?? key.replace(/^name:/, "")) : null);
-    const present = (memory: MemoryView) => ({
+    const present = (memory: MemoryView): MemoryItem => ({
         ...memory,
         scopeName: runtime.channelName(memory.scope) ?? memory.scope,
         shareable: isShareable(memory),
@@ -339,7 +361,7 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
                 const memory = store.view(id);
                 if (!memory) throw new HttpError(404, "No such memory");
                 const sources = store.sourcesOf(id).map((source) => ({ ...source, displayName: source.displayName ?? describeKey(source.speaker) }));
-                return { ...present(memory), sources };
+                return { ...present(memory), sources } satisfies MemoryDetail;
             },
         },
         {
@@ -414,7 +436,12 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
             method: "PATCH",
             path: /^\/api\/images\/(\d+)$/,
             handle: async (request) => {
-                await runtime.editSavedImage(imageId(request), imageEditSchema.parse(request.body));
+                const id = imageId(request);
+                await runtime.editSavedImage(id, imageEditSchema.parse(request.body));
+                // Answers with what was stored, which is flattened, so the page can show it without fetching the list again.
+                const saved = store.savedImage(id);
+                if (!saved) throw new HttpError(404, "No such picture");
+                return { description: saved.description, useFor: saved.useFor } satisfies ImageEdit;
             },
         },
         {
@@ -447,13 +474,15 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
                 const query = traceQuerySchema.parse(Object.fromEntries(request.query));
                 const events = runtime.recentTrace(query).map((event) => ({
                     ...presentTraceEvent(event),
+                    seq: event.seq,
                     channelName: event.channel ? (runtime.channelName(event.channel) ?? event.channel) : undefined,
                 }));
                 return {
                     events,
+                    done: events.length < query.limit,
                     kinds: runtime.traceKinds(),
                     channels: runtime.conversations().map(({ key, name }) => ({ key, name: name ?? key })),
-                };
+                } satisfies ActivityPage;
             },
         },
         { method: "GET", path: /^\/api\/persona$/, handle: () => runtime.persona },
