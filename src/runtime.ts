@@ -255,8 +255,9 @@ type ImageOffer = { offered: OfferedImage[]; declined?: Declined };
 const NO_OFFER: ImageOffer = { offered: [] };
 
 const GATE_MAX_OUTPUT = 600;
-const REPLY_MAX_OUTPUT = 2000;
-const TECHNICAL_MAX_OUTPUT = 4000;
+// Thinking counts against these, so they leave room for high effort. The answer itself is short.
+const REPLY_MAX_OUTPUT = 6000;
+const TECHNICAL_MAX_OUTPUT = 12000;
 const MAX_NEW_MESSAGES_READ = 15;
 const MAX_NOTIFICATIONS = 2;
 const ABANDON_AFTER_NEW_MESSAGES = 6;
