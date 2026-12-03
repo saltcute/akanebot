@@ -772,13 +772,13 @@ describe("web console activity", () => {
                     towardMe: "friendly",
                     topic: Secret,
                     lookUp: Secret,
-                    privateThought: Secret,
                     domain: Secret,
                     quickReaction: Secret,
                 },
             },
         });
         trace.record("memory.recall", { channel: CHANNEL, detail: { recalled: [{ id: 3, gist: Secret, score: 0.9, detailed: false }] } });
+        trace.record("reply.thought", { channel: CHANNEL, messageId: "m1", detail: { thought: Secret } });
         trace.record("send.sent", { channel: CHANNEL, messageId: "m2", detail: { text: Secret, mention: Secret } });
         trace.record("search.done", { channel: CHANNEL, detail: { query: Secret, note: Secret } });
         trace.record("alert", { detail: { reason: "memory_failed", error: Secret, message: Secret, detail: Secret } });

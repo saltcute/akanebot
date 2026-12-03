@@ -80,7 +80,7 @@ The machine has 6 CPU cores, 62 GB of RAM, and an RTX 3070 Ti (8 GB) or 3080 (10
 **Fit, by gate feature:**
 
 - Could be answered by Jev (11): `addressedToMe`, `interest`, `canFollow`, `someoneAlreadyAnswered`, `isTechnical`, `domain`, `difficulty`, `highStakes`, `towardMe`, `quickReaction`, `safeToRepeat`.
-- Can't be (3): `privateThought`, `lookUp`, `topic`. They're free text. On the 2026-11-09 trace `privateThought` was filled on all 89 decisions and feeds the reply prompt, and `lookUp` on 3. `topic` is only logged.
+- Can't be (3): `privateThought`, `lookUp`, `topic`. They're free text. On the 2026-11-09 trace `privateThought` was filled on all 89 decisions and feeds the reply prompt, and `lookUp` on 3. `topic` is only logged. (`privateThought` has since moved to the reply model, which writes it as the first field of its reply.)
 
 **Why not:**
 

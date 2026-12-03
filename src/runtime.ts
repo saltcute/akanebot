@@ -1110,7 +1110,7 @@ export class Runtime {
         const role = technical ? "technical" : "reply";
         const pictures = llm.canSee(role) ? choosePictures(window, firstNewIndex, features.aboutPicture, this.#options.picturesPerReply ?? 0) : [];
         const context = `${renderPeople(people)}${memories}${lookup}${renderSavedImages(offered)}`;
-        const volatile = renderReplyState({ now, persona, features, competence, addressed: talkedTo, situation });
+        const volatile = renderReplyState({ now, persona, competence, addressed: talkedTo, situation });
         const stable = renderReplyInstructions(persona);
         const fetched = await Promise.all(pictures.map(({ image }) => this.#fetched(channel.ref.platform, image)));
         const write = (shown: readonly ShownPicture[]) => {
@@ -1149,6 +1149,7 @@ export class Runtime {
             if (!lease.signal.aborted) this.#alert("reply_failed", { channel: key, ...describeFailure(result) });
             return;
         }
+        if (result.data.thought) trace.record("reply.thought", { channel: key, ...idField, detail: { thought: result.data.thought } });
         if (this.#options.captureReplies) {
             this.#captureReply(key, messageId, window, {
                 role,

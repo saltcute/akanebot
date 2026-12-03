@@ -40,7 +40,6 @@ const CANNED_GATE = JSON.stringify({
     safeToRepeat: true,
     aboutPicture: false,
     asksForPicture: false,
-    privateThought: "(fake backend)",
 });
 
 const useFake = process.argv.includes("--fake");

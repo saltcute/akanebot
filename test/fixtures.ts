@@ -42,7 +42,6 @@ export function features(overrides: Partial<GateFeatures> = {}): GateFeatures {
         safeToRepeat: true,
         aboutPicture: false,
         asksForPicture: false,
-        privateThought: "嗯",
         ...overrides,
     };
 }

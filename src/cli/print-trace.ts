@@ -33,13 +33,15 @@ export function printTraceEvent(event: TraceEvent): void {
         console.log(`  [didn't open a link] ${detail.reason}${detail.site ? ` (${detail.site})` : ""}`);
     } else if (event.kind === "send.shadow") {
         console.log(`  [would say] ${detail.text}`);
+    } else if (event.kind === "reply.thought") {
+        console.log(`  [thought] ${detail.thought}`);
     } else if (event.kind === "gate.decision") {
-        const features = detail.features as { topic: string; interest: number; difficulty: number; domain: string; privateThought: string };
+        const features = detail.features as { topic: string; interest: number; difficulty: number; domain: string };
         const chance = `${Math.round((detail.probability as number) * 100)}%`;
         console.log(
             `  [gate ${event.messageId}] ${detail.speak ? "SPEAK" : "stay quiet"} (chance ${chance}, ${detail.addressed ? "addressed" : "not addressed"}) ` +
                 `topic="${features.topic}" interest=${features.interest} mode=${detail.mode}${detail.slip ? "+slip" : ""} ` +
-                `${features.domain}/${features.difficulty} thought="${features.privateThought}"`,
+                `${features.domain}/${features.difficulty}`,
         );
     } else if (PLAIN_KINDS.has(event.kind)) {
         console.log(`  [${event.kind}] ${JSON.stringify(detail)}`);

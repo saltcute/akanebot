@@ -62,7 +62,7 @@ const TALKING_TO_IT: Partial<GateFeatures> = { addressedToMe: "yes" };
 function asMessages(respond: FakeResponder): FakeResponder {
     return (request) => {
         const response = respond(request);
-        return typeof response === "string" && !response.startsWith('{"messages"') ? JSON.stringify({ messages: [response] }) : response;
+        return typeof response === "string" && !/^\{"(messages|thought)"/.test(response) ? JSON.stringify({ messages: [response] }) : response;
     };
 }
 
@@ -172,6 +172,16 @@ describe("Runtime", () => {
         await settle();
         expect(adapter.sent.map((s) => s.text)).toEqual(["哈哈"]);
         expect(reply.calls[0]?.transcript).toContain("alice: 今天好冷");
+    });
+
+    it("writes its private thought in the reply call, traced and never sent", async () => {
+        const { adapter, gate, reply, trace, settle } = await setup({ reply: () => JSON.stringify({ thought: "又是这个", messages: ["哈哈"] }) });
+        adapter.say("alice", "今天好冷");
+        await settle();
+        expect(adapter.sent.map((s) => s.text)).toEqual(["哈哈"]);
+        expect(trace.ofKind("reply.thought").map((event) => event.detail?.thought)).toEqual(["又是这个"]);
+        expect(gate.calls[0]?.stable).not.toContain("privately");
+        expect(reply.calls[0]?.stable).toContain("thought field");
     });
 
     it("sends each output line as a separate message", async () => {
