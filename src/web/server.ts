@@ -119,6 +119,8 @@ const standingSchema = z
 
 const batterySchema = z.strictObject({ level: z.number().min(0).max(1) });
 
+const moodSchema = z.strictObject({ mood: z.number().min(-1).max(1) });
+
 class HttpError extends Error {
     readonly status: number;
 
@@ -502,6 +504,14 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
                 runtime.setBattery(batterySchema.parse(request.body).level);
             },
         },
+        {
+            method: "PUT",
+            path: /^\/api\/body\/mood$/,
+            handle: (request) => {
+                runtime.setMood(moodSchema.parse(request.body).mood);
+            },
+        },
+        { method: "DELETE", path: /^\/api\/body\/mood$/, handle: () => runtime.clearMood() },
         { method: "GET", path: /^\/api\/people$/, handle: () => ({ people: runtime.roster() }) },
         {
             method: "GET",

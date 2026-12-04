@@ -698,6 +698,17 @@ describe("dayState", () => {
         expect(dayState(persona, at("2026-11-05T01:00:00Z")).notes.join()).toContain("sleepy");
     });
 
+    it("takes a set mood without changing the rest of the day", () => {
+        const noon = at("2026-11-04T15:00:00Z");
+        const rolled = dayState(persona, noon);
+        const set = dayState(persona, noon, -0.9);
+        expect(set).toMatchObject({ mood: -0.9, moodSet: true });
+        expect(rolled.moodSet).toBe(false);
+        expect(set.notes[0]).toBe(rolled.notes[0]);
+        expect(set.notes.join()).toContain("bad mood");
+        expect(set.joinFactor).toBeLessThan(dayState(persona, noon, 0.9).joinFactor);
+    });
+
     it("joins in less when groggy", () => {
         const morning = dayState(persona, at("2026-11-04T09:00:00Z")).joinFactor;
         const afternoon = dayState(persona, at("2026-11-04T15:00:00Z")).joinFactor;

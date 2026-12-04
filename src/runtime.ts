@@ -508,7 +508,7 @@ export class Runtime {
             activity: isAsleep(persona, now) ? "asleep" : busyPeriod(persona, now) ? "busy" : "free",
             present: this.#routine?.present,
             nextPhoneCheckInMs: this.#routine?.nextPhoneCheckInMs,
-            day: dayState(persona, now),
+            day: dayState(persona, now, this.vitals.moodSet()),
             battery: this.vitals.battery(),
             searchesToday: this.vitals.searchesToday(),
             searchCap: persona.search.dailyCap,
@@ -747,6 +747,18 @@ export class Runtime {
     setBattery(level: number): void {
         this.vitals.setBattery(level);
         this.#options.trace.record("control.web", { detail: { action: "set_battery", level } });
+    }
+
+    /** Replaces today's rolled mood until midnight. */
+    setMood(mood: number): void {
+        this.vitals.setMood(mood);
+        this.#options.trace.record("control.web", { detail: { action: "set_mood", mood } });
+    }
+
+    /** Goes back to today's roll. */
+    clearMood(): void {
+        this.vitals.setMood(undefined);
+        this.#options.trace.record("control.web", { detail: { action: "clear_mood" } });
     }
 
     /** What the chat command does: she stops reading them and everything derived from them goes. Returns how many memories went. */
@@ -1005,7 +1017,7 @@ export class Runtime {
         const store = this.memory.store;
         const mentioned = lease.candidate.priority >= ADDRESSED_PRIORITY;
         const ignoreKey = `${key}|${askerKey}`;
-        const day = dayState(persona, now);
+        const day = dayState(persona, now, this.vitals.moodSet());
         const battery = this.vitals.battery();
         const competence = assessCompetence(features, persona, this.#competenceRng);
         const speakContext = {

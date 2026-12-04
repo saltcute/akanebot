@@ -542,6 +542,18 @@ label.field textarea {
     padding: 0;
 }
 
+/* A fixed width, so the slider beside it doesn't resize as the readout changes. */
+.range output {
+    flex: none;
+    width: 5ch;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.range output.wide {
+    width: 16ch;
+}
+
 .facts {
     display: grid;
     grid-template-columns: max-content minmax(0, 1fr);

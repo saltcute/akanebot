@@ -677,6 +677,31 @@ describe("web console status", () => {
         expect(errors).toEqual([]);
     });
 
+    it("sets her mood for the rest of the day, audits it, and goes back to the roll", async () => {
+        const { runtime, json, trace, clock } = await setup();
+        const rolled = (await json("/api/body")).day.mood;
+        await json("/api/body/mood", { method: "PUT", body: JSON.stringify({ mood: 0.8 }) });
+        expect((await json("/api/body")).day).toMatchObject({ mood: 0.8, moodSet: true });
+        expect(runtime.bodySnapshot().day.notes.join()).toContain("good mood");
+        expect(trace.ofKind("control.web").at(-1)?.detail).toEqual({ action: "set_mood", mood: 0.8 });
+
+        await json("/api/body/mood", { method: "DELETE" });
+        expect((await json("/api/body")).day).toMatchObject({ mood: rolled, moodSet: false });
+        expect(trace.ofKind("control.web").at(-1)?.detail).toEqual({ action: "clear_mood" });
+
+        await json("/api/body/mood", { method: "PUT", body: JSON.stringify({ mood: -0.9 }) });
+        await clock.advance(24 * 3_600_000);
+        expect((await json("/api/body")).day.moodSet).toBe(false);
+    });
+
+    it("rejects a mood out of range", async () => {
+        const { call, errors } = await setup();
+        for (const body of [{ mood: 1.5 }, { mood: -2 }, {}, { mood: "happy" }]) {
+            expect((await call("/api/body/mood", { method: "PUT", body: JSON.stringify(body) })).status).toBe(400);
+        }
+        expect(errors).toEqual([]);
+    });
+
     it("doesn't use up anything by being looked at", async () => {
         const { json, clock } = await setup();
         await clock.advance(1000);

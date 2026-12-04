@@ -47,12 +47,21 @@ function Now({ body }: { body: BodySnapshot }) {
     );
 }
 
-function Day({ body }: { body: BodySnapshot }) {
+/** Holds what the operator is choosing, so a poll arriving mid-drag can't snap the slider back. */
+function Day({ body, onChanged }: { body: BodySnapshot; onChanged: () => Promise<void> }) {
+    const [mood, setMood] = useState<number | undefined>(undefined);
+    const shown = mood ?? body.day.mood;
+    const change = (work: () => Promise<unknown>) =>
+        act(async () => {
+            await work();
+            await onChanged();
+            setMood(undefined);
+        }, "Saved");
     return (
         <Card title="Today">
             <Facts
                 rows={[
-                    ["Mood", `${moodWord(body.day.mood)} (${body.day.mood.toFixed(2)})`],
+                    ["Mood", `${moodWord(body.day.mood)} (${body.day.mood.toFixed(2)})${body.day.moodSet ? ", set by you" : ""}`],
                     ["Likelihood to join", `× ${body.day.joinFactor.toFixed(2)}`],
                     ["Searches", `${body.searchesToday} of ${body.searchCap}`],
                 ]}
@@ -64,6 +73,29 @@ function Day({ body }: { body: BodySnapshot }) {
                     ))}
                 </ul>
             ) : undefined}
+            <div class="range">
+                <input
+                    type="range"
+                    min="-1"
+                    max="1"
+                    step="0.01"
+                    aria-label="Mood"
+                    value={shown}
+                    onInput={(event) => setMood(Number(event.currentTarget.value))}
+                />
+                <output class="wide">{`${moodWord(shown)} (${shown.toFixed(2)})`}</output>
+            </div>
+            <div class="actions">
+                <button type="button" onClick={() => change(() => api("/body/mood", { method: "PUT", body: { mood: shown } }))}>
+                    Set mood
+                </button>
+                {body.day.moodSet ? (
+                    <button type="button" onClick={() => change(() => api("/body/mood", { method: "DELETE" }))}>
+                        Back to today's roll
+                    </button>
+                ) : undefined}
+            </div>
+            <p class="meta">Lasts until midnight, when she rolls a new one.</p>
         </Card>
     );
 }
@@ -172,7 +204,7 @@ function View() {
         <main class="single">
             <div class="cards">
                 <Now body={body} />
-                <Day body={body} />
+                <Day body={body} onChanged={load} />
                 <Energy body={body} onChanged={load} />
                 <Guard body={body} />
                 <Spend body={body} />

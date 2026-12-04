@@ -7,6 +7,8 @@ export type DayState = {
     notes: string[];
     /** From -1 (a bad day) to 1 (a good one). */
     mood: number;
+    /** Whether an operator set today's mood instead of the roll. */
+    moodSet: boolean;
     /** Multiplies how likely it is to join a conversation. */
     joinFactor: number;
 };
@@ -14,11 +16,15 @@ export type DayState = {
 const SLEEPY_WITHIN_MINUTES = 60;
 const GROGGY_WITHIN_MINUTES = 60;
 
-/** How today is going. Seeded by the date, so it's the same all day and survives restarts. */
-export function dayState(persona: Persona, now: number): DayState {
+/**
+ * How today is going. Seeded by the date, so it's the same all day and survives restarts.
+ * An operator's mood replaces the roll, which is still made so the rest of the day comes out the same.
+ */
+export function dayState(persona: Persona, now: number, setMood?: number): DayState {
     const { date, weekend } = localTime(now, persona.timezone);
     const rng = new Rng(`${persona.name}/${date}`);
-    const mood = rng.between(-1, 1);
+    const rolled = rng.between(-1, 1);
+    const mood = setMood ?? rolled;
     const notes: string[] = [];
     let joinFactor = 1 + mood * 0.25;
 
@@ -35,5 +41,5 @@ export function dayState(persona: Persona, now: number): DayState {
         notes.push("You're getting sleepy.");
         joinFactor *= 0.7;
     }
-    return { notes, mood, joinFactor };
+    return { notes, mood, moodSet: setMood !== undefined, joinFactor };
 }
