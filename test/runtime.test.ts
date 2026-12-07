@@ -229,6 +229,23 @@ describe("Runtime", () => {
         expect(trace.ofKind("gate.decision")[0]?.detail).toMatchObject({ speak: false, probability: 0 });
     });
 
+    it("quote-replies a question someone else spoke after before it read it", async () => {
+        const { adapter, settle } = await setup({});
+        const asked = adapter.say("alice", "@小茜 在吗");
+        adapter.say("bob", "今天好冷");
+        await settle();
+        expect(adapter.sent[0]?.replyToMessageId).toBe(asked);
+    });
+
+    it("doesn't quote a message nobody else has spoken after", async () => {
+        const { adapter, settle } = await setup({});
+        adapter.say("alice", "@小茜 在吗");
+        adapter.say("alice", "问个事");
+        await settle();
+        expect(adapter.sent[0]?.text).toBeDefined();
+        expect(adapter.sent[0]?.replyToMessageId).toBeUndefined();
+    });
+
     it("notifies someone in the conversation when it writes their @name", async () => {
         const { adapter, trace, settle } = await setup({ reply: () => "@alice 你说呢" });
         adapter.say("alice", "@小茜 在吗");
@@ -1125,6 +1142,24 @@ describe("living like a person", () => {
             for (let i = 0; i < 6; i++) adapter.say("bob", `水 ${i}`);
             await clock.advance(30_000);
             expect(adapter.sent[0]?.replyToMessageId).toBe(asked);
+        });
+
+        it("quote-replies as soon as one other person speaks while it types", async () => {
+            const { adapter, clock } = await setup({ pacing });
+            const asked = adapter.say("alice", "@小茜 问题");
+            await clock.advance(1500);
+            adapter.say("bob", "另一件事");
+            await clock.advance(30_000);
+            expect(adapter.sent[0]?.replyToMessageId).toBe(asked);
+        });
+
+        it("quote-replies when joining in, too, once someone else has spoken", async () => {
+            const { adapter, clock } = await setup({ pacing, persona: { talkativeness: 1 }, gate: { addressedToMe: "no", interest: 1 } });
+            const said = adapter.say("alice", "话题 A");
+            await clock.advance(1500);
+            adapter.say("bob", "话题 B");
+            await clock.advance(30_000);
+            expect(adapter.sent[0]?.replyToMessageId).toBe(said);
         });
 
         it("stops mid-reply if the body is called away", async () => {

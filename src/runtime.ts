@@ -261,7 +261,6 @@ const TECHNICAL_MAX_OUTPUT = 12000;
 const MAX_NEW_MESSAGES_READ = 15;
 const MAX_NOTIFICATIONS = 2;
 const ABANDON_AFTER_NEW_MESSAGES = 6;
-const QUOTE_AFTER_NEW_MESSAGES = 3;
 const ADDRESSED_BATTERY_COST = 0.5;
 const LOW_BATTERY = 0.3;
 const TYPING_REFRESH_MS = 8000;
@@ -1206,11 +1205,11 @@ export class Runtime {
                 trace.record("reply.abandoned", { channel: key, ...idField, detail: { overtakenBy: overtakenBy.length } });
                 return;
             }
-            // Someone asked and the chat has moved on, so the answer needs to point back at the question.
-            const quote = index === 0 && decision.addressed && overtakenBy.length >= QUOTE_AFTER_NEW_MESSAGES && asker;
+            // Once someone else has spoken since the message she's answering, a bare reply would read as an answer to them.
+            const quote = index === 0 && asker && interruptedSince(asker, [...window, ...overtakenBy]) ? asker : undefined;
             const outcome = await this.guard.send(channel.adapter, channel.ref, text, {
                 signal: lease.signal,
-                ...(quote ? { replyToMessageId: asker.messageId } : {}),
+                ...(quote ? { replyToMessageId: quote.messageId } : {}),
                 ...(mention ? { mention } : {}),
             });
             if (outcome.kind === "blocked" && outcome.reason === "shadow") {
@@ -1226,7 +1225,7 @@ export class Runtime {
             perception.recordOwn(own);
             this.memory.recordOwn(own);
         }
-        if (picked) await this.#sendSavedImage(channel, picked, seenSeq, decision.addressed, lease);
+        if (picked) await this.#sendSavedImage(channel, picked, seenSeq, decision.addressed, lease, bursts.length === 0 ? asker : undefined);
     }
 
     /**
@@ -1290,7 +1289,15 @@ export class Runtime {
         return { offered };
     }
 
-    async #sendSavedImage(channel: Channel, picked: OfferedImage, seenSeq: number, addressed: boolean, lease: Lease): Promise<void> {
+    /** `answering` is the message a picture sent on its own answers, so it can be quoted like words would be. */
+    async #sendSavedImage(
+        channel: Channel,
+        picked: OfferedImage,
+        seenSeq: number,
+        addressed: boolean,
+        lease: Lease,
+        answering?: ChatMessage,
+    ): Promise<void> {
         const { clock, pacing, trace } = this.#options;
         const { perception } = channel;
         const key = channelKey(channel.ref);
@@ -1304,9 +1311,11 @@ export class Runtime {
             trace.record("reply.abandoned", { channel: key, detail: { overtakenBy: overtakenBy.length } });
             return;
         }
+        const quote = answering && interruptedSince(answering, perception.window()) ? answering : undefined;
+        const options = { signal: lease.signal, ...(quote ? { replyToMessageId: quote.messageId } : {}) };
         const outcome = content.link
-            ? await this.guard.send(channel.adapter, channel.ref, content.link, { signal: lease.signal })
-            : await this.guard.sendImage(channel.adapter, channel.ref, content, picked.description, { signal: lease.signal });
+            ? await this.guard.send(channel.adapter, channel.ref, content.link, options)
+            : await this.guard.sendImage(channel.adapter, channel.ref, content, picked.description, options);
         if (outcome.kind === "blocked" && outcome.reason === "shadow") {
             perception.settle(seenSeq);
             this.vitals.spend(1);
@@ -1318,7 +1327,14 @@ export class Runtime {
         this.#lastImageSentAt.set(key, clock.now());
         this.memory.store.noteImageSent(picked.id, clock.now());
         // Written into its own view of the chat, or it would have no idea what it had posted.
-        const own = ownMessage(channel.ref, outcome.messageId, renderOwnImage(picked.description), clock.now(), this.#persona.name);
+        const own = ownMessage(
+            channel.ref,
+            outcome.messageId,
+            renderOwnImage(picked.description),
+            clock.now(),
+            this.#persona.name,
+            quote ? quoteOf(quote) : undefined,
+        );
         perception.recordOwn(own);
         this.memory.recordOwn(own);
     }
@@ -1627,6 +1643,17 @@ function withShadowSends(messages: readonly ConversationMessage[], shadowSends: 
 
 function isSpoken(message: ChatMessage): boolean {
     return message.groupEvent === undefined;
+}
+
+/**
+ * Whether someone other than its author has spoken after `message`, so a reply posted now would sit under their words.
+ * The author adding to their own message doesn't count, and neither do her own lines or group events.
+ */
+function interruptedSince(message: ChatMessage, chat: readonly ChatMessage[]): boolean {
+    const start = chat.indexOf(message);
+    if (start === -1) return false;
+    const author = userKey(message);
+    return chat.slice(start + 1).some((later) => isSpoken(later) && !later.isSelf && userKey(later) !== author);
 }
 
 function lateReplyNote(ageMs: number): string[] {
