@@ -1644,8 +1644,13 @@ function pictureRequestNote(declined: Declined | undefined): string {
     return "You were asked for a picture, and the ones in <saved_images> came to mind. Send one if it's close to what they asked for.";
 }
 
-function describeFailure(result: { kind: string; detail?: string }): Record<string, unknown> {
-    return { result: result.kind, ...(result.detail ? { error: result.detail } : {}) };
+function describeFailure(result: { kind: string; detail?: string; category?: string; explanation?: string }): Record<string, unknown> {
+    return {
+        result: result.kind,
+        ...(result.detail ? { error: result.detail } : {}),
+        ...(result.category ? { category: result.category } : {}),
+        ...(result.explanation ? { explanation: result.explanation } : {}),
+    };
 }
 
 function ownMessage(ref: ChannelRef, messageId: string, text: string, sentAt: number, name: string, replyTo?: QuotedMessage): ChatMessage {

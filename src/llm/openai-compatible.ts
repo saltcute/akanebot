@@ -128,7 +128,15 @@ function toResult<T>(completion: Completion, schema: ZodType<T> | undefined): Ll
     const choice = completion.choices?.[0];
     if (!choice) return { kind: "error", retryable: false, detail: "response had no choices" };
     const usage = toUsage(completion.usage);
-    if (choice.finish_reason === "content_filter" || choice.message?.refusal) return { kind: "refused", usage };
+    if (choice.finish_reason === "content_filter" || choice.message?.refusal) {
+        const explanation = typeof choice.message?.refusal === "string" ? choice.message.refusal : undefined;
+        return {
+            kind: "refused",
+            usage,
+            ...(choice.finish_reason === "content_filter" ? { category: "content_filter" } : {}),
+            ...(explanation ? { explanation } : {}),
+        };
+    }
     if (choice.finish_reason === "length") return { kind: "truncated", usage };
     const text = textOf(choice.message?.content);
     if (!schema) return { kind: "ok", text, usage };

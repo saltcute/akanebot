@@ -192,7 +192,10 @@ export const anthropicFactory: BackendFactory = (_config, model) => new Anthropi
 
 function toResult<T>(message: Anthropic.Message, schema: ZodType<T> | undefined): LlmResult<T> {
     const usage = toUsage(message.usage);
-    if (message.stop_reason === "refusal") return { kind: "refused", usage };
+    if (message.stop_reason === "refusal") {
+        const { category, explanation } = message.stop_details ?? {};
+        return { kind: "refused", usage, ...(category ? { category } : {}), ...(explanation ? { explanation } : {}) };
+    }
     if (message.stop_reason === "max_tokens") return { kind: "truncated", usage };
     const text = message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
     if (!schema) return { kind: "ok", text, usage };

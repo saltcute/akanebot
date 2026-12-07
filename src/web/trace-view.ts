@@ -36,7 +36,7 @@ const SHOWN_KEYS: Readonly<Record<string, readonly string[]>> = {
     "image.skipped": ["reason"],
     "link.read": ["site", "layer"],
     "link.skipped": ["reason", "site"],
-    "gate.silent": ["result"],
+    "gate.silent": ["result", "category"],
     "group_event.seen": ["kind"],
     "memory.consolidated": ["embedded", "merged", "promoted", "superseded", "archived"],
     "memory.extracted": ["written", "messages", "importance", "candidates"],
@@ -47,7 +47,7 @@ const SHOWN_KEYS: Readonly<Record<string, readonly string[]>> = {
     "reaction.seen": ["noted", "removed"],
     "reply.abandoned": ["overtakenBy", "repeat"],
     "reply.pictures": ["shown", "result"],
-    "reply.silent": ["result"],
+    "reply.silent": ["result", "category"],
     "routine.change": ["activity", "present"],
     "send.blocked": ["reason"],
 };

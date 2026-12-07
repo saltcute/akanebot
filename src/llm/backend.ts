@@ -35,7 +35,9 @@ export type LlmRequest<T> = {
 
 export type LlmResult<T> =
     | { kind: "ok"; text: string; data?: T; usage: Usage }
-    | { kind: "refused" | "truncated"; usage: Usage }
+    /** `category` and `explanation` are the vendor's own account of a refusal, when it gives one. */
+    | { kind: "refused"; usage: Usage; category?: string; explanation?: string }
+    | { kind: "truncated"; usage: Usage }
     | { kind: "error"; retryable: boolean; detail?: string };
 
 export interface LlmBackend {

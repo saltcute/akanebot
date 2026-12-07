@@ -1,7 +1,7 @@
 // biome-ignore-all lint/style/useNamingConvention: the stubbed client speaks the Anthropic API wire format
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { AnthropicLinkReader } from "../src/llm/anthropic.ts";
+import { AnthropicBackend, AnthropicLinkReader } from "../src/llm/anthropic.ts";
 import type { LlmResult } from "../src/llm/backend.ts";
 import { missingKeys } from "../src/llm/factories.ts";
 import { FakeBackend, type FakeResponse } from "../src/llm/fake.ts";
@@ -112,6 +112,41 @@ describe("LlmRegistry", () => {
         await llm.generate("reply", request);
         await llm.generate("reply", request);
         expect(created).toBe(1);
+    });
+});
+
+describe("AnthropicBackend", () => {
+    function backend(reply: unknown) {
+        const client = { messages: { create: async () => reply } };
+        return new AnthropicBackend(client as never, "m");
+    }
+    const usage = { input_tokens: 10, output_tokens: 0 };
+
+    it("keeps the category and explanation of a refusal", async () => {
+        const reply = {
+            stop_reason: "refusal",
+            stop_details: { type: "refusal", category: "cyber", explanation: "exploit code" },
+            usage,
+            content: [],
+        };
+        await expect(backend(reply).generate({ ...request, options: {} })).resolves.toMatchObject({
+            kind: "refused",
+            category: "cyber",
+            explanation: "exploit code",
+        });
+    });
+
+    it("leaves them out when the refusal has no details", async () => {
+        const result = await backend({
+            stop_reason: "refusal",
+            stop_details: { type: "refusal", category: null, explanation: null },
+            usage,
+            content: [],
+        }).generate({
+            ...request,
+            options: {},
+        });
+        expect(result).toEqual({ kind: "refused", usage: expect.anything() });
     });
 });
 
@@ -255,7 +290,15 @@ describe("OpenAiCompatibleBackend", () => {
     });
 
     it("tells refusals and truncation from answers", async () => {
-        await expect(backend(completion("", "content_filter")).llm.generate({ ...request, options: {} })).resolves.toMatchObject({ kind: "refused" });
+        await expect(backend(completion("", "content_filter")).llm.generate({ ...request, options: {} })).resolves.toMatchObject({
+            kind: "refused",
+            category: "content_filter",
+        });
+        const declined = { choices: [{ finish_reason: "stop", message: { role: "assistant", content: null, refusal: "I can't help with that." } }] };
+        await expect(backend(declined).llm.generate({ ...request, options: {} })).resolves.toMatchObject({
+            kind: "refused",
+            explanation: "I can't help with that.",
+        });
         await expect(backend(completion("half", "length")).llm.generate({ ...request, options: {} })).resolves.toMatchObject({ kind: "truncated" });
     });
 
