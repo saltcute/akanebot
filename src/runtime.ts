@@ -1161,7 +1161,7 @@ export class Runtime {
             if (!lease.signal.aborted) this.#alert("reply_failed", { channel: key, ...describeFailure(result) });
             return;
         }
-        if (result.data.thought) trace.record("reply.thought", { channel: key, ...idField, detail: { thought: result.data.thought } });
+        if (result.data.mood) trace.record("reply.mood", { channel: key, ...idField, detail: { mood: result.data.mood } });
         if (this.#options.captureReplies) {
             this.#captureReply(key, messageId, window, {
                 role,

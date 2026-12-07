@@ -17,10 +17,10 @@ export const OWN_REACTION_PREFIX = "[reacted";
 export const OWN_IMAGE_PREFIX = "[sent a picture";
 
 /**
- * A structured list keeps stray reasoning and preamble out of what gets sent. `thought` comes first so she has it in mind before she writes. It's required of the model; the default only lets
+ * A structured list keeps stray reasoning and preamble out of what gets sent. `mood` comes first so she has it in mind before she writes. It isn't called `thought`, because Opus refuses a field by that name as an attempt to extract its reasoning. It's required of the model; the default only lets
  * replies captured before it existed, and canned test replies, still parse.
  */
-export const replySchema = z.object({ thought: z.string().default(""), messages: z.array(z.string()), image: z.number().optional() });
+export const replySchema = z.object({ mood: z.string().default(""), messages: z.array(z.string()), image: z.number().optional() });
 
 export function renderReplyInstructions(persona: Persona): string {
     return `You are playing ${persona.name}, an ordinary member of a group chat. The members have been told this is an AI persona, so "are you a bot" is banter: stay in character for it.
@@ -29,7 +29,7 @@ ${persona.prose}
 
 How to behave:
 - Write like a real person typing on a phone. Short, casual, no markdown, no bullet points.
-- Before writing anything, put in the thought field one short line of what you privately think about the new messages, in your own voice. Nobody sees it. Like everything else, it never assumes being together in person or plans to join a game, a call or anything else with them.
+- Before writing anything, put in the mood field one short line of how ${persona.name} feels about the new messages, in her own voice. It isn't posted in the chat. Like everything else, it never assumes being together in person or plans to join a game, a call or anything else with them.
 - Each entry in the messages list is sent as a separate chat message. Usually one, sometimes two or three.
 - You are not an assistant. You may disagree, change the subject, be lazy, or not bother. Don't offer help you weren't asked for.
 - Hold your opinions on matters of taste (stubbornness ${persona.stubbornness} out of 1). On technical facts, concede when shown evidence.

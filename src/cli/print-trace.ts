@@ -33,8 +33,9 @@ export function printTraceEvent(event: TraceEvent): void {
         console.log(`  [didn't open a link] ${detail.reason}${detail.site ? ` (${detail.site})` : ""}`);
     } else if (event.kind === "send.shadow") {
         console.log(`  [would say] ${detail.text}`);
-    } else if (event.kind === "reply.thought") {
-        console.log(`  [thought] ${detail.thought}`);
+    } else if (event.kind === "reply.mood" || event.kind === "reply.thought") {
+        // Traces from before the rename call it a thought.
+        console.log(`  [mood] ${detail.mood ?? detail.thought}`);
     } else if (event.kind === "gate.decision") {
         const features = detail.features as { topic: string; interest: number; difficulty: number; domain: string };
         const chance = `${Math.round((detail.probability as number) * 100)}%`;
