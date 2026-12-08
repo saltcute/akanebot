@@ -61,3 +61,17 @@ export function resolveMentions(bursts: readonly string[], people: readonly Ment
         return resolved;
     });
 }
+
+/**
+ * The new message the model says it's answering, by the name it was shown. Her reply points back at that person's latest one.
+ * A name two people share, or nobody's, points at nothing, because quoting the wrong person is worse than quoting no one.
+ */
+export function answeredMessage(to: string, newMessages: readonly ChatMessage[]): ChatMessage | undefined {
+    const name = sanitizeName(to.trim().replace(/^@/, "")).toLowerCase();
+    if (name === "") return undefined;
+    const theirs = newMessages.filter(
+        (message) => !message.isSelf && !message.groupEvent && sanitizeName(message.sender.displayName).toLowerCase() === name,
+    );
+    if (new Set(theirs.map(({ sender }) => sender.id)).size !== 1) return undefined;
+    return theirs.at(-1);
+}

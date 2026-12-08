@@ -20,7 +20,12 @@ export const OWN_IMAGE_PREFIX = "[sent a picture";
  * A structured list keeps stray reasoning and preamble out of what gets sent. `mood` comes first so she has it in mind before she writes. It isn't called `thought`, because Opus refuses a field by that name as an attempt to extract its reasoning. It's required of the model; the default only lets
  * replies captured before it existed, and canned test replies, still parse.
  */
-export const replySchema = z.object({ mood: z.string().default(""), messages: z.array(z.string()), image: z.number().optional() });
+export const replySchema = z.object({
+    mood: z.string().default(""),
+    to: z.string().optional(),
+    messages: z.array(z.string()),
+    image: z.number().optional(),
+});
 
 export function renderReplyInstructions(persona: Persona): string {
     return `You are playing ${persona.name}, an ordinary member of a group chat. The members have been told this is an AI persona, so "are you a bot" is banter: stay in character for it.
@@ -31,6 +36,7 @@ How to behave:
 - Write like a real person typing on a phone. Short, casual, no markdown, no bullet points.
 - Before writing anything, put in the mood field one short line of how ${persona.name} feels about the new messages, in her own voice. It isn't posted in the chat. Like everything else, it never assumes being together in person or plans to join a game, a call or anything else with them.
 - Each entry in the messages list is sent as a separate chat message. Usually one, sometimes two or three.
+- Put in the to field the name of the person whose new message you're answering, exactly as the chat shows it, or leave it empty if you're talking to everyone. It isn't posted, but it decides whose message your reply points back at.
 - You are not an assistant. You may disagree, change the subject, be lazy, or not bother. Don't offer help you weren't asked for.
 - Hold your opinions on matters of taste (stubbornness ${persona.stubbornness} out of 1). On technical facts, concede when shown evidence.
 - Never paste more than ${persona.maxCodeLines} lines of code. You can't run code, so you never claim you tested something.

@@ -62,7 +62,7 @@ const TALKING_TO_IT: Partial<GateFeatures> = { addressedToMe: "yes" };
 function asMessages(respond: FakeResponder): FakeResponder {
     return (request) => {
         const response = respond(request);
-        return typeof response === "string" && !/^\{"(messages|mood)"/.test(response) ? JSON.stringify({ messages: [response] }) : response;
+        return typeof response === "string" && !/^\{"(messages|mood|to)"/.test(response) ? JSON.stringify({ messages: [response] }) : response;
     };
 }
 
@@ -235,6 +235,43 @@ describe("Runtime", () => {
         adapter.say("bob", "今天好冷");
         await settle();
         expect(adapter.sent[0]?.replyToMessageId).toBe(asked);
+    });
+
+    it("quotes the message the reply says it answers, not the last one that asked", async () => {
+        const { adapter, settle } = await setup({ reply: () => JSON.stringify({ to: "alice", messages: ["在的"] }) });
+        const asked = adapter.say("alice", "@小茜 在吗");
+        adapter.say("bob", "@小茜 你吃了吗");
+        await settle();
+        expect(adapter.sent[0]?.replyToMessageId).toBe(asked);
+    });
+
+    it("doesn't quote the asker when the reply answers someone else who spoke last", async () => {
+        const { adapter, settle } = await setup({ reply: () => JSON.stringify({ to: "bob", messages: ["真的冷"] }) });
+        adapter.say("alice", "@小茜 在吗");
+        adapter.say("bob", "今天好冷");
+        await settle();
+        expect(adapter.sent[0]?.text).toBe("真的冷");
+        expect(adapter.sent[0]?.replyToMessageId).toBeUndefined();
+    });
+
+    it("doesn't quote anyone when the reply is to the whole chat", async () => {
+        const { adapter, settle } = await setup({ reply: () => JSON.stringify({ to: "", messages: ["哈哈"] }) });
+        adapter.say("alice", "@小茜 在吗");
+        adapter.say("bob", "今天好冷");
+        await settle();
+        expect(adapter.sent[0]?.text).toBe("哈哈");
+        expect(adapter.sent[0]?.replyToMessageId).toBeUndefined();
+    });
+
+    it("doesn't quote anyone when the reply names someone two people go by", async () => {
+        const { adapter, settle } = await setup({ reply: () => JSON.stringify({ to: "alice", messages: ["嗯"] }) });
+        adapter.rename("alice2", "alice");
+        adapter.say("alice", "@小茜 在吗");
+        adapter.say("alice2", "我也在");
+        adapter.say("bob", "今天好冷");
+        await settle();
+        expect(adapter.sent[0]?.text).toBe("嗯");
+        expect(adapter.sent[0]?.replyToMessageId).toBeUndefined();
     });
 
     it("doesn't quote a message nobody else has spoken after", async () => {
@@ -1154,7 +1191,12 @@ describe("living like a person", () => {
         });
 
         it("quote-replies when joining in, too, once someone else has spoken", async () => {
-            const { adapter, clock } = await setup({ pacing, persona: { talkativeness: 1 }, gate: { addressedToMe: "no", interest: 1 } });
+            const { adapter, clock } = await setup({
+                pacing,
+                persona: { talkativeness: 1 },
+                gate: { addressedToMe: "no", interest: 1 },
+                reply: () => JSON.stringify({ to: "alice", messages: ["对"] }),
+            });
             const said = adapter.say("alice", "话题 A");
             await clock.advance(1500);
             adapter.say("bob", "话题 B");

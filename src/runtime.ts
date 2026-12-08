@@ -74,7 +74,7 @@ import { type Persona, reactionChoices } from "./persona/schema.ts";
 import { explainAliases, explainClocks, timeThere } from "./reply/aliases.ts";
 import { exceedsCodeLimit, toBursts } from "./reply/bursts.ts";
 import { type GuardLimits, SendGuard } from "./reply/guards.ts";
-import { mentionablePeople, resolveMentions } from "./reply/mentions.ts";
+import { answeredMessage, mentionablePeople, resolveMentions } from "./reply/mentions.ts";
 import { choosePictures, pictureLabel, type ShownPicture } from "./reply/pictures.ts";
 import {
     renderGroupEvent,
@@ -1195,6 +1195,9 @@ export class Runtime {
             if (!(await sleep(clock, planned - (clock.now() - attendStart), lease.signal))) return;
         }
 
+        // The model says whose message it answered. Without that, only someone who spoke to her is a safe guess.
+        const to = result.data.to;
+        const answering = to === undefined ? (decision.addressed ? asker : undefined) : answeredMessage(to, newMessages);
         lease.setState("sending");
         for (const [index, { text, mention }] of resolveMentions(bursts, mentionablePeople(window)).entries()) {
             if (pacing && !(await this.#type(channel, typingDelay(pacing, text, this.#pacingRng, index === 0), lease.signal))) return;
@@ -1206,7 +1209,7 @@ export class Runtime {
                 return;
             }
             // Once someone else has spoken since the message she's answering, a bare reply would read as an answer to them.
-            const quote = index === 0 && asker && interruptedSince(asker, [...window, ...overtakenBy]) ? asker : undefined;
+            const quote = index === 0 && answering && interruptedSince(answering, [...window, ...overtakenBy]) ? answering : undefined;
             const outcome = await this.guard.send(channel.adapter, channel.ref, text, {
                 signal: lease.signal,
                 ...(quote ? { replyToMessageId: quote.messageId } : {}),
@@ -1225,7 +1228,7 @@ export class Runtime {
             perception.recordOwn(own);
             this.memory.recordOwn(own);
         }
-        if (picked) await this.#sendSavedImage(channel, picked, seenSeq, decision.addressed, lease, bursts.length === 0 ? asker : undefined);
+        if (picked) await this.#sendSavedImage(channel, picked, seenSeq, decision.addressed, lease, bursts.length === 0 ? answering : undefined);
     }
 
     /**
