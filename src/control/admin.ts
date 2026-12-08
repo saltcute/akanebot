@@ -14,6 +14,8 @@ export type CommandResult =
           bodyEffect?: "stop" | "resume";
           /** This person opted out, so everything derived from them must go. */
           forgetUser?: string;
+          /** An admin told her to do this, so she reads it as a request she goes along with. */
+          force?: string;
       };
 
 const DEFAULT_MUTE_MINUTES = 60;
@@ -60,6 +62,11 @@ export function runCommand(message: ChatMessage, options: { prefix: string; admi
         case "unmute":
             state.unmute(channel);
             return { handled: true, urgent: true, ack: "[akanebot] Unmuted here." };
+        case "do": {
+            const task = message.text.trim().slice(options.prefix.length).trimStart().slice(command.length).trim();
+            if (!task) return { handled: true, urgent: true, ack: `[akanebot] Usage: ${options.prefix} do <what she should do>` };
+            return { handled: true, urgent: false, force: task };
+        }
         case "status":
             return { handled: true, urgent: true, ack: `[akanebot] killed=${state.killed} muted=${state.isMuted(channel)}` };
         default:

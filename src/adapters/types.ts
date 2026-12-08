@@ -115,6 +115,8 @@ export type ChatMessage = ChannelRef & {
     readLink?: { replaced: string; caption: string };
     /** Its author changed it after sending. Never set by an adapter. */
     edited?: boolean;
+    /** An admin's request through the force command, which she goes along with. Never set by an adapter. */
+    forced?: boolean;
     /** This line is a platform event rather than something someone said. `involves` is who it's about, as user keys, and `quotes` is the message it shows part of. */
     groupEvent?: { involves: readonly string[]; quotes?: string };
 };

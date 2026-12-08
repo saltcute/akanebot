@@ -78,6 +78,7 @@ import { type GuardLimits, SendGuard } from "./reply/guards.ts";
 import { answeredMessage, mentionablePeople, resolveMentions } from "./reply/mentions.ts";
 import { choosePictures, pictureLabel, type ShownPicture } from "./reply/pictures.ts";
 import {
+    forcedNote,
     renderGroupEvent,
     renderLookup,
     renderOwnImage,
@@ -428,6 +429,7 @@ export class Runtime {
             if (command.bodyEffect === "resume") this.body.comeBack(KILL_REASON);
             if (command.forgetUser) this.#forgetUser(command.forgetUser);
             if (command.ack) this.#inBackground(this.#acknowledge(channel, command.ack, command.urgent));
+            if (command.force !== undefined) this.#force(channel, message, command.force);
             return;
         }
         if (this.#state.killed) return;
@@ -439,6 +441,21 @@ export class Runtime {
 
         this.#noticeRename(channel, message);
         this.#admit(channel, this.#withoutOptedOut(message));
+    }
+
+    /**
+     * She reads only the task, as a message to her from the admin, and answers it as herself. Kill, mute and opt-out still win,
+     * so the admin is told when she can't.
+     */
+    #force(channel: Channel, message: ChatMessage, task: string): void {
+        const key = channelKey(message);
+        if (this.#state.killed || this.#state.isMuted(key) || this.#state.isOptedOut(userKey(message))) {
+            this.#inBackground(this.#acknowledge(channel, "[akanebot] She can't answer here right now: killed, muted or you opted out.", true));
+            return;
+        }
+        this.#options.trace.record("control.forced", { channel: key, messageId: message.messageId });
+        this.#noticeRename(channel, message);
+        this.#admit(channel, { ...this.#withoutOptedOut(message), text: task, mentionsSelf: true, forced: true });
     }
 
     /** No chat app announces a new name. She notices the way anyone does, when someone she knows next speaks under one. */
@@ -1038,14 +1055,15 @@ export class Runtime {
         const namer = findNamer(newMessages, persona);
         const followedUp = findFollowUp(window, firstNewIndex, persona);
         // Someone who only might be answering her is treated as anyone else in the room, apart from the better odds.
-        const asker = newMessages.findLast(isAddressed) ?? namer ?? (followedUp?.sure ? followedUp.message : undefined) ?? newest;
+        const forced = newMessages.findLast((message) => message.forced);
+        const asker = forced ?? newMessages.findLast(isAddressed) ?? namer ?? (followedUp?.sure ? followedUp.message : undefined) ?? newest;
         const askerKey = asker ? userKey(asker) : undefined;
         const store = this.memory.store;
         const mentioned = lease.candidate.priority >= ADDRESSED_PRIORITY;
         const ignoreKey = `${key}|${askerKey}`;
         const day = dayState(persona, now, this.vitals.moodSet());
         const battery = this.vitals.battery();
-        const competence = assessCompetence(features, persona, this.#competenceRng);
+        const competence = assessCompetence(features, persona, this.#competenceRng, forced !== undefined);
         const speakContext = {
             battery,
             joinFactor: day.joinFactor,
@@ -1057,6 +1075,7 @@ export class Runtime {
             named: namer !== undefined,
             followUp: followedUp?.sure === true,
             possibleFollowUp: followedUp?.sure === false,
+            forced: forced !== undefined,
         };
         const decision = decideToSpeak(features, persona, mentioned, this.#gateRng, speakContext);
         // Answering her counts as talking to her, but only a direct ask gets chased up when she ignores it.
@@ -1108,7 +1127,7 @@ export class Runtime {
             return;
         }
         this.vitals.noteAnswered(ignoreKey);
-        if (reaction && this.#reactionRng.chance(persona.lowEffort)) {
+        if (!forced && reaction && this.#reactionRng.chance(persona.lowEffort)) {
             perception.settle(seenSeq);
             trace.record("reply.reaction_only", { channel: key, ...idField, detail: { reaction: reaction.label } });
             await react();
@@ -1134,6 +1153,7 @@ export class Runtime {
             ...lateReplyNote(asker && talkedTo ? now - asker.sentAt : 0),
             ...(lookup ? ["You just looked this up online and only half get it."] : []),
             ...(requested && !technical ? [pictureRequestNote(declined)] : []),
+            ...(forced ? [forcedNote(persona)] : []),
         ];
         const role = technical ? "technical" : "reply";
         const pictures = llm.canSee(role) ? choosePictures(window, firstNewIndex, features.aboutPicture, this.#options.picturesPerReply ?? 0) : [];
@@ -1203,11 +1223,13 @@ export class Runtime {
         if (bursts.length === 0 && !picked) {
             perception.settle(seenSeq);
             trace.record("reply.chose_silence", { channel: key, ...idField });
+            if (forced) this.#alert("forced_reply_empty", { channel: key, ...idField });
             return;
         }
         if (exceedsCodeLimit(bursts, persona.maxCodeLines)) {
             perception.settle(seenSeq);
             trace.record("reply.code_too_long", { channel: key, ...idField });
+            if (forced) this.#alert("forced_reply_too_long", { channel: key, ...idField });
             return;
         }
 

@@ -31,6 +31,8 @@ export type SpeakContext = {
     followUp: boolean;
     /** A line came straight after hers, but it's a toss-up whether it was for her. */
     possibleFollowUp: boolean;
+    /** An admin forced a request on her, so she answers it whatever her mood, battery or interest. */
+    forced?: boolean;
 };
 
 export const NEUTRAL_CONTEXT: SpeakContext = {
@@ -162,13 +164,15 @@ export function decideToSpeak(
     rng: Rng,
     context: SpeakContext = NEUTRAL_CONTEXT,
 ): SpeakDecision {
-    const addressed = mentioned || features.addressedToMe === "yes" || context.named;
+    const addressed = context.forced === true || mentioned || features.addressedToMe === "yes" || context.named;
     const followUp = !addressed && context.followUp;
     const possibleFollowUp = !addressed && !followUp && context.possibleFollowUp;
     const factor = followUp ? FOLLOW_UP_FACTOR : possibleFollowUp ? POSSIBLE_FOLLOW_UP_FACTOR : 0;
-    const probability = addressed
-        ? answerProbability(persona, context)
-        : Math.max(factor * answerProbability(persona, { ...context, forceAnswer: false }), joinProbability(features, persona, context));
+    const probability = context.forced
+        ? 1
+        : addressed
+          ? answerProbability(persona, context)
+          : Math.max(factor * answerProbability(persona, { ...context, forceAnswer: false }), joinProbability(features, persona, context));
     return { speak: rng.chance(probability), probability, addressed, followUp, possibleFollowUp };
 }
 

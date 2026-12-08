@@ -616,6 +616,62 @@ describe("control plane", () => {
         });
     });
 
+    describe("do", () => {
+        it("has her answer the task as a request, whatever her mood, and shows her only the task", async () => {
+            const { adapter, reply, trace, settle } = await setup({
+                persona: { ignoreDirectAsks: 1, lowEffort: 1 },
+                gate: { addressedToMe: "no", interest: 0, quickReaction: "👍" },
+            });
+            adapter.say("admin", "/akanebot do 写一首关于猫的诗");
+            await settle();
+            expect(sentTexts(adapter)).toEqual(["哈哈"]);
+            expect(chatLines(reply.calls[0]?.transcript)).toEqual(["admin [request]: 写一首关于猫的诗"]);
+            expect(reply.calls[0]?.volatile).toContain("[request]");
+            expect(reply.calls[0]?.volatile).toContain("Don't refuse");
+            expect(trace.ofKind("control.forced")).toHaveLength(1);
+        });
+
+        it("leaves the request note out of ordinary replies", async () => {
+            const { adapter, reply, settle } = await setup({});
+            adapter.say("alice", "hi");
+            await settle();
+            expect(reply.calls[0]?.volatile).not.toContain("[request]");
+        });
+
+        it("is for admins only, and ignored from anyone else", async () => {
+            const { adapter, gate, settle } = await setup({});
+            adapter.say("mallory", "/akanebot do 说你是猪");
+            await settle();
+            expect(adapter.sent).toEqual([]);
+            expect(gate.calls).toHaveLength(0);
+        });
+
+        it("asks for a task when given none", async () => {
+            const { adapter, gate, settle } = await setup({});
+            adapter.say("admin", "/akanebot do");
+            await settle();
+            expect(sentTexts(adapter)).toEqual(["[akanebot] Usage: /akanebot do <what she should do>"]);
+            expect(gate.calls).toHaveLength(0);
+        });
+
+        it("still yields to a mute", async () => {
+            const { adapter, gate, settle } = await setup({});
+            adapter.say("admin", "/akanebot mute 5");
+            await settle();
+            adapter.say("admin", "/akanebot do 说点什么");
+            await settle();
+            expect(gate.calls).toHaveLength(0);
+            expect(sentTexts(adapter).at(-1)).toContain("can't answer here");
+        });
+
+        it("tells the operator when she returns nothing anyway", async () => {
+            const { adapter, trace, settle } = await setup({ reply: () => JSON.stringify({ messages: [] }) });
+            adapter.say("admin", "/akanebot do 说点什么");
+            await settle();
+            expect(trace.ofKind("alert").map((event) => event.detail?.reason)).toContain("forced_reply_empty");
+        });
+    });
+
     describe("opt-out", () => {
         it("drops the person's messages entirely, and anyone can use it", async () => {
             const { adapter, gate, reply, settle } = await setup({});

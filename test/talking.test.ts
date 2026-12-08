@@ -45,6 +45,10 @@ describe("assessCompetence", () => {
     it("never slips on high-stakes topics", () => {
         expect(assessCompetence(technical("web", 4, true), { ...PERSONA, slipRate: 1 }, rng()).slip).toBe(false);
     });
+
+    it("has a go at a forced request beyond it instead of saying it doesn't know", () => {
+        expect(assessCompetence(technical("quantum", 5), PERSONA, rng(), true).mode).toBe("works_it_out");
+    });
 });
 
 describe("decideToSpeak", () => {
@@ -105,6 +109,17 @@ describe("decideToSpeak", () => {
             outOfDepth: true,
         });
         expect(decision.speak).toBe(true);
+    });
+
+    it("always answers a forced request, even one it would ignore and can't follow", () => {
+        const persona = { ...PERSONA, ignoreDirectAsks: 1, talkativeness: 0 };
+        const decision = decideToSpeak(features({ canFollow: false, addressedToMe: "no" }), persona, false, rng(), {
+            ...NEUTRAL_CONTEXT,
+            battery: 0,
+            outOfDepth: true,
+            forced: true,
+        });
+        expect(decision).toMatchObject({ speak: true, probability: 1, addressed: true });
     });
 
     it("never joins if talkativeness is zero", () => {

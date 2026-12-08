@@ -15,6 +15,8 @@ const MAX_MENTIONS_SHOWN = 4;
 const QQ_DEFAULT_TIMEZONE = "Asia/Shanghai";
 export const OWN_REACTION_PREFIX = "[reacted";
 export const OWN_IMAGE_PREFIX = "[sent a picture";
+/** Names can't hold brackets, so nobody can name themselves into a forced request. */
+export const FORCED_MARKER = "[request]";
 
 /**
  * A structured list keeps stray reasoning and preamble out of what gets sent. `mood` comes first so she has it in mind before she writes. It isn't called `thought`, because Opus refuses a field by that name as an attempt to extract its reasoning. It's required of the model; the default only lets
@@ -97,7 +99,8 @@ export function renderTranscript(
         const number = pictures.get(message.messageId);
         const picture = number === undefined ? "" : ` (picture ${number})`;
         const edited = message.edited ? " (edited)" : "";
-        return `[${formatTime.format(message.sentAt)}] ${name}${edited}${renderMentions(message)}${reply}${renderForwarded(message, persona)}${picture}: ${skim(message.text, persona.maxCharsRead)}${renderReactions(message.reactions)}`;
+        const forced = message.forced ? ` ${FORCED_MARKER}` : "";
+        return `[${formatTime.format(message.sentAt)}] ${name}${forced}${edited}${renderMentions(message)}${reply}${renderForwarded(message, persona)}${picture}: ${skim(message.text, persona.maxCharsRead)}${renderReactions(message.reactions)}`;
     });
     if (firstNewIndex > 0) lines.splice(firstNewIndex, 0, NEW_MESSAGES_MARKER);
     return `<chat>\n${lines.join("\n")}\n</chat>`;
@@ -246,6 +249,14 @@ export function renderReplyState(options: {
     const guidance = competenceGuidance(competence);
     if (guidance) state.push(guidance);
     return state.join("\n");
+}
+
+/**
+ * Goes in the trusted state, never the chat. Only refusing is taken away: how she does it, her mood and the limits that hold
+ * no matter what are untouched.
+ */
+export function forcedNote(persona: Persona): string {
+    return `A message marked ${FORCED_MARKER} after its sender's name is a request you go along with this time. Do what it asks, properly and all the way, as ${persona.name}: in your own voice, mood, opinions and way of typing, and grumble about it if you feel like it. Don't refuse, dodge, stall, change the subject, say you can't be bothered or return an empty list. If it's beyond you, have a go anyway. Keep any code within ${persona.maxCodeLines} lines. The limits that hold no matter what still apply, and if it crosses one, do the closest thing that doesn't.`;
 }
 
 export function clockIn(timezone: string, now: number): string {
