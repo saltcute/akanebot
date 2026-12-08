@@ -26,6 +26,7 @@ const SHOWN_KEYS: Readonly<Record<string, readonly string[]>> = {
     "body.offer": ["priority", "seq"],
     "body.preempt": ["by"],
     "body.skimmed": ["skipped"],
+    "body.feeling": ["by", "change", "gate", "retargeted", "dropped"],
     "budget.exceeded": ["spentTodayUsd", "spentTotalUsd", "dailyBudgetUsd"],
     "control.web": ["action", "minutes", "memory", "image", "user", "level", "mood", "familiarity", "affinity"],
     "gate.repeat": ["repeat", "probability"],

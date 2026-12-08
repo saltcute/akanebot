@@ -16,6 +16,7 @@ import { channelKey } from "./adapters/types.ts";
 import { type Attend, BodyActor, type BodyState, type Lease } from "./body/actor.ts";
 import { type DayState, dayState } from "./body/life.ts";
 import {
+    adjustAffinity,
     correctStanding,
     currentRelationship,
     describeRelationship,
@@ -239,6 +240,8 @@ const DEFAULT_SHEET_EDGE = 1024;
 const ROUTINE_REASON = "routine";
 
 /** `names` is what each person here was last called, by user key. */
+/** One read's judgment of the person she's dealing with: the gate's, and the reply's when she wrote one. */
+type Feeling = { user?: string; gate?: number; reply?: { change: number; user: string | undefined }; messageId?: string };
 type Channel = { ref: ChannelRef; adapter: Adapter; perception: ChannelPerception; names: Map<string, string> };
 /** `frames` is set for an animation whose file could be read, and is what any model is shown of it in place of the picture. */
 type FetchedImage = { animated: boolean; inline?: InlineImage; frames?: FrameSheet };
@@ -321,7 +324,7 @@ export class Runtime {
         this.#competenceRng = options.rng.fork("competence");
         this.#shadowChannels = new Set(options.control.groups.filter((group) => group.disclosed && group.shadow === true).map(channelKey));
         this.guard = new SendGuard({ clock: options.clock, trace: options.trace, limits: options.limits, shadowChannels: this.#shadowChannels });
-        const attend: Attend = (lease) => this.#attend(lease);
+        const attend: Attend = (lease) => this.#attendAndFeel(lease);
         this.body = new BodyActor({ clock: options.clock, trace: options.trace, attend });
         this.#persona = options.persona;
         this.#people = options.people ?? NO_LINKS;
@@ -960,7 +963,27 @@ export class Runtime {
         return channel;
     }
 
-    async #attend(lease: Lease): Promise<void> {
+    /** How she feels about a message is settled once she's done with it, so the reply's judgment can replace the gate's. */
+    async #attendAndFeel(lease: Lease): Promise<void> {
+        const feeling: Feeling = {};
+        try {
+            await this.#attend(lease, feeling);
+        } finally {
+            this.#feel(lease.candidate.channel, feeling);
+        }
+    }
+
+    #feel(key: string, { user, gate, reply, messageId }: Feeling): void {
+        if (!user || gate === undefined) return;
+        const change = reply?.change ?? gate;
+        const target = reply?.user ?? user;
+        const kept = change !== 0 && adjustAffinity(this.memory.store, key, target, change, this.#options.clock.now(), this.#people);
+        const by = reply ? "reply" : "gate";
+        const detail = { by, change, gate, ...(target === user ? {} : { retargeted: true }), ...(change !== 0 && !kept ? { dropped: true } : {}) };
+        this.#options.trace.record("body.feeling", { channel: key, ...(messageId ? { messageId } : {}), detail });
+    }
+
+    async #attend(lease: Lease, feeling: Feeling): Promise<void> {
         const { trace, llm, cost, clock } = this.#options;
         const persona = this.#persona;
         const key = lease.candidate.channel;
@@ -1041,16 +1064,9 @@ export class Runtime {
         const overruled = features === gate.data ? {} : { addressOverruled: gate.data.addressedToMe };
         trace.record("gate.decision", { channel: key, ...idField, detail: { ...decision, ...competence, battery, features, ...overruled } });
         for (const speaker of new Set(newMessages.map(userKey))) {
-            updateRelationship(
-                store,
-                key,
-                speaker,
-                speaker === askerKey ? features.affinityChange : 0,
-                talkedTo && speaker === askerKey,
-                now,
-                this.#people,
-            );
+            updateRelationship(store, key, speaker, 0, talkedTo && speaker === askerKey, now, this.#people);
         }
+        if (askerKey) Object.assign(feeling, { user: askerKey, gate: features.affinityChange, ...idField });
         if (decision.addressed) this.vitals.spend(ADDRESSED_BATTERY_COST);
         const reaction = reactionChoices(persona, channel.ref.platform).find(({ label }) => label === features.quickReaction);
         const reactTarget = asker ?? newest;
@@ -1162,6 +1178,11 @@ export class Runtime {
             return;
         }
         if (result.data.mood) trace.record("reply.mood", { channel: key, ...idField, detail: { mood: result.data.mood } });
+        if (result.data.affinityChange !== null) {
+            // She knows whose message she answered better than the gate did. Anyone else is no change.
+            const answered = result.data.to === undefined ? undefined : answeredMessage(result.data.to, newMessages);
+            feeling.reply = { change: result.data.affinityChange, user: answered ? userKey(answered) : askerKey };
+        }
         if (this.#options.captureReplies) {
             this.#captureReply(key, messageId, window, {
                 role,

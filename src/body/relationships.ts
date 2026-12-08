@@ -44,12 +44,26 @@ export function updateRelationship(
     store: MemoryStore,
     channel: string,
     user: string,
-    /** The gate model's judgment, from -1 to 1. It only suggests; the scale and the daily cap are decided here. */
+    /** A model's judgment, from -1 to 1. It only suggests; the scale and the daily cap are decided here. */
     change: number,
     addressed: boolean,
     now: number,
     people: People = NO_LINKS,
 ): void {
+    save(store, channel, user, change, addressed ? FAMILIARITY_ADDRESSED : FAMILIARITY_PRESENT, now, people);
+}
+
+/**
+ * A judgment that arrives after she has finished with a read, so familiarity was already counted. False and nothing written when
+ * she has no standing with them any more, because they were forgotten or opted out while she was replying.
+ */
+export function adjustAffinity(store: MemoryStore, channel: string, user: string, change: number, now: number, people: People = NO_LINKS): boolean {
+    if (!standingOf(store, user, people)) return false;
+    save(store, channel, user, change, 0, now, people);
+    return true;
+}
+
+function save(store: MemoryStore, channel: string, user: string, change: number, familiarityGain: number, now: number, people: People): void {
     const row = standingOf(store, user, people);
     const today = dayOf(now);
     const gainedToday = row?.gainDay === today ? row.dayGain : 0;
@@ -65,7 +79,7 @@ export function updateRelationship(
     store.saveRelationship({
         channel,
         userKey: user,
-        familiarity: Math.min(1, (row?.familiarity ?? 0) + (addressed ? FAMILIARITY_ADDRESSED : FAMILIARITY_PRESENT)),
+        familiarity: Math.min(1, (row?.familiarity ?? 0) + familiarityGain),
         affinity: Math.min(1, Math.max(-1, affinity)),
         updatedAt: now,
         gainDay: today,

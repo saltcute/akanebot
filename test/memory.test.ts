@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../src/adapters/types.ts";
 import { dayState } from "../src/body/life.ts";
-import { currentRelationship, describeRelationship, updateRelationship } from "../src/body/relationships.ts";
+import { adjustAffinity, currentRelationship, describeRelationship, updateRelationship } from "../src/body/relationships.ts";
 import { busyPeriod, isAsleep, localTime } from "../src/body/schedule.ts";
 import { People } from "../src/control/people.ts";
 import { decideToSpeak } from "../src/gate/policy.ts";
@@ -735,6 +735,15 @@ describe("relationships", () => {
         expect(currentRelationship(store, "u", 1000).affinity).toBeCloseTo(0.07);
         updateRelationship(store, Channel, "u", -0.2, true, 1000);
         expect(currentRelationship(store, "u", 1000).affinity).toBeCloseTo(0.04);
+    });
+
+    it("drops a late judgment about someone she no longer has any standing with", () => {
+        const store = new MemoryStore(":memory:");
+        expect(adjustAffinity(store, Channel, "u", -1, 1000)).toBe(false);
+        expect(store.relationshipsOf(["u"])).toEqual([]);
+        updateRelationship(store, Channel, "u", 0, true, 1000);
+        expect(adjustAffinity(store, Channel, "u", -1, 1000)).toBe(true);
+        expect(currentRelationship(store, "u", 1000)).toEqual({ familiarity: 0.03, affinity: -0.15 });
     });
 
     it("lets grudges form faster than friendships", () => {

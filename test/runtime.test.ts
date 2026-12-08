@@ -2,6 +2,7 @@ import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { CliAdapter } from "../src/adapters/cli.ts";
 import type { ChatMessage } from "../src/adapters/types.ts";
+import { currentRelationship } from "../src/body/relationships.ts";
 import { People } from "../src/control/people.ts";
 import { MemoryControlStore } from "../src/control/state.ts";
 import type { GateFeatures } from "../src/gate/features.ts";
@@ -62,7 +63,9 @@ const TALKING_TO_IT: Partial<GateFeatures> = { addressedToMe: "yes" };
 function asMessages(respond: FakeResponder): FakeResponder {
     return (request) => {
         const response = respond(request);
-        return typeof response === "string" && !/^\{"(messages|mood|to)"/.test(response) ? JSON.stringify({ messages: [response] }) : response;
+        return typeof response === "string" && !/^\{"(messages|mood|to|affinityChange)"/.test(response)
+            ? JSON.stringify({ messages: [response] })
+            : response;
     };
 }
 
@@ -1126,6 +1129,38 @@ describe("living like a person", () => {
             }
             const chances = trace.ofKind("gate.decision").map((event) => event.detail?.probability as number);
             expect(chances.at(-1)).toBeLessThan(chances[0] ?? 0);
+        });
+
+        it("lets the reply's judgment replace the gate's when she answers", async () => {
+            const reply = () => JSON.stringify({ affinityChange: -1, messages: ["哼"] });
+            const { adapter, memoryStore, trace, clock, settle } = await setup({ gate: { affinityChange: 1 }, reply });
+            adapter.say("alice", "你是笨蛋");
+            await settle();
+            expect(currentRelationship(memoryStore, "cli:alice", clock.now()).affinity).toBeCloseTo(-0.15);
+            expect(trace.ofKind("body.feeling").map((event) => event.detail)).toEqual([{ by: "reply", change: -1, gate: 1 }]);
+        });
+
+        it("goes by the gate when she stays silent or the reply fails", async () => {
+            const silent = await setup({ gate: { addressedToMe: "no", interest: 0, affinityChange: -1 }, persona: { talkativeness: 0 } });
+            silent.adapter.say("alice", "她好烦");
+            await silent.settle();
+            expect(currentRelationship(silent.memoryStore, "cli:alice", silent.clock.now()).affinity).toBeCloseTo(-0.15);
+
+            const failed = await setup({ gate: { affinityChange: -1 }, reply: () => ({ kind: "error", retryable: false, detail: "500" }) });
+            failed.adapter.say("alice", "你是笨蛋");
+            await failed.settle();
+            expect(currentRelationship(failed.memoryStore, "cli:alice", failed.clock.now()).affinity).toBeCloseTo(-0.15);
+            expect(failed.trace.ofKind("body.feeling").at(-1)?.detail).toMatchObject({ by: "gate" });
+        });
+
+        it("puts the reply's judgment on whoever she says she answered", async () => {
+            const reply = () => JSON.stringify({ affinityChange: 1, to: "bob", messages: ["谢谢"] });
+            const { adapter, memoryStore, clock, settle } = await setup({ reply });
+            adapter.say("bob", "小茜好厉害");
+            adapter.say("alice", "在吗");
+            await settle();
+            expect(currentRelationship(memoryStore, "cli:bob", clock.now()).affinity).toBeCloseTo(0.05);
+            expect(currentRelationship(memoryStore, "cli:alice", clock.now()).affinity).toBe(0);
         });
 
         it("forgets how it felt about someone who opts out", async () => {
