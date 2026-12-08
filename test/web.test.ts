@@ -794,7 +794,7 @@ describe("web console activity", () => {
                 mode: "casual",
                 features: {
                     interest: 0.7,
-                    towardMe: "friendly",
+                    affinityChange: 0.4,
                     topic: Secret,
                     lookUp: Secret,
                     domain: Secret,
@@ -810,7 +810,7 @@ describe("web console activity", () => {
         const page = await json("/api/trace");
         expect(JSON.stringify(page)).not.toContain(Secret);
         const byKind = Object.fromEntries(page.events.map((event: { kind: string; detail: unknown }) => [event.kind, event.detail]));
-        expect(byKind["gate.decision"]).toEqual({ speak: true, probability: 0.5, mode: "casual", interest: 0.7, towardMe: "friendly" });
+        expect(byKind["gate.decision"]).toEqual({ speak: true, probability: 0.5, mode: "casual", interest: 0.7, affinityChange: 0.4 });
         expect(byKind["memory.recall"]).toEqual({ recalled: [{ id: 3, score: 0.9, detailed: false }] });
         expect(byKind.alert).toEqual({ reason: "memory_failed" });
         expect(byKind["send.sent"]).toEqual({});

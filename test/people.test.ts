@@ -119,8 +119,8 @@ describe("forgetting a linked person", () => {
 
     it("clears relationships on every account", () => {
         const store = new MemoryStore(":memory:");
-        updateRelationship(store, "qq:group", "qq:1", "friendly", true, 0, PEOPLE);
-        updateRelationship(store, "discord:g", "discord:2", "friendly", true, 1, PEOPLE);
+        updateRelationship(store, "qq:group", "qq:1", 1, true, 0, PEOPLE);
+        updateRelationship(store, "discord:g", "discord:2", 1, true, 1, PEOPLE);
         store.forgetUser("qq:1", PEOPLE);
         expect(store.relationshipsOf(["qq:1", "discord:2"])).toEqual([]);
     });
@@ -129,13 +129,13 @@ describe("forgetting a linked person", () => {
 describe("relationships across linked accounts", () => {
     it("carries from one platform to the other", () => {
         const store = new MemoryStore(":memory:");
-        updateRelationship(store, "qq:group", "qq:1", "hostile", true, 0, PEOPLE);
-        expect(currentRelationship(store, "discord:2", 0, PEOPLE).affinity).toBeCloseTo(-0.12);
+        updateRelationship(store, "qq:group", "qq:1", -1, true, 0, PEOPLE);
+        expect(currentRelationship(store, "discord:2", 0, PEOPLE).affinity).toBeCloseTo(-0.15);
     });
 
     it("stays separate without a link", () => {
         const store = new MemoryStore(":memory:");
-        updateRelationship(store, "qq:group", "qq:1", "hostile", true, 0, NO_LINKS);
+        updateRelationship(store, "qq:group", "qq:1", -1, true, 0, NO_LINKS);
         expect(currentRelationship(store, "discord:2", 0, NO_LINKS).affinity).toBe(0);
     });
 

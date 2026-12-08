@@ -987,9 +987,13 @@ export class Runtime {
         const messageId = window.findLast(isSpoken)?.messageId;
         const idField = messageId ? { messageId } : {};
         const transcript = renderTranscript(window, persona, firstNewIndex);
+        const writers = this.#peopleIn(
+            window.slice(firstNewIndex).filter((message) => isSpoken(message) && !message.isSelf),
+            clock.now(),
+        );
         const gate = await llm.generate("gate", {
             stable: renderGateInstructions(persona, channel.ref.platform),
-            transcript,
+            transcript: `${renderPeople(writers)}${transcript}`,
             volatile: "",
             schema: gateFeaturesSchema,
             maxOutput: GATE_MAX_OUTPUT,
@@ -1041,7 +1045,7 @@ export class Runtime {
                 store,
                 key,
                 speaker,
-                speaker === askerKey ? features.towardMe : "neutral",
+                speaker === askerKey ? features.affinityChange : 0,
                 talkedTo && speaker === askerKey,
                 now,
                 this.#people,
@@ -1098,10 +1102,7 @@ export class Runtime {
         lease.setState("composing");
         const { block: memories, recalled } = await this.memory.recall(key, newMessages);
         const lookup = await this.#maybeLookUp(key, features.lookUp, newMessages, lease.signal);
-        const people = [...new Map(newMessages.map((message) => [userKey(message), message.sender.displayName]))].flatMap(([user, name]) => {
-            const description = this.#describePerson(user, name, now);
-            return description ? [{ name, description }] : [];
-        });
+        const people = this.#peopleIn(newMessages, now);
         const talking = new Set(newMessages.map(userKey));
         people.push(...explainAliases(this.#people, window, recalled), ...explainClocks(this.#people, window, talking, now));
         const lowBattery = battery < LOW_BATTERY;
@@ -1340,6 +1341,13 @@ export class Runtime {
         );
         perception.recordOwn(own);
         this.memory.recordOwn(own);
+    }
+
+    #peopleIn(messages: readonly ChatMessage[], now: number): { name: string; description: string }[] {
+        return [...new Map(messages.map((message) => [userKey(message), message.sender.displayName]))].flatMap(([user, name]) => {
+            const description = this.#describePerson(user, name, now);
+            return description ? [{ name, description }] : [];
+        });
     }
 
     /** Goes by account, so a nickname alone never gets anyone treated as someone she knows. */

@@ -1058,6 +1058,17 @@ describe("living like a person", () => {
             expect(reply.calls[0]?.transcript).not.toContain("barely know");
         });
 
+        it("shows the gate the note of whoever wrote the new messages, so it can judge how she takes them", async () => {
+            const known = new People([{ name: "土豆", ids: ["cli:potato"], note: "关系很好的网友" }]);
+            const { adapter, gate, settle } = await setup({ people: known });
+            adapter.say("potato", "你是笨蛋");
+            await settle();
+            expect(gate.calls[0]?.transcript).toContain("<people>\n- potato: this is 土豆; 关系很好的网友");
+            adapter.say("alice", "hi");
+            await settle(40 * minute);
+            expect(gate.calls[1]?.transcript).not.toContain("关系很好的网友");
+        });
+
         it("gives someone nothing for using the name as a nickname", async () => {
             const { adapter, reply, settle } = await setup({ people });
             adapter.say("土豆", "hi");
@@ -1107,7 +1118,7 @@ describe("living like a person", () => {
         });
 
         it("gets annoyed with someone hostile and is more likely to leave them on read", async () => {
-            const { adapter, trace, settle } = await setup({ gate: { towardMe: "hostile" }, persona: { ignoreDirectAsks: 0.5 } });
+            const { adapter, trace, settle } = await setup({ gate: { affinityChange: -1 }, persona: { ignoreDirectAsks: 0.5 } });
             for (let i = 0; i < 5; i++) {
                 adapter.say("alice", `骂 ${i}`);
                 await settle();

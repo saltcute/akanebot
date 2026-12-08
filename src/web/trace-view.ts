@@ -9,7 +9,7 @@ const GATE_FEATURE_KEYS = [
     "isTechnical",
     "difficulty",
     "highStakes",
-    "towardMe",
+    "affinityChange",
     "safeToRepeat",
     "aboutPicture",
     "asksForPicture",

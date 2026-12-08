@@ -165,17 +165,17 @@ describe("overruleMisaddress", () => {
         ...overrides,
     });
     const toBob = (text: string, overrides: Partial<ChatMessage> = {}) => said(text, { mentions: ["bob"], ...overrides });
-    const yes = features({ addressedToMe: "yes", towardMe: "hostile" });
+    const yes = features({ addressedToMe: "yes", affinityChange: -1 });
 
     it.each(["yes", "unclear"] as const)("turns %s into no when the message @s someone else", (addressedToMe) => {
-        expect(overruleMisaddress(features({ addressedToMe, towardMe: "hostile" }), [toBob("@bob 你咋还不睡")], persona)).toMatchObject({
+        expect(overruleMisaddress(features({ addressedToMe, affinityChange: -1 }), [toBob("@bob 你咋还不睡")], persona)).toMatchObject({
             addressedToMe: "no",
-            towardMe: "neutral",
+            affinityChange: 0,
         });
     });
 
     it("leaves a no alone", () => {
-        const no = features({ towardMe: "hostile" });
+        const no = features({ affinityChange: -1 });
         expect(overruleMisaddress(no, [toBob("@bob 你咋还不睡")], persona)).toBe(no);
     });
 

@@ -151,7 +151,7 @@ export function allAimedElsewhere(newMessages: readonly ChatMessage[], persona: 
 /** The model takes "you" after someone else's @ to mean the persona. The platform says who it's for, so code settles it. */
 export function overruleMisaddress(features: GateFeatures, newMessages: readonly ChatMessage[], persona: Persona): GateFeatures {
     if (features.addressedToMe === "no" || !allAimedElsewhere(newMessages, persona)) return features;
-    return { ...features, addressedToMe: "no", towardMe: "neutral" };
+    return { ...features, addressedToMe: "no", affinityChange: 0 };
 }
 
 /** LLMs are poor at deciding whether to speak, so the model reports features and this rolls the dice. */

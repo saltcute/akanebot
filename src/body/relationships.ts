@@ -1,15 +1,15 @@
 import { NO_LINKS, type People } from "../control/people.ts";
 import type { MemoryStore, RelationshipRow } from "../memory/store.ts";
 
-export type TowardMe = "friendly" | "neutral" | "hostile";
 export type Relationship = { familiarity: number; affinity: number };
 
 const DAY_MS = 86_400_000;
 const AFFINITY_HALF_LIFE_DAYS = 30;
 const FAMILIARITY_ADDRESSED = 0.03;
 const FAMILIARITY_PRESENT = 0.005;
-const FRIENDLY_GAIN = 0.03;
-const HOSTILE_LOSS = 0.12;
+/** The most one read can move her: the model's judgment runs from -1 to 1 and code scales it. Hurt lands harder than kindness. */
+const MAX_STEP_UP = 0.05;
+const MAX_STEP_DOWN = 0.15;
 /** Flattery has limits: nobody can become a favourite in one afternoon. Grudges have no such cap. */
 const MAX_DAILY_GAIN = 0.1;
 
@@ -44,7 +44,8 @@ export function updateRelationship(
     store: MemoryStore,
     channel: string,
     user: string,
-    towardMe: TowardMe,
+    /** The gate model's judgment, from -1 to 1. It only suggests; the scale and the daily cap are decided here. */
+    change: number,
     addressed: boolean,
     now: number,
     people: People = NO_LINKS,
@@ -53,12 +54,13 @@ export function updateRelationship(
     const today = dayOf(now);
     const gainedToday = row?.gainDay === today ? row.dayGain : 0;
     let affinity = row ? faded(row, now) : 0;
+    const judged = Number.isFinite(change) ? Math.min(1, Math.max(-1, change)) : 0;
     let gain = 0;
-    if (towardMe === "friendly") {
-        gain = Math.min(FRIENDLY_GAIN, Math.max(0, MAX_DAILY_GAIN - gainedToday));
+    if (judged > 0) {
+        gain = Math.min(judged * MAX_STEP_UP, Math.max(0, MAX_DAILY_GAIN - gainedToday));
         affinity += gain;
-    } else if (towardMe === "hostile") {
-        affinity -= HOSTILE_LOSS;
+    } else if (judged < 0) {
+        affinity += judged * MAX_STEP_DOWN;
     }
     store.saveRelationship({
         channel,

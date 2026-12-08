@@ -34,7 +34,7 @@ const CANNED_GATE = JSON.stringify({
     domain: "other",
     difficulty: 1,
     highStakes: false,
-    towardMe: "neutral",
+    affinityChange: 0,
     lookUp: "",
     quickReaction: "",
     safeToRepeat: true,

@@ -721,19 +721,31 @@ describe("relationships", () => {
 
     it("caps how fast anyone can become a favourite in a day", () => {
         const store = new MemoryStore(":memory:");
-        for (let i = 0; i < 50; i++) updateRelationship(store, Channel, "u", "friendly", true, 1000);
+        for (let i = 0; i < 50; i++) updateRelationship(store, Channel, "u", 1, true, 1000);
         expect(currentRelationship(store, "u", 1000).affinity).toBeCloseTo(0.1);
+    });
+
+    it("moves by how much the model judged, within what code allows", () => {
+        const store = new MemoryStore(":memory:");
+        updateRelationship(store, Channel, "u", 0.4, true, 1000);
+        expect(currentRelationship(store, "u", 1000).affinity).toBeCloseTo(0.02);
+        updateRelationship(store, Channel, "u", 9, true, 1000);
+        expect(currentRelationship(store, "u", 1000).affinity).toBeCloseTo(0.07);
+        updateRelationship(store, Channel, "u", Number.NaN, true, 1000);
+        expect(currentRelationship(store, "u", 1000).affinity).toBeCloseTo(0.07);
+        updateRelationship(store, Channel, "u", -0.2, true, 1000);
+        expect(currentRelationship(store, "u", 1000).affinity).toBeCloseTo(0.04);
     });
 
     it("lets grudges form faster than friendships", () => {
         const store = new MemoryStore(":memory:");
-        for (let i = 0; i < 5; i++) updateRelationship(store, Channel, "u", "hostile", true, 1000);
+        for (let i = 0; i < 5; i++) updateRelationship(store, Channel, "u", -1, true, 1000);
         expect(currentRelationship(store, "u", 1000).affinity).toBeLessThan(-0.5);
     });
 
     it("lets feelings fade over time", () => {
         const store = new MemoryStore(":memory:");
-        for (let i = 0; i < 5; i++) updateRelationship(store, Channel, "u", "hostile", true, 0);
+        for (let i = 0; i < 5; i++) updateRelationship(store, Channel, "u", -1, true, 0);
         const soon = currentRelationship(store, "u", DAY).affinity;
         const later = currentRelationship(store, "u", 90 * DAY).affinity;
         expect(Math.abs(later)).toBeLessThan(Math.abs(soon));
@@ -741,20 +753,20 @@ describe("relationships", () => {
 
     it("grows familiar through talking", () => {
         const store = new MemoryStore(":memory:");
-        for (let i = 0; i < 40; i++) updateRelationship(store, Channel, "u", "neutral", true, 1000);
+        for (let i = 0; i < 40; i++) updateRelationship(store, Channel, "u", 0, true, 1000);
         expect(describeRelationship(currentRelationship(store, "u", 1000))).toContain("know them well");
     });
 
     it("carries feelings about someone from one group to another", () => {
         const store = new MemoryStore(":memory:");
-        updateRelationship(store, Channel, "u", "hostile", true, 0);
-        updateRelationship(store, "cli:other", "u", "neutral", false, 1);
-        expect(currentRelationship(store, "u", 1).affinity).toBeCloseTo(-0.12);
+        updateRelationship(store, Channel, "u", -1, true, 0);
+        updateRelationship(store, "cli:other", "u", 0, false, 1);
+        expect(currentRelationship(store, "u", 1).affinity).toBeCloseTo(-0.15);
     });
 
     it("applies the daily gain cap across groups", () => {
         const store = new MemoryStore(":memory:");
-        for (let i = 0; i < 50; i++) updateRelationship(store, i % 2 ? Channel : "cli:other", "u", "friendly", true, 1000 + i);
+        for (let i = 0; i < 50; i++) updateRelationship(store, i % 2 ? Channel : "cli:other", "u", 1, true, 1000 + i);
         expect(currentRelationship(store, "u", 1050).affinity).toBeCloseTo(0.1, 2);
     });
 
