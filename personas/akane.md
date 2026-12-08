@@ -46,7 +46,7 @@ reactions: # the only reactions she uses, listed per platform because QQ's set i
     暗中观察: 269
     吃瓜: 271
     🫡: 282
-    💀: 424
+    按按钮（💀）: 424
 
 savedImages:
   taste: 百合、音游、可爱的女孩子 和 FPS 的梗图、好用的表情包 # what she likes enough to keep; only the picture-judging step sees this
