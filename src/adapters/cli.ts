@@ -24,6 +24,7 @@ export class CliAdapter implements Adapter {
     readonly sent: { channelId: string; text: string; messageId: string; replyToMessageId?: string }[] = [];
     readonly sentImages: { channelId: string; messageId: string; image: OutgoingImage }[] = [];
     readonly reactions: { messageId: string; emoji: string }[] = [];
+    readonly unsent: { channelId: string; messageId: string }[] = [];
     readonly #clock: Clock;
     readonly #selfName: string;
     /** Keeps IDs unique across simulator runs that share a database. */
@@ -186,6 +187,13 @@ export class CliAdapter implements Adapter {
     }
 
     async sendTyping(): Promise<void> {}
+
+    /** Like a real platform, taking a message back is announced as a removal. */
+    async unsend(channel: ChannelRef, messageId: string): Promise<void> {
+        this.unsent.push({ channelId: channel.channelId, messageId });
+        this.#print(`${this.#selfName} took back ${messageId}`);
+        this.#onRemoved?.({ platform: this.platform, channelId: channel.channelId, messageIds: [messageId] });
+    }
 
     async react(_channel: ChannelRef, messageId: string, emoji: string): Promise<void> {
         this.reactions.push({ messageId, emoji });

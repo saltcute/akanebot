@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ConversationDetail, ConversationMessage, ConversationSummary } from "../api-types.ts";
 import type { Tab } from "./app.tsx";
 import { showDecisions, showPerson } from "./dialogs.tsx";
-import { act, api, count, formatTime, type Option, Pill, Select, Time, tick, toast, useStore } from "./ui.tsx";
+import { act, api, confirm, count, formatTime, type Option, Pill, Select, Time, tick, toast, useStore } from "./ui.tsx";
 
 const STICK_TO_BOTTOM_PX = 40;
 const MUTE_CHOICES: Option[] = [
@@ -131,7 +131,7 @@ function Quote({ quoted }: { quoted: ConversationMessage["quoted"] }) {
     );
 }
 
-function Message({ message }: { message: ConversationMessage }) {
+function Message({ message, onRecall }: { message: ConversationMessage; onRecall: (message: ConversationMessage) => void }) {
     const classes = ["message", message.isSelf && "self", message.isShadow && "shadow", message.addressed && "addressed"].filter(Boolean).join(" ");
     return (
         <article class={classes}>
@@ -150,6 +150,11 @@ function Message({ message }: { message: ConversationMessage }) {
                         Why?
                     </button>
                 )}
+                {message.isSelf && !message.isShadow && !message.isEvent ? (
+                    <button type="button" class="why" title="Take it back in the chat, and out of what she can see" onClick={() => onRecall(message)}>
+                        Recall
+                    </button>
+                ) : undefined}
             </div>
             {message.isReply ? <Quote quoted={message.quoted} /> : undefined}
             <p class="message-text">{message.text}</p>
@@ -166,7 +171,7 @@ function Message({ message }: { message: ConversationMessage }) {
 }
 
 /** Follows new messages while scrolled to the bottom, and stays put while the operator reads further up. Keyed by conversation, so it starts at the bottom. */
-function Transcript({ conversation }: { conversation: ConversationDetail }) {
+function Transcript({ conversation, onRecall }: { conversation: ConversationDetail; onRecall: (message: ConversationMessage) => void }) {
     const log = useRef<HTMLDivElement>(null);
     const stuck = useRef(true);
     useLayoutEffect(() => {
@@ -190,7 +195,7 @@ function Transcript({ conversation }: { conversation: ConversationDetail }) {
                                   </div>,
                               ]
                             : []),
-                        <Message key={message.messageId} message={message} />,
+                        <Message key={message.messageId} message={message} onRecall={onRecall} />,
                     ])}
                 </div>
             )}
@@ -214,6 +219,20 @@ function ConversationPane({ state }: { state: ConversationsState }) {
             await state.load();
             toast(undigested === 0 ? "Saved to memory" : "Couldn't finish, so those messages stay queued. Check the alerts.");
         });
+    const recall = async (message: ConversationMessage) => {
+        const agreed = await confirm({
+            title: "Recall her message?",
+            message:
+                "It's taken back in the chat and leaves her log and what she can see. QQ only allows this for a couple of minutes after sending, unless she's an admin.",
+            action: "Recall",
+            danger: true,
+        });
+        if (!agreed) return;
+        act(async () => {
+            await api(`${path}/messages/${encodeURIComponent(message.messageId)}/recall`, { method: "POST" });
+            await state.load();
+        }, "Recalled");
+    };
     return (
         <>
             <div class="toolbar">
@@ -242,7 +261,7 @@ function ConversationPane({ state }: { state: ConversationsState }) {
                     {conversation.undigested > 0 ? `Save ${conversation.undigested} to memory` : "All saved"}
                 </button>
             </div>
-            <Transcript key={conversation.key} conversation={conversation} />
+            <Transcript key={conversation.key} conversation={conversation} onRecall={recall} />
         </>
     );
 }

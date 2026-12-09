@@ -340,6 +340,21 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
             handle: async (request) => ({ undigested: await runtime.digestConversation(conversationKey(request)) }),
         },
         {
+            method: "POST",
+            path: /^\/api\/conversations\/([^/]+)\/messages\/([^/]+)\/recall$/,
+            handle: async (request) => {
+                let outcome: Awaited<ReturnType<Runtime["recallMessage"]>>;
+                try {
+                    outcome = await runtime.recallMessage(conversationKey(request), request.params[1] ?? "");
+                } catch (error) {
+                    // What the platform said, such as that it's too late. Never chat text, so it's safe to show.
+                    throw new HttpError(502, `The platform wouldn't take it back: ${error instanceof Error ? error.message : String(error)}`);
+                }
+                if (outcome === "not_found") throw new HttpError(404, "She has no such message in view here");
+                if (outcome === "unsupported") throw new HttpError(400, "This platform can't take messages back");
+            },
+        },
+        {
             method: "GET",
             path: /^\/api\/messages\/([^/]+)\/decisions$/,
             handle: (request) => ({ decisions: runtime.decisionsAbout(request.params[0] ?? "") }),

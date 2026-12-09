@@ -756,6 +756,23 @@ export class Runtime {
         return true;
     }
 
+    /**
+     * Takes one of her own messages back on the platform, then out of the log and what she can see. Throws if the platform refuses,
+     * such as once QQ's time to recall has passed. The removal the platform then announces finds nothing left to do.
+     */
+    async recallMessage(key: string, messageId: string): Promise<"recalled" | "not_found" | "unsupported"> {
+        if (!this.#allowedChannels.has(key)) return "not_found";
+        const own = this.#visibleMessages(key).find((message) => message.messageId === messageId && message.isSelf && !message.groupEvent);
+        if (!own) return "not_found";
+        const channel = this.#channel(own);
+        if (!channel.adapter.unsend) return "unsupported";
+        await channel.adapter.unsend(channel.ref, messageId);
+        this.memory.store.deleteLogged(key, messageId);
+        this.#unsee(key, messageId);
+        this.#options.trace.record("control.web", { channel: key, messageId, detail: { action: "recall_message" } });
+        return "recalled";
+    }
+
     /** Also drops what shows part of it: the preview above a reply, and the line saying it was pinned. */
     #unsee(channel: string, messageId: string): void {
         const perception = this.#channels.get(channel)?.perception;

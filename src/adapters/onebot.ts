@@ -543,6 +543,11 @@ export class OneBotAdapter implements Adapter {
         await this.#call("set_msg_emoji_like", { message_id: messageId, emoji_id: emojiId, set: true });
     }
 
+    /** QQ only lets her recall her own message for a couple of minutes after sending it, unless she's a group admin. */
+    async unsend(_channel: ChannelRef, messageId: string): Promise<void> {
+        await this.#call("delete_msg", { message_id: Number(messageId) });
+    }
+
     channelName(channelId: string): string | undefined {
         const partner = privatePartner(channelId);
         if (partner !== undefined) return `private chat with ${this.#names.get(partner) ?? partner}`;

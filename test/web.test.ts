@@ -288,6 +288,58 @@ describe("web console conversations", () => {
         expect((await json("/api/memories")).memories[0].gist).toBe("they talked about noodles");
     });
 
+    /** Logged as hers before the channel is live, so it comes back as part of the restored window. */
+    function logOwn(store: MemoryStore, messageId: string, text: string): void {
+        store.logMessage(
+            {
+                platform: "cli",
+                channelId: "group",
+                messageId,
+                sender: { id: "self", displayName: PERSONA.name, isBot: false },
+                text,
+                sentAt: 999_000,
+                mentionsSelf: false,
+                repliesToSelf: false,
+                isBacklog: false,
+                isSelf: true,
+            },
+            "cli:self",
+            true,
+        );
+    }
+
+    it("recalls her own message on the platform, and takes it out of the log and what she can see", async () => {
+        const { adapter, store, runtime, json, post, trace } = await setup();
+        logOwn(store, "own1", "oops wrong chat");
+        adapter.say("bob", "lol", "group", { messageId: "own1", by: PERSONA.name, byUser: "cli:self", text: "oops wrong chat", isSelf: true });
+        await post(`/api/conversations/${CHANNEL_PATH}/messages/own1/recall`);
+        expect(adapter.unsent).toEqual([{ channelId: "group", messageId: "own1" }]);
+        expect(JSON.stringify(runtime.conversation(CHANNEL))).not.toContain("oops wrong chat");
+        expect(JSON.stringify(await json("/api/history"))).not.toContain("oops wrong chat");
+        expect(trace.ofKind("control.web").at(-1)).toMatchObject({ channel: CHANNEL, messageId: "own1", detail: { action: "recall_message" } });
+    });
+
+    it("recalls only her own messages that are in view", async () => {
+        const { adapter, call } = await setup();
+        const id = adapter.say("alice", "mine, not hers");
+        expect((await call(`/api/conversations/${CHANNEL_PATH}/messages/${encodeURIComponent(id)}/recall`, { method: "POST" })).status).toBe(404);
+        expect((await call(`/api/conversations/${CHANNEL_PATH}/messages/nope/recall`, { method: "POST" })).status).toBe(404);
+        expect(adapter.unsent).toEqual([]);
+    });
+
+    it("keeps the message and says why when the platform won't take it back", async () => {
+        const { adapter, store, runtime, call, errors } = await setup();
+        logOwn(store, "own1", "too late now");
+        adapter.unsend = async () => {
+            throw new Error("OneBot call failed: timeout");
+        };
+        const response = await call(`/api/conversations/${CHANNEL_PATH}/messages/own1/recall`, { method: "POST" });
+        expect(response.status).toBe(502);
+        expect(((await response.json()) as { error: string }).error).toContain("timeout");
+        expect(runtime.conversation(CHANNEL)?.messages.map((message) => message.text)).toEqual(["too late now"]);
+        expect(errors).toEqual([]);
+    });
+
     it("stops and resumes everywhere, and survives in the status", async () => {
         const { json, post, runtime } = await setup();
         await post("/api/control/kill");

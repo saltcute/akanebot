@@ -148,6 +148,8 @@ export interface Adapter {
     sendImage?(channel: ChannelRef, image: OutgoingImage, options?: SendOptions): Promise<{ messageId: string }>;
     sendTyping(channel: ChannelRef): Promise<void>;
     react?(channel: ChannelRef, messageId: string, emoji: string): Promise<void>;
+    /** Takes back a message she sent. Throws if the platform refuses, such as once QQ's time to recall has passed. */
+    unsend?(channel: ChannelRef, messageId: string): Promise<void>;
     /** A human-readable name for a channel, if the platform has one to hand. */
     channelName?(channelId: string): string | undefined;
 }

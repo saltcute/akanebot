@@ -415,6 +415,11 @@ export class DiscordAdapter implements Adapter {
         await target.messages.react(messageId, emoji);
     }
 
+    async unsend(channel: ChannelRef, messageId: string): Promise<void> {
+        const target = await this.#sendable(channel);
+        await target.messages.delete(messageId);
+    }
+
     channelName(channelId: string): string | undefined {
         const partner = privatePartner(channelId);
         if (partner !== undefined) return `DM with ${this.#client.users.cache.get(partner)?.username ?? partner}`;
