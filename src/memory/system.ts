@@ -1,4 +1,4 @@
-import type { ChatMessage } from "../adapters/types.ts";
+import { type ChatMessage, privatePartnerKey } from "../adapters/types.ts";
 import { isAsleep, localTime } from "../body/schedule.ts";
 import { NO_LINKS, type People } from "../control/people.ts";
 import { userKey } from "../control/state.ts";
@@ -152,14 +152,21 @@ export class MemorySystem {
         };
     }
 
-    /** Checked on every recall as well as when written, so walling off a group or delisting it takes effect at once. */
+    /**
+     * Checked on every recall as well as when written, so walling off a group or delisting it takes effect at once.
+     * Alone with someone, everything she knows about them can come to mind, from any chat and past any wall, since it's theirs.
+     */
     #recallableIn(channel: string, speakers: readonly string[]): Memory[] {
         const local = this.store.activeIn(channel);
-        if (!this.#sharesMemory(channel)) return local;
-        const fromElsewhere = this.store
-            .activeShared()
-            .filter((memory) => memory.scope !== channel && this.#sharesMemory(memory.scope) && canCrossGroups(memory, speakers));
-        return [...local, ...fromElsewhere];
+        const partner = privatePartnerKey(channel);
+        const aboutThem = partner === undefined ? [] : this.store.activeAbout(partner, this.#people).filter((memory) => memory.scope !== channel);
+        const fromElsewhere = this.#sharesMemory(channel)
+            ? this.store
+                  .activeShared()
+                  .filter((memory) => memory.scope !== channel && this.#sharesMemory(memory.scope) && canCrossGroups(memory, speakers))
+            : [];
+        const seen = new Set(aboutThem.map((memory) => memory.id));
+        return [...local, ...aboutThem, ...fromElsewhere.filter((memory) => !seen.has(memory.id))];
     }
 
     /** Digests a finished conversation. If the model fails, it stays open and is retried later. */

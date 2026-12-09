@@ -467,6 +467,22 @@ export class MemoryStore {
         return this.#all<MemoryRow>("SELECT * FROM memories WHERE reach = 'shared' AND status = 'active' AND supersededBy IS NULL").map(toMemory);
     }
 
+    /**
+     * Every active memory about this person, from every chat and whatever its reach: by any of their accounts, or by a name they go by.
+     * Only for talking with that person alone, since it ignores every wall.
+     */
+    activeAbout(user: string, people: People = NO_LINKS): Memory[] {
+        const ids = this.#memoriesNaming(user, people);
+        for (const account of people.accountsOf(user)) {
+            for (const { id } of this.#all<{ id: number }>("SELECT id FROM memories WHERE subject = ?", account)) ids.add(id);
+        }
+        if (ids.size === 0) return [];
+        return this.#all<MemoryRow>(
+            `SELECT * FROM memories WHERE id IN (${[...ids].map(() => "?").join(", ")}) AND status = 'active' AND supersededBy IS NULL`,
+            ...ids,
+        ).map(toMemory);
+    }
+
     all(): Memory[] {
         return this.#all<MemoryRow>("SELECT * FROM memories ORDER BY id").map(toMemory);
     }
@@ -617,21 +633,30 @@ export class MemoryStore {
 
     #memoriesDerivedFrom(user: string, people: People): Set<number> {
         const ids = new Set<number>();
-        const configuredName = people.nameOf(user);
-        const names = new Set(configuredName ? [configuredName] : []);
         for (const account of people.accountsOf(user)) {
-            // Things others said about this person are stored under their display name, so those go too.
-            const used = this.#all<{ name: string }>(
-                "SELECT displayName AS name FROM rawLog WHERE userKey = ?1 UNION SELECT accountName FROM rawLog WHERE userKey = ?1 AND accountName IS NOT NULL",
-                account,
-            );
-            for (const { name } of used) names.add(name);
             const derived = this.#all<{ id: number }>(
                 `SELECT id FROM memories WHERE subject = ?1 OR attributedTo = ?1
                  UNION SELECT memoryId AS id FROM memorySources WHERE speaker = ?1`,
                 account,
             );
             for (const { id } of derived) ids.add(id);
+        }
+        for (const id of this.#memoriesNaming(user, people)) ids.add(id);
+        return ids;
+    }
+
+    /** Memories about this person under a name rather than an account: one set in config, an alias, or a name they've shown in a chat. */
+    #memoriesNaming(user: string, people: People): Set<number> {
+        const ids = new Set<number>();
+        const configuredName = people.nameOf(user);
+        const names = new Set(configuredName ? [configuredName] : []);
+        for (const account of people.accountsOf(user)) {
+            // Things others said about this person are stored under their display name.
+            const used = this.#all<{ name: string }>(
+                "SELECT displayName AS name FROM rawLog WHERE userKey = ?1 UNION SELECT accountName FROM rawLog WHERE userKey = ?1 AND accountName IS NOT NULL",
+                account,
+            );
+            for (const { name } of used) names.add(name);
         }
         for (const name of names)
             for (const { id } of this.#all<{ id: number }>("SELECT id FROM memories WHERE subject = ?", `name:${name}`)) ids.add(id);

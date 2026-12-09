@@ -174,6 +174,13 @@ export function privatePartner(channelId: string): string | undefined {
     return channelId.startsWith(PRIVATE_PREFIX) ? channelId.slice(PRIVATE_PREFIX.length) : undefined;
 }
 
+/** The user key of whoever a private chat is with, from its channel key: `qq:private:123` gives `qq:123`. Undefined for a group. */
+export function privatePartnerKey(channel: string): string | undefined {
+    const separator = channel.indexOf(":");
+    const partner = privatePartner(channel.slice(separator + 1));
+    return partner === undefined ? undefined : `${channel.slice(0, separator)}:${partner}`;
+}
+
 /** Takes a channel or a channel key such as `qq:private:123`. */
 export function chatKind(channel: ChannelRef | string): ChatKind {
     const channelId = typeof channel === "string" ? channel.slice(channel.indexOf(":") + 1) : channel.channelId;

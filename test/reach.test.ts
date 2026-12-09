@@ -304,6 +304,42 @@ describe("recalling across groups", () => {
     });
 });
 
+describe("recalling in a private chat", () => {
+    const Dm = "qq:private:alice";
+
+    it("brings up everything about the person, from walled groups and group-only memories too", async () => {
+        const { store, recallFor } = setup();
+        store.addMemory(draft({ scope: WALLED, reach: "group" }));
+        const { block, recalled } = await recallFor(Dm, "alice");
+        expect(recalled).toHaveLength(1);
+        expect(block).toContain(GIST);
+        expect(block).toContain("(from another group)");
+    });
+
+    it("finds them under a linked account or a name they go by", async () => {
+        const people = new People([{ name: "爱丽丝", ids: ["qq:alice", "discord:a1"], aliases: ["小爱"] }]);
+        const { store, recallFor } = setup(undefined, people);
+        store.addMemory(draft({ scope: "discord:c", reach: "group", subject: "discord:a1" }));
+        store.addMemory(
+            draft({ scope: WALLED, reach: "group", subject: "name:小爱", gist: `${GIST} 小爱`, sources: [{ messageId: "m2", speaker: "qq:bob" }] }),
+        );
+        expect((await recallFor(Dm, "alice")).recalled).toHaveLength(2);
+    });
+
+    it("keeps what isn't about them where it was", async () => {
+        const { store, recallFor } = setup();
+        store.addMemory(draft({ scope: WALLED, reach: "group", subject: "qq:bob" }));
+        store.addMemory(draft({ scope: WALLED, reach: "group", kind: "episode", subject: null }));
+        expect((await recallFor(Dm, "alice")).recalled).toEqual([]);
+    });
+
+    it("leaves groups as they were, so their group-only memories don't follow them into another group", async () => {
+        const { store, recallFor } = setup();
+        store.addMemory(draft({ scope: WALLED, reach: "group" }));
+        expect((await recallFor(THERE, "alice")).recalled).toEqual([]);
+    });
+});
+
 describe("consolidating shared memories", () => {
     const shares = (scope: string) => scope !== WALLED;
 
