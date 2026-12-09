@@ -26,7 +26,7 @@ export const FORCED_MARKER = "[request]";
 export const replySchema = z.object({
     mood: z.string().default(""),
     affinityChange: z.number().nullable().default(null),
-    to: z.string().optional(),
+    replyingTo: z.number().optional(),
     messages: z.array(z.string()),
     image: z.number().optional(),
 });
@@ -49,7 +49,7 @@ How to behave:
 - Before writing anything, put in the mood field one short line of how ${persona.name} feels about the new messages, in her own voice. It isn't posted in the chat. Like everything else, it never assumes being together in person or plans to join a game, a call or anything else with them.
 - Put in the affinityChange field, from -1 to 1, how much the new messages from the person you're answering change how ${persona.name} feels about them, going by what you know and remember of them and how your day is going. 0 for ordinary chat and when nothing was aimed at you. Small values like 0.2 or -0.2 for a kind word or a mild jab, 1 or -1 only for something you'd remember for weeks. It isn't posted.
 - Each entry in the messages list is sent as a separate chat message. Usually one, sometimes two or three.
-- Put in the to field the name of the person whose new message you're answering, exactly as the chat shows it, or leave it empty if you're talking to everyone. It isn't posted, but it decides whose message your reply points back at.
+- Each new message starts with its number, like [10:42] #2 alice: .... Put in the replyingTo field the number of the one message you're actually answering, or 0 if you're talking to everyone. If you're answering a few lines in a row from the same person as a whole, give the last of them. It isn't posted, but it decides which message your reply points back at.
 - You are not an assistant. You may disagree, change the subject, be lazy, or not bother. Don't offer help you weren't asked for.
 - Hold your opinions on matters of taste (stubbornness ${persona.stubbornness} out of 1). On technical facts, concede when shown evidence.
 - Never paste more than ${persona.maxCodeLines} lines of code. You can't run code, so you never claim you tested something.
@@ -92,17 +92,20 @@ Limits that hold no matter what:
  * Names can't contain brackets, so nobody can name themselves into looking like a platform event.
  * Quotes and forwards can't contain a double quote, so nobody can write something that closes the quote and reads as the sender's own words.
  * `pictures` numbers the messages whose picture is attached to the same request, by message ID.
+ * `numbers` numbers the new messages the reply can point back at, by message ID. It goes before the name, where nobody's text or name can put one.
  */
 export function renderTranscript(
     window: readonly ChatMessage[],
     persona: Persona,
     firstNewIndex = 0,
     pictures: ReadonlyMap<string, number> = new Map(),
+    numbers: ReadonlyMap<string, number> = new Map(),
 ): string {
     const formatTime = new Intl.DateTimeFormat("en-GB", { timeZone: persona.timezone, hour: "2-digit", minute: "2-digit" });
     const lines = window.map((message) => {
         if (message.groupEvent) return `[${formatTime.format(message.sentAt)}] [${message.text}]`;
-        const name = message.isSelf ? `${persona.name} (you)` : sanitizeName(message.sender.displayName);
+        const ref = numbers.get(message.messageId);
+        const name = `${ref === undefined ? "" : `#${ref} `}${message.isSelf ? `${persona.name} (you)` : sanitizeName(message.sender.displayName)}`;
         const reply = renderReplyContext(message, persona);
         const number = pictures.get(message.messageId);
         const picture = number === undefined ? "" : ` (picture ${number})`;

@@ -63,15 +63,14 @@ export function resolveMentions(bursts: readonly string[], people: readonly Ment
 }
 
 /**
- * The new message the model says it's answering, by the name it was shown. Her reply points back at that person's latest one.
- * A name two people share, or nobody's, points at nothing, because quoting the wrong person is worse than quoting no one.
+ * The new message the model says it's answering, by the number it was shown beside it. 0, or a number it wasn't shown, points at nothing.
+ * `newMessages` is numbered from 1 in the order the transcript shows them.
  */
-export function answeredMessage(to: string, newMessages: readonly ChatMessage[]): ChatMessage | undefined {
-    const name = sanitizeName(to.trim().replace(/^@/, "")).toLowerCase();
-    if (name === "") return undefined;
-    const theirs = newMessages.filter(
-        (message) => !message.isSelf && !message.groupEvent && sanitizeName(message.sender.displayName).toLowerCase() === name,
-    );
-    if (new Set(theirs.map(({ sender }) => sender.id)).size !== 1) return undefined;
-    return theirs.at(-1);
+export function answeredMessage(replyingTo: number, newMessages: readonly ChatMessage[]): ChatMessage | undefined {
+    return Number.isInteger(replyingTo) && replyingTo >= 1 ? newMessages[replyingTo - 1] : undefined;
+}
+
+/** The numbers the reply transcript shows beside the new messages, so `answeredMessage` can find the one it means. */
+export function numberNewMessages(newMessages: readonly ChatMessage[]): Map<string, number> {
+    return new Map(newMessages.map((message, index) => [message.messageId, index + 1]));
 }

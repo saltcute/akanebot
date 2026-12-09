@@ -75,7 +75,7 @@ import { type Persona, reactionChoicesIn } from "./persona/schema.ts";
 import { explainAliases, explainClocks, timeThere } from "./reply/aliases.ts";
 import { exceedsCodeLimit, toBursts } from "./reply/bursts.ts";
 import { type GuardLimits, SendGuard } from "./reply/guards.ts";
-import { answeredMessage, mentionablePeople, resolveMentions } from "./reply/mentions.ts";
+import { answeredMessage, mentionablePeople, numberNewMessages, resolveMentions } from "./reply/mentions.ts";
 import { choosePictures, pictureLabel, type ShownPicture } from "./reply/pictures.ts";
 import {
     forcedNote,
@@ -1188,6 +1188,8 @@ export class Runtime {
         const volatile = renderReplyState({ now, persona, competence, addressed: talkedTo, situation });
         const stable = renderReplyInstructions(persona, chatKind(channel.ref));
         const fetched = await Promise.all(pictures.map(({ image }) => this.#fetched(channel.ref.platform, image)));
+        const replyNumbers = numberNewMessages(newMessages);
+        const replyTranscript = renderTranscript(window, persona, firstNewIndex, new Map(), replyNumbers);
         const write = (shown: readonly ShownPicture[]) => {
             const numbers = new Map(shown.map((picture) => [picture.messageId, picture.number]));
             const images = shown.map(({ image, number }, index) => {
@@ -1198,7 +1200,7 @@ export class Runtime {
             });
             return llm.generate(role, {
                 stable,
-                transcript: `${context}${shown.length > 0 ? renderTranscript(window, persona, firstNewIndex, numbers) : transcript}`,
+                transcript: `${context}${shown.length > 0 ? renderTranscript(window, persona, firstNewIndex, numbers, replyNumbers) : replyTranscript}`,
                 volatile,
                 ...(images.length > 0 ? { images } : {}),
                 schema: replySchema,
@@ -1227,14 +1229,14 @@ export class Runtime {
         if (result.data.mood) trace.record("reply.mood", { channel: key, ...idField, detail: { mood: result.data.mood } });
         if (result.data.affinityChange !== null) {
             // She knows whose message she answered better than the gate did. Anyone else is no change.
-            const answered = result.data.to === undefined ? undefined : answeredMessage(result.data.to, newMessages);
+            const answered = result.data.replyingTo === undefined ? undefined : answeredMessage(result.data.replyingTo, newMessages);
             feeling.reply = { change: result.data.affinityChange, user: answered ? userKey(answered) : askerKey };
         }
         if (this.#options.captureReplies) {
             this.#captureReply(key, messageId, window, {
                 role,
                 stable,
-                transcript: `${context}${transcript}`,
+                transcript: `${context}${replyTranscript}`,
                 volatile,
                 maxOutput: technical ? TECHNICAL_MAX_OUTPUT : REPLY_MAX_OUTPUT,
                 sawPictures,
@@ -1266,9 +1268,10 @@ export class Runtime {
             if (!(await sleep(clock, planned - (clock.now() - attendStart), lease.signal))) return;
         }
 
-        // The model says whose message it answered. Without that, only someone who spoke to her is a safe guess.
-        const to = result.data.to;
-        const answering = to === undefined ? (decision.addressed ? asker : undefined) : answeredMessage(to, newMessages);
+        // The model says which message it answered. Without that, only someone who spoke to her is a safe guess.
+        const { replyingTo } = result.data;
+        const chosen = replyingTo !== undefined;
+        const answering = chosen ? answeredMessage(replyingTo, newMessages) : decision.addressed ? asker : undefined;
         lease.setState("sending");
         for (const [index, { text, mention }] of resolveMentions(bursts, mentionablePeople(window)).entries()) {
             if (pacing && !(await this.#type(channel, typingDelay(pacing, text, this.#pacingRng, index === 0), lease.signal))) return;
@@ -1280,7 +1283,7 @@ export class Runtime {
                 return;
             }
             // Once someone else has spoken since the message she's answering, a bare reply would read as an answer to them.
-            const quote = index === 0 && answering && interruptedSince(answering, [...window, ...overtakenBy]) ? answering : undefined;
+            const quote = index === 0 && answering && interruptedSince(answering, [...window, ...overtakenBy], chosen) ? answering : undefined;
             const outcome = await this.guard.send(channel.adapter, channel.ref, text, {
                 signal: lease.signal,
                 // The first line decides whether the reply may go out, so it's never cut off partway.
@@ -1303,7 +1306,8 @@ export class Runtime {
         }
         if (picked) {
             const skipShare = forced !== undefined || bursts.length > 0;
-            await this.#sendSavedImage(channel, picked, seenSeq, decision.addressed, lease, skipShare, bursts.length === 0 ? answering : undefined);
+            const quoted = bursts.length === 0 ? answering : undefined;
+            await this.#sendSavedImage(channel, picked, seenSeq, decision.addressed, lease, skipShare, quoted, chosen);
         }
     }
 
@@ -1377,6 +1381,7 @@ export class Runtime {
         lease: Lease,
         skipShare: boolean,
         answering?: ChatMessage,
+        chosen = false,
     ): Promise<void> {
         const { clock, pacing, trace } = this.#options;
         const { perception } = channel;
@@ -1391,7 +1396,7 @@ export class Runtime {
             trace.record("reply.abandoned", { channel: key, detail: { overtakenBy: overtakenBy.length } });
             return;
         }
-        const quote = answering && interruptedSince(answering, perception.window()) ? answering : undefined;
+        const quote = answering && interruptedSince(answering, perception.window(), chosen) ? answering : undefined;
         const options = { signal: lease.signal, skipShare, ...(quote ? { replyToMessageId: quote.messageId } : {}) };
         const outcome = content.link
             ? await this.guard.send(channel.adapter, channel.ref, content.link, options)
@@ -1734,13 +1739,14 @@ function isSpoken(message: ChatMessage): boolean {
 
 /**
  * Whether someone other than its author has spoken after `message`, so a reply posted now would sit under their words.
- * The author adding to their own message doesn't count, and neither do her own lines or group events.
+ * Her own lines and group events don't count. The author adding to their own message doesn't either, unless the reply picked
+ * `message` out from among their lines (`chosen`), because then a bare reply would read as an answer to their last one.
  */
-function interruptedSince(message: ChatMessage, chat: readonly ChatMessage[]): boolean {
+function interruptedSince(message: ChatMessage, chat: readonly ChatMessage[], chosen = false): boolean {
     const start = chat.indexOf(message);
     if (start === -1) return false;
     const author = userKey(message);
-    return chat.slice(start + 1).some((later) => isSpoken(later) && !later.isSelf && userKey(later) !== author);
+    return chat.slice(start + 1).some((later) => isSpoken(later) && !later.isSelf && (chosen || userKey(later) !== author));
 }
 
 function lateReplyNote(ageMs: number): string[] {
