@@ -98,11 +98,13 @@ export class SendGuard {
 
     #checked(channel: ChannelRef, text: string, options: SendOptions, post: () => Post): Promise<SendOutcome> | SendOutcome {
         const key = channelKey(channel);
-        if (options.signal?.aborted) return this.#blocked(key, "aborted");
-        if (this.#shareExceeded(key)) return this.#blocked(key, "share_breaker");
-        if (this.#inBotLoop(key)) return this.#blocked(key, "bot_loop");
+        if (options.signal?.aborted) return this.#blocked(key, "aborted", text);
+        const share = this.#shareExceeded(key);
+        if (share) return this.#blocked(key, "share_breaker", text, share);
+        if (this.#inBotLoop(key))
+            return this.#blocked(key, "bot_loop", text, { recent: speakerLine((this.#recent.get(key) ?? []).slice(-BOT_LOOP_WINDOW)) });
         // The bucket is shared, and words nobody will see mustn't use up what a live group has left.
-        if (!this.#shadowChannels.has(key) && !this.#takeToken()) return this.#blocked(key, "rate_limited");
+        if (!this.#shadowChannels.has(key) && !this.#takeToken()) return this.#blocked(key, "rate_limited", text, { tokens: this.#tokens });
         return this.#deliver(channel, text, options, post);
     }
 
@@ -156,8 +158,9 @@ export class SendGuard {
         }
     }
 
-    #blocked(channel: string, reason: BlockReason): SendOutcome {
-        this.#trace.record("send.blocked", { channel, detail: { reason } });
+    /** The trace carries what was held back and the numbers that held it back, so a block can be explained afterwards. */
+    #blocked(channel: string, reason: BlockReason, text: string, why: Record<string, unknown> = {}): SendOutcome {
+        this.#trace.record("send.blocked", { channel, detail: { reason, text, ...why } });
         return { kind: "blocked", reason };
     }
 
@@ -179,10 +182,14 @@ export class SendGuard {
         this.#recent.set(channel, recent);
     }
 
-    #shareExceeded(channel: string): boolean {
+    /** The counts that tripped the breaker, or undefined when it holds. */
+    #shareExceeded(channel: string): { own: number; sample: number; share: number; maxShare: number; recent: string } | undefined {
         const recent = this.#recent.get(channel) ?? [];
-        if (recent.length < this.#limits.minShareSample) return false;
-        return recent.filter((speaker) => speaker === "self").length / recent.length > this.#limits.maxShare;
+        if (recent.length < this.#limits.minShareSample) return undefined;
+        const own = recent.filter((speaker) => speaker === "self").length;
+        const share = own / recent.length;
+        if (share <= this.#limits.maxShare) return undefined;
+        return { own, sample: recent.length, share: Math.round(share * 100) / 100, maxShare: this.#limits.maxShare, recent: speakerLine(recent) };
     }
 
     #inBotLoop(channel: string): boolean {
@@ -199,6 +206,11 @@ export class SendGuard {
         this.#tokens -= 1;
         return true;
     }
+}
+
+/** Oldest first, one letter each: s for her, h for a human, b for another bot. Short enough for a trace. */
+function speakerLine(recent: readonly Speaker[]): string {
+    return recent.map((speaker) => (speaker === "self" ? "s" : speaker === "human" ? "h" : "b")).join("");
 }
 
 function idKey(channel: ChannelRef, messageId: string): string {

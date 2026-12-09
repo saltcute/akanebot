@@ -50,7 +50,7 @@ const SHOWN_KEYS: Readonly<Record<string, readonly string[]>> = {
     "reply.pictures": ["shown", "result"],
     "reply.silent": ["result", "category"],
     "routine.change": ["activity", "present"],
-    "send.blocked": ["reason"],
+    "send.blocked": ["reason", "own", "sample", "share", "maxShare", "recent", "tokens"],
 };
 
 function pick(source: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {

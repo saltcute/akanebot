@@ -166,6 +166,23 @@ describe("SendGuard.send", () => {
         await expect(guard.send(adapter, channel, "x")).resolves.toEqual({ kind: "blocked", reason: "share_breaker" });
     });
 
+    it("traces what the share breaker held back and the counts that tripped it", async () => {
+        const { guard, adapter, trace } = setup({ bucketCapacity: 100 });
+        for (let i = 0; i < 3; i++) guard.observe(message(`in${i}`));
+        for (let i = 0; i < 3; i++) await guard.send(adapter, channel, "x");
+        await guard.send(adapter, channel, "held back");
+        const blocked = trace.all().find((event) => event.kind === "send.blocked");
+        expect(blocked?.detail).toEqual({
+            reason: "share_breaker",
+            text: "held back",
+            own: 3,
+            sample: 6,
+            share: 0.5,
+            maxShare: 0.4,
+            recent: "hhhsss",
+        });
+    });
+
     describe("sendImage", () => {
         const image = { bytes: Uint8Array.of(1), mime: "image/png" };
 
