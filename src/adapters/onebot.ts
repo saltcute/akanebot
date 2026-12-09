@@ -17,6 +17,7 @@ import type {
     Sender,
     SendOptions,
 } from "./types.ts";
+import { privateChannelId, privatePartner } from "./types.ts";
 
 const MAX_MESSAGE_CHARS = 4000;
 const MAX_DESCRIBABLE_IMAGE_BYTES = 5_000_000;
@@ -55,6 +56,7 @@ const NOTICE_KINDS: Readonly<Record<string, GroupEventKind>> = {
     "essence/delete": "unpinned",
     "notify/poke": "poked",
     "group_recall/": "recalled",
+    "friend_recall/": "recalled",
 };
 
 const idSchema = z.union([z.number(), z.string()]).transform(String);
@@ -62,8 +64,12 @@ const segmentSchema = z.object({ type: z.string(), data: z.record(z.string(), z.
 
 const groupMessageSchema = z.object({
     self_id: idSchema,
-    group_id: idSchema,
+    /** Absent from older test fixtures, which are all group messages. */
+    message_type: z.enum(["group", "private"]).default("group"),
+    group_id: idSchema.optional(),
     user_id: idSchema,
+    /** Who a private message went to, which matters when it's one of her own. */
+    target_id: idSchema.optional(),
     message_id: idSchema,
     time: z.number(),
     message: z.array(segmentSchema),
@@ -88,7 +94,8 @@ const reactionNoticeSchema = z.object({
 
 const groupNoticeSchema = z.object({
     self_id: idSchema,
-    group_id: idSchema,
+    /** Absent on a notice from a private chat. */
+    group_id: idSchema.optional(),
     time: z.number(),
     notice_type: z.string(),
     sub_type: z.string().default(""),
@@ -114,6 +121,20 @@ export type OneBotSocket = {
 type Pending = { resolve: (data: unknown) => void; reject: (error: Error) => void; cancelTimeout: CancelTimer };
 
 type Lookup = { selfName: string; names: ReadonlyMap<string, string> };
+
+/** A group's ID, or for a private chat the other person's account behind the private prefix. Undefined if it can't say. */
+function messageChannel(event: GroupMessage): string | undefined {
+    if (event.message_type !== "private") return event.group_id;
+    const partner = event.user_id === event.self_id ? event.target_id : event.user_id;
+    return partner === undefined ? undefined : privateChannelId(partner);
+}
+
+/** In a private poke `user_id` is whoever did it, and in a recall it's whose message went, so the other person is whichever isn't her. */
+function noticeChannel(notice: GroupNotice): string | undefined {
+    if (notice.group_id !== undefined) return notice.group_id;
+    const partner = notice.user_id === notice.self_id ? notice.target_id : notice.user_id;
+    return partner === undefined ? undefined : privateChannelId(partner);
+}
 
 function asText(value: unknown): string {
     return typeof value === "string" || typeof value === "number" ? String(value) : "";
@@ -311,6 +332,8 @@ export function toChatMessage(
     lookup: Lookup,
     repliedToSelf: (messageId: string) => boolean,
 ): ChatMessage | undefined {
+    const channelId = messageChannel(event);
+    if (channelId === undefined) return undefined;
     const text = event.message
         .map((segment) => describeSegment(segment, event.self_id, lookup))
         .join("")
@@ -324,7 +347,7 @@ export function toChatMessage(
     const cardLink = event.message.map(readCard).find((card) => card?.link)?.link;
     return {
         platform: "qq",
-        channelId: event.group_id,
+        channelId,
         messageId: event.message_id,
         sender: {
             id: event.user_id,
@@ -351,13 +374,14 @@ export function toChatMessage(
 export function toQuotedMessage(
     data: unknown,
     messageId: string,
-    context: { self_id: string; group_id: string },
+    context: { self_id: string; group_id?: string | undefined },
     lookup: Lookup,
 ): QuotedMessage | undefined {
     const parsed = fetchedMessageSchema.safeParse(data);
     if (!parsed.success) return undefined;
     const { group_id: groupId, user_id: topLevelId, message, sender } = parsed.data;
     const author = topLevelId ?? sender.user_id;
+    // A private chat's own messages carry no group, so a quote that names one is from somewhere else.
     if (!author || (groupId !== undefined && groupId !== context.group_id)) return undefined;
     const text = message
         .map((segment) => describeSegment(segment, context.self_id, lookup))
@@ -394,27 +418,28 @@ function noticeKey(notice: { notice_type?: unknown; sub_type?: unknown }): strin
     return `${String(notice.notice_type)}/${String(notice.sub_type ?? "")}`;
 }
 
-/** A poke in a private chat arrives the same way as one in a group, just with no group to parse. */
+/** A poke or a recall in a private chat arrives the same way as one in a group, just with no group. */
 function isGroupNoticeWeRead(payload: Record<string, unknown>): boolean {
-    return payload.post_type === "notice" && payload.group_id !== undefined && NOTICE_KINDS[noticeKey(payload)] !== undefined;
+    return payload.post_type === "notice" && NOTICE_KINDS[noticeKey(payload)] !== undefined;
 }
 
 /** Returns undefined for notices it has no use for, and for stale ones replayed after being offline. */
 export function toGroupEvent(notice: GroupNotice, now: number, names: ReadonlyMap<string, string>): GroupEvent | undefined {
     const at = notice.time * 1000;
     const individual = NOTICE_KINDS[noticeKey(notice)];
-    if (!individual || now - at > MAX_LIVE_AGE_MS) return undefined;
+    const channelId = noticeChannel(notice);
+    if (!individual || channelId === undefined || now - at > MAX_LIVE_AGE_MS) return undefined;
     const person = (id: string | undefined): Sender | undefined =>
         id && id !== NOBODY ? { id, displayName: names.get(id) ?? id, isBot: false } : undefined;
     const wholeGroup = notice.notice_type === "group_ban" && notice.user_id === NOBODY;
     const kind = wholeGroup ? (individual === "muted" ? "muted_all" : "unmuted_all") : individual;
     // In a poke `user_id` is who did it, where every other notice has that person being acted on.
     const [actorId, targetId] = kind === "poked" ? [notice.user_id, notice.target_id] : [notice.operator_id, notice.user_id];
-    // QQ words it differently when an admin takes down someone else's message.
-    const ownRecall = kind === "recalled" && actorId === targetId;
+    // QQ words it differently when an admin takes down someone else's message. A private chat has no admins.
+    const ownRecall = kind === "recalled" && (actorId === targetId || notice.group_id === undefined);
     return {
         platform: "qq",
-        channelId: notice.group_id,
+        channelId,
         kind,
         // On a join or a departure this is whoever approved it, or the person themselves, which nobody in the chat sees.
         actor: kind === "left" || kind === "joined" || ownRecall ? undefined : person(actorId),
@@ -499,7 +524,10 @@ export class OneBotAdapter implements Adapter {
 
     async #post(channel: ChannelRef, segments: readonly Segment[], options: SendOptions): Promise<{ messageId: string }> {
         const message = [...(options.replyToMessageId ? [{ type: "reply", data: { id: options.replyToMessageId } }] : []), ...segments];
-        const result = (await this.#call("send_group_msg", { group_id: Number(channel.channelId), message })) as { message_id: number | string };
+        const partner = privatePartner(channel.channelId);
+        const result = (await (partner === undefined
+            ? this.#call("send_group_msg", { group_id: Number(channel.channelId), message })
+            : this.#call("send_private_msg", { user_id: Number(partner), message }))) as { message_id: number | string };
         const messageId = String(result.message_id);
         this.#ownMessages.add(messageId);
         if (this.#ownMessages.size > MAX_REMEMBERED_SENDS) this.#ownMessages.delete(this.#ownMessages.values().next().value ?? "");
@@ -509,12 +537,15 @@ export class OneBotAdapter implements Adapter {
     /** QQ shows no typing indicator in groups. */
     async sendTyping(): Promise<void> {}
 
-    /** `emojiId` is a face ID, or a decimal code point for the Unicode emoji QQ supports. */
-    async react(_channel: ChannelRef, messageId: string, emojiId: string): Promise<void> {
+    /** `emojiId` is a face ID, or a decimal code point for the Unicode emoji QQ supports. QQ has reactions only in groups. */
+    async react(channel: ChannelRef, messageId: string, emojiId: string): Promise<void> {
+        if (privatePartner(channel.channelId) !== undefined) throw new Error("QQ has no reactions in private chats");
         await this.#call("set_msg_emoji_like", { message_id: messageId, emoji_id: emojiId, set: true });
     }
 
     channelName(channelId: string): string | undefined {
+        const partner = privatePartner(channelId);
+        if (partner !== undefined) return `private chat with ${this.#names.get(partner) ?? partner}`;
         return this.#groupNames.get(channelId);
     }
 
@@ -573,8 +604,9 @@ export class OneBotAdapter implements Adapter {
         try {
             const payload = JSON.parse(String(data)) as Record<string, unknown>;
             if (payload.echo !== undefined) this.#onResponse(payload);
-            else if (payload.post_type === "message" && payload.message_type === "group") this.#onGroupMessage(groupMessageSchema.parse(payload));
-            else if (payload.post_type === "notice" && payload.notice_type === "group_msg_emoji_like") {
+            else if (payload.post_type === "message" && (payload.message_type === "group" || payload.message_type === "private")) {
+                this.#onGroupMessage(groupMessageSchema.parse(payload));
+            } else if (payload.post_type === "notice" && payload.notice_type === "group_msg_emoji_like") {
                 for (const event of toReactionEvents(reactionNoticeSchema.parse(payload), this.#names)) this.#onReaction?.(event);
             } else if (isGroupNoticeWeRead(payload)) {
                 void this.#onGroupNotice(groupNoticeSchema.parse(payload)).catch((error) => this.#onStatus("message_failed", String(error)));
@@ -596,17 +628,18 @@ export class OneBotAdapter implements Adapter {
 
     async #onGroupNotice(notice: GroupNotice): Promise<void> {
         // Before any lookup, and however old the notice is: a recalled message goes at once.
-        if (notice.notice_type === "group_recall" && notice.message_id !== undefined) {
-            this.#onRemoved?.({ platform: "qq", channelId: notice.group_id, messageIds: [notice.message_id] });
+        const channelId = noticeChannel(notice);
+        if (NOTICE_KINDS[noticeKey(notice)] === "recalled" && notice.message_id !== undefined && channelId !== undefined) {
+            this.#onRemoved?.({ platform: "qq", channelId, messageIds: [notice.message_id] });
         }
         await Promise.all([notice.user_id, notice.operator_id, notice.target_id].map((id) => this.#learnName(notice.group_id, id)));
         const event = toGroupEvent(notice, this.#clock.now(), this.#names);
         if (event) this.#onGroupEvent?.(event);
     }
 
-    /** Admins and people being removed often haven't spoken lately, and a bare QQ number would mean nothing in the chat. */
-    async #learnName(groupId: string, userId: string | undefined, timeoutMs = CALL_TIMEOUT_MS): Promise<void> {
-        if (!userId || userId === NOBODY || this.#names.has(userId)) return;
+    /** Admins and people being removed often haven't spoken lately, and a bare QQ number would mean nothing in the chat. A private chat has no members to look up. */
+    async #learnName(groupId: string | undefined, userId: string | undefined, timeoutMs = CALL_TIMEOUT_MS): Promise<void> {
+        if (!groupId || !userId || userId === NOBODY || this.#names.has(userId)) return;
         try {
             const member = (await this.#call("get_group_member_info", { group_id: Number(groupId), user_id: Number(userId) }, timeoutMs)) as {
                 card?: string;

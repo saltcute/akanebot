@@ -66,6 +66,13 @@ control:
   #  - { platform: qq, channelId: "987654321", disclosed: true, shareMemory: false }
   # shadow on a group overrides the top-level setting, so she can talk in one group while only watching another.
   #  - { platform: discord, channelId: "555555555", disclosed: true, shadow: false }
+  # Private chats she answers, one per person, by their account ID. Anyone not listed is ignored in private.
+  # disclosed: true means they know she's an AI persona. She knows it's a private chat, and treats everything there as said to her.
+  # shareMemory is false unless set, so what's said in private stays there and group memories don't come up in it either.
+  # QQ needs the bot account to be friends with them; Discord needs them to share a server with the bot.
+  privateChats: []
+  #  - { platform: qq, userId: "123456789", disclosed: true }
+  #  - { platform: discord, userId: "123456789", disclosed: true, shadow: false }
 
 # Links one person's accounts, and says how she knows them. Keep real IDs in your own config.yaml, which git ignores.
 # The same account in two groups is already one person, so list someone only to link platforms or add a note.

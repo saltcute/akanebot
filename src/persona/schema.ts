@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Platform } from "../adapters/types.ts";
+import { type ChannelRef, chatKind, type Platform } from "../adapters/types.ts";
 
 const unit = z.number().min(0).max(1);
 const timeRange = z.string().regex(/^\d{2}:\d{2}-\d{2}:\d{2}$/, 'Expected a time range like "01:30-08:40"');
@@ -74,6 +74,11 @@ export type Persona = PersonaSettings & { prose: string };
 export type ReactionChoice = { label: string; id: string };
 
 /** The simulator has no reaction limits of its own, so it shares Discord's list. */
+/** QQ only has reactions in groups. */
+export function reactionChoicesIn(persona: Persona, channel: ChannelRef): ReactionChoice[] {
+    return channel.platform === "qq" && chatKind(channel) === "private" ? [] : reactionChoices(persona, channel.platform);
+}
+
 export function reactionChoices(persona: Persona, platform: Platform): ReactionChoice[] {
     if (platform === "qq") return Object.entries(persona.reactions.qq).map(([label, id]) => ({ label, id: String(id) }));
     return persona.reactions.discord.map((emoji) => ({ label: emoji, id: emoji }));

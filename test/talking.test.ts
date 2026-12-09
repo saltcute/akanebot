@@ -377,6 +377,21 @@ describe("example config", () => {
     });
 });
 
+describe("private chats in config", () => {
+    it("names each by the person, keeps it in shadow unless told, and walls it off by default", () => {
+        const { shadow: _example, ...example } = parse(readFileSync("config.example.yaml", "utf8"));
+        const privateChats = [
+            { platform: "qq", userId: "7", disclosed: true },
+            { platform: "discord", userId: "42", disclosed: true, shadow: false, shareMemory: true },
+        ];
+        const config = appConfigSchema.parse({ ...example, control: { ...example.control, groups: [], privateChats } });
+        expect(resolveGroups(config)).toEqual([
+            { platform: "qq", channelId: "private:7", disclosed: true, shareMemory: false, shadow: true },
+            { platform: "discord", channelId: "private:42", disclosed: true, shareMemory: true, shadow: false },
+        ]);
+    });
+});
+
 describe("renderReplyInstructions", () => {
     it("restricts the relationship to online friends, whatever the persona file says", () => {
         const instructions = renderReplyInstructions({ ...PERSONA, prose: "We all live together and hang out every day." });
@@ -385,6 +400,15 @@ describe("renderReplyInstructions", () => {
         expect(instructions).toContain("play a game with them");
         expect(instructions).toContain("Never accept");
         expect(instructions.indexOf("only online")).toBeGreaterThan(instructions.indexOf("We all live together"));
+    });
+
+    it("says whether she's in a group or a private chat, and keeps the same limits in both", () => {
+        const group = renderReplyInstructions(PERSONA);
+        const dm = renderReplyInstructions(PERSONA, "private");
+        expect(group).toContain("an ordinary member of a group chat");
+        expect(dm).toContain("in a private chat with one person");
+        expect(dm).not.toContain("member of a group chat");
+        expect(dm.slice(dm.indexOf("How to behave:"))).toBe(group.slice(group.indexOf("How to behave:")));
     });
 });
 

@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import {
+    ChannelType,
     type Client,
     Collection,
     Events,
@@ -175,9 +176,18 @@ describe("toChatMessage", () => {
         });
     });
 
-    it("ignores direct messages and system messages", () => {
-        expect(toChatMessage(discordMessage({ inGuild: () => false }), SELF)).toBeUndefined();
+    it("ignores system messages and group DMs", () => {
         expect(toChatMessage(discordMessage({ system: true }), SELF)).toBeUndefined();
+        const groupDm = { type: ChannelType.GroupDM, messages: { cache: new Map() } };
+        expect(toChatMessage(discordMessage({ inGuild: () => false, member: null, channel: groupDm }), SELF)).toBeUndefined();
+    });
+
+    it("names a DM by the person on the other side, whoever sent the message", () => {
+        const dm = { type: ChannelType.DM, recipientId: "u1", messages: { cache: new Map() } };
+        const theirs = discordMessage({ inGuild: () => false, member: null, channelId: "dm1", channel: dm });
+        expect(toChatMessage(theirs, SELF)).toMatchObject({ channelId: "private:u1", sender: { displayName: "global name" } });
+        const own = discordMessage({ inGuild: () => false, member: null, channelId: "dm1", channel: dm, author: { id: SELF, bot: true } });
+        expect(toChatMessage(own, SELF)).toMatchObject({ channelId: "private:u1", isSelf: true });
     });
 
     it("falls back to the global name outside a member cache", () => {
@@ -290,7 +300,12 @@ describe("toReactionEvent", () => {
         expect(toReactionEvent(reactionOn(), self, SELF, true)).toMatchObject({ isSelf: true, removed: true });
     });
 
-    it("ignores direct messages and reactions it can't name", () => {
+    it("puts a reaction in a DM in the chat with that person, once it knows who the DM is with", () => {
+        const partnerOf = (id: string) => (id === "c1" ? "u1" : undefined);
+        expect(toReactionEvent(reactionOn({ guildId: null }), user, SELF, false, partnerOf)?.channelId).toBe("private:u1");
+    });
+
+    it("ignores reactions in a DM it can't place and ones it can't name", () => {
         expect(toReactionEvent(reactionOn({ guildId: null }), user, SELF, false)).toBeUndefined();
         expect(toReactionEvent(reactionOn({}, null), user, SELF, false)).toBeUndefined();
     });
@@ -300,6 +315,8 @@ describe("createDiscordClient", () => {
     it("asks for reaction events and tolerates uncached messages", () => {
         const client = createDiscordClient();
         expect(client.options.intents.has(GatewayIntentBits.GuildMessageReactions)).toBe(true);
+        expect(client.options.intents.has(GatewayIntentBits.DirectMessages)).toBe(true);
+        expect(client.options.partials).toContain(Partials.Channel);
         expect(client.options.partials).toEqual(expect.arrayContaining([Partials.Message, Partials.Reaction, Partials.User]));
     });
 });
@@ -314,8 +331,18 @@ describe("DiscordAdapter.send", () => {
                 return { id: "new1" };
             },
         };
-        const client = { channels: { fetch: async () => target } } as unknown as Client;
-        return { sent, adapter: new DiscordAdapter({ token: "t", client }) };
+        const dmsOpened: string[] = [];
+        const client = {
+            channels: { fetch: async () => target },
+            users: {
+                // biome-ignore lint/style/useNamingConvention: discord.js's name for it
+                createDM: async (userId: string) => {
+                    dmsOpened.push(userId);
+                    return { ...target, id: "dm1" };
+                },
+            },
+        } as unknown as Client;
+        return { sent, dmsOpened, adapter: new DiscordAdapter({ token: "t", client }) };
     }
     const channel = { platform: "discord", channelId: "c1" } as const;
 
@@ -347,6 +374,13 @@ describe("DiscordAdapter.send", () => {
         const { sent, adapter } = setup();
         await adapter.sendImage(channel, { bytes: Uint8Array.of(1, 2), mime: "image/gif" });
         expect(sent[0]).toMatchObject({ files: [{ attachment: Buffer.of(1, 2), name: "image.gif" }], allowedMentions: { parse: [] } });
+    });
+
+    it("sends to a private chat through a DM with that person", async () => {
+        const { sent, dmsOpened, adapter } = setup();
+        await adapter.send({ platform: "discord", channelId: "private:u1" }, "hi");
+        expect(dmsOpened).toEqual(["u1"]);
+        expect(sent[0]).toMatchObject({ content: "hi" });
     });
 
     it("reports a channel it can't post in", async () => {
@@ -451,9 +485,10 @@ describe("toRevision", () => {
 });
 
 describe("deleted messages", () => {
-    it("reports single and bulk deletions by ID, cached or not", async () => {
-        const client = new EventEmitter() as EventEmitter & { login?: unknown; user?: unknown };
+    it("reports single and bulk deletions by ID, cached or not, and a DM's under the chat with that person", async () => {
+        const client = new EventEmitter() as EventEmitter & { login?: unknown; user?: unknown; channels?: unknown };
         client.user = { id: SELF };
+        client.channels = { cache: new Map([["dm1", { type: ChannelType.DM, recipientId: "u1" }]]) };
         client.login = async () => client.emit(Events.ClientReady);
         const removals: unknown[] = [];
         const adapter = new DiscordAdapter({ token: "t", client: client as unknown as Client });
@@ -473,9 +508,11 @@ describe("deleted messages", () => {
             ]),
             { id: "c1" },
         );
+        client.emit(Events.MessageDelete, { id: "m4", channelId: "dm1", partial: true });
         expect(removals).toEqual([
             { platform: "discord", channelId: "c1", messageIds: ["m1"] },
             { platform: "discord", channelId: "c1", messageIds: ["m2", "m3"] },
+            { platform: "discord", channelId: "private:u1", messageIds: ["m4"] },
         ]);
     });
 });

@@ -22,8 +22,13 @@ describe("reactions per platform", () => {
     });
 
     it("offers the model only the current platform's reactions", () => {
-        expect(renderGateInstructions(PERSONA, "qq")).toContain("one reaction from thumbs 👍,");
-        expect(renderGateInstructions(PERSONA, "discord")).toContain("one reaction from 👍 😭,");
+        expect(renderGateInstructions(PERSONA, { platform: "qq", channelId: "1" })).toContain("one reaction from thumbs 👍,");
+        expect(renderGateInstructions(PERSONA, { platform: "discord", channelId: "1" })).toContain("one reaction from 👍 😭,");
+    });
+
+    it("offers no reactions in a QQ private chat, which has none", () => {
+        expect(renderGateInstructions(PERSONA, { platform: "qq", channelId: "private:5" })).toContain("one reaction from (none),");
+        expect(renderGateInstructions(PERSONA, { platform: "discord", channelId: "private:5" })).toContain("one reaction from 👍 😭,");
     });
 
     it("rejects a QQ reaction that isn't a numeric ID", () => {

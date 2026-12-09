@@ -1,4 +1,4 @@
-import type { ChatImage, ChatMessage, ForwardedLine, MessageReaction } from "../adapters/types.ts";
+import { type ChatImage, type ChatMessage, chatKind, type ForwardedLine, type MessageReaction } from "../adapters/types.ts";
 import type { Candidate } from "../body/actor.ts";
 import type { CancelTimer, Clock } from "../lib/clock.ts";
 
@@ -44,8 +44,9 @@ function withImageDescribed(lines: readonly ForwardedLine[], image: ChatImage, d
     });
 }
 
+/** In a private chat everything the other person says is said to her. */
 export function isAddressed(message: ChatMessage): boolean {
-    return message.mentionsSelf || message.repliesToSelf;
+    return message.mentionsSelf || message.repliesToSelf || (chatKind(message) === "private" && !message.isSelf && !message.groupEvent);
 }
 
 /** What one channel looks like from the outside: debounced, with a short rolling window. */

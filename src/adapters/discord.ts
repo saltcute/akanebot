@@ -1,4 +1,5 @@
 import {
+    ChannelType,
     Client,
     cleanContent,
     type Embed,
@@ -30,6 +31,7 @@ import type {
     ReactionEvent,
     SendOptions,
 } from "./types.ts";
+import { privateChannelId, privatePartner } from "./types.ts";
 
 const MAX_MESSAGE_CHARS = 2000;
 const MAX_DESCRIBABLE_IMAGE_BYTES = 5_000_000;
@@ -136,9 +138,22 @@ function toQuotedMessage(message: Message, selfId: string): QuotedMessage | unde
     };
 }
 
-/** Returns undefined for anything that isn't an ordinary message in a server. */
+/**
+ * A server channel keeps its own ID. A DM is named by the person on the other side, the way config names it, so her own
+ * messages there need Discord to say who the DM is with. Undefined for anything else, such as a group DM.
+ */
+function channelIdOf(message: Pick<Message, "inGuild" | "channelId" | "channel" | "author">, selfId: string): string | undefined {
+    if (message.inGuild()) return message.channelId;
+    if (message.channel?.type !== ChannelType.DM) return undefined;
+    const partner = message.author.id === selfId ? message.channel.recipientId : message.author.id;
+    return partner ? privateChannelId(partner) : undefined;
+}
+
+/** Returns undefined for anything that isn't an ordinary message in a server or a DM. */
 export function toChatMessage(message: Message, selfId: string): ChatMessage | undefined {
-    if (!message.inGuild() || message.system) return undefined;
+    if (message.system) return undefined;
+    const channelId = channelIdOf(message, selfId);
+    if (channelId === undefined) return undefined;
     const text = readableText(message);
     if (text === "") return undefined;
 
@@ -155,7 +170,7 @@ export function toChatMessage(message: Message, selfId: string): ChatMessage | u
     const mentions = mentionedNames(message, selfId);
     return {
         platform: "discord",
-        channelId: message.channelId,
+        channelId,
         messageId: message.id,
         sender: {
             id: message.author.id,
@@ -183,7 +198,8 @@ export function toChatMessage(message: Message, selfId: string): ChatMessage | u
 export function toLateImages(message: Message | PartialMessage, selfId: string): LateImages | undefined {
     if (message.partial || message.author.id === selfId) return undefined;
     const gif = gifLinkImage(message);
-    return gif ? { platform: "discord", channelId: message.channelId, messageId: message.id, images: [gif] } : undefined;
+    const channelId = channelIdOf(message, selfId);
+    return gif && channelId ? { platform: "discord", channelId, messageId: message.id, images: [gif] } : undefined;
 }
 
 /**
@@ -201,18 +217,20 @@ export function toRevision(
     return { message, edited: updated.editedTimestamp !== null && updated.editedTimestamp !== old.editedTimestamp };
 }
 
-/** Works on partial objects: a reaction may be on a message the client has never cached. */
+/** Works on partial objects: a reaction may be on a message the client has never cached. `partnerOf` says who a DM channel is with. */
 export function toReactionEvent(
     reaction: Pick<MessageReaction, "emoji" | "message">,
     user: User,
     selfId: string,
     removed: boolean,
+    partnerOf: (dmChannelId: string) => string | undefined = () => undefined,
 ): ReactionEvent | undefined {
     const emoji = reaction.emoji.name;
-    if (!emoji || !reaction.message.guildId) return undefined;
+    const partner = reaction.message.guildId ? undefined : partnerOf(reaction.message.channelId);
+    if (!emoji || (!reaction.message.guildId && !partner)) return undefined;
     return {
         platform: "discord",
-        channelId: reaction.message.channelId,
+        channelId: partner ? privateChannelId(partner) : reaction.message.channelId,
         messageId: reaction.message.id,
         emoji,
         reactor: {
@@ -273,8 +291,10 @@ export function createDiscordClient(): Client {
             GatewayIntentBits.GuildMessages,
             GatewayIntentBits.MessageContent,
             GatewayIntentBits.GuildMessageReactions,
+            GatewayIntentBits.DirectMessages,
+            GatewayIntentBits.DirectMessageReactions,
         ],
-        // Without these, reactions on messages sent before the bot started are never delivered.
+        // Without these, reactions on messages sent before the bot started are never delivered, and neither is a DM in a channel not yet cached.
         partials: [Partials.Message, Partials.Channel, Partials.Reaction, Partials.User],
     });
 }
@@ -284,6 +304,8 @@ export class DiscordAdapter implements Adapter {
     #client: Client;
     #token: string;
     #onStatus: (status: string, detail?: string) => void;
+    /** Who each DM channel she has seen is with, so a reaction or a deletion there, which only names the channel, finds its chat. */
+    #dmPartners = new Map<string, string>();
 
     constructor(options: { token: string; client?: Client; onStatus?: (status: string, detail?: string) => void }) {
         this.#token = options.token;
@@ -312,7 +334,7 @@ export class DiscordAdapter implements Adapter {
             try {
                 const selfId = client.user?.id;
                 const fullUser = user.partial ? await user.fetch() : user;
-                const event = selfId ? toReactionEvent(reaction, fullUser, selfId, removed) : undefined;
+                const event = selfId ? toReactionEvent(reaction, fullUser, selfId, removed, (id) => this.#partnerOf(id)) : undefined;
                 if (event) onReaction?.(event);
             } catch (error) {
                 this.#onStatus("reaction_failed", String(error));
@@ -326,6 +348,7 @@ export class DiscordAdapter implements Adapter {
                 const event = selfId ? (toSystemGroupEvent(message, selfId) ?? toCommandEvent(message)) : undefined;
                 if (event) onGroupEvent?.(event);
                 const mapped = selfId ? toChatMessage(message, selfId) : undefined;
+                this.#learnDm(mapped, message.channelId);
                 if (mapped) onMessage(mapped);
             } catch (error) {
                 this.#onStatus("message_failed", String(error));
@@ -343,9 +366,11 @@ export class DiscordAdapter implements Adapter {
             }
         });
         // Deleting leaves no trace in the channel, so there's nothing to show, only something to stop seeing.
-        client.on(Events.MessageDelete, ({ id, channelId }) => onRemoved?.({ platform: "discord", channelId, messageIds: [id] }));
+        client.on(Events.MessageDelete, ({ id, channelId }) =>
+            onRemoved?.({ platform: "discord", channelId: this.#chatOf(channelId), messageIds: [id] }),
+        );
         client.on(Events.MessageBulkDelete, (messages, channel) => {
-            onRemoved?.({ platform: "discord", channelId: channel.id, messageIds: [...messages.keys()] });
+            onRemoved?.({ platform: "discord", channelId: this.#chatOf(channel.id), messageIds: [...messages.keys()] });
         });
         client.on(Events.Error, (error) => this.#onStatus("error", error.message));
         client.on(Events.ShardDisconnect, (event) => this.#onStatus("disconnected", String(event.code)));
@@ -391,12 +416,39 @@ export class DiscordAdapter implements Adapter {
     }
 
     channelName(channelId: string): string | undefined {
+        const partner = privatePartner(channelId);
+        if (partner !== undefined) return `DM with ${this.#client.users.cache.get(partner)?.username ?? partner}`;
         const channel = this.#client.channels.cache.get(channelId);
         if (!channel || !("name" in channel) || !channel.name) return undefined;
         return "guild" in channel ? `${channel.guild.name} #${channel.name}` : `#${channel.name}`;
     }
 
+    #learnDm(message: ChatMessage | undefined, dmChannelId: string): void {
+        const partner = message && privatePartner(message.channelId);
+        if (partner !== undefined) this.#dmPartners.set(dmChannelId, partner);
+    }
+
+    /** Who a DM channel is with, from what she's seen or what discord.js has cached. Undefined for any other channel. */
+    #partnerOf(dmChannelId: string): string | undefined {
+        const known = this.#dmPartners.get(dmChannelId);
+        if (known) return known;
+        const channel = this.#client.channels.cache.get(dmChannelId);
+        return channel?.type === ChannelType.DM ? channel.recipientId || undefined : undefined;
+    }
+
+    /** The chat a Discord channel ID belongs to: itself, or the private chat a DM channel is. */
+    #chatOf(channelId: string): string {
+        const partner = this.#partnerOf(channelId);
+        return partner ? privateChannelId(partner) : channelId;
+    }
+
     async #sendable(channel: ChannelRef) {
+        const partner = privatePartner(channel.channelId);
+        if (partner !== undefined) {
+            const dm = await this.#client.users.createDM(partner);
+            this.#dmPartners.set(dm.id, partner);
+            return dm;
+        }
         const target = await this.#client.channels.fetch(channel.channelId);
         if (!target?.isSendable()) throw new Error(`Discord channel ${channel.channelId} can't be sent to`);
         return target;

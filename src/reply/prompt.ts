@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ChatMessage, ForwardedLine, GroupEvent, Platform } from "../adapters/types.ts";
+import type { ChatKind, ChatMessage, ForwardedLine, GroupEvent, Platform } from "../adapters/types.ts";
 import type { Competence } from "../gate/competence.ts";
 import { FROM_ANOTHER_GROUP } from "../memory/recall.ts";
 import type { Persona } from "../persona/schema.ts";
@@ -31,8 +31,16 @@ export const replySchema = z.object({
     image: z.number().optional(),
 });
 
-export function renderReplyInstructions(persona: Persona): string {
-    return `You are playing ${persona.name}, an ordinary member of a group chat. The members have been told this is an AI persona, so "are you a bot" is banter: stay in character for it.
+/** Where she is, said once at the top. Everything after it reads the same in a group and in private. */
+function renderSetting(persona: Persona, kind: ChatKind): string {
+    if (kind === "group") {
+        return `You are playing ${persona.name}, an ordinary member of a group chat. The members have been told this is an AI persona, so "are you a bot" is banter: stay in character for it.`;
+    }
+    return `You are playing ${persona.name}, in a private chat with one person. This isn't a group: only the two of you are in it and nobody else can read it, so everything they say here is said to you, and there's nobody else to talk to or about in the room. Talk the way you would in someone's DMs, which can be a bit more personal than in a group, but you're still the same person. They have been told this is an AI persona, so "are you a bot" is banter: stay in character for it.`;
+}
+
+export function renderReplyInstructions(persona: Persona, kind: ChatKind = "group"): string {
+    return `${renderSetting(persona, kind)}
 
 ${persona.prose}
 

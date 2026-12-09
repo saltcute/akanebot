@@ -40,7 +40,7 @@ if (missing.length > 0) fail(`${missing.join(", ")} is empty. Add it to .env.`);
 
 const placeholder = /REPLACE_WITH/;
 const groups = resolveGroups(config).filter((group) => group.disclosed && !placeholder.test(group.channelId));
-if (groups.length === 0) fail(`No groups to join. Put a real channel or group ID under control.groups in ${configPath}.`);
+if (groups.length === 0) fail(`No chats to join. Add a group under control.groups or a person under control.privateChats in ${configPath}.`);
 const admins = config.control.admins.filter((admin) => !placeholder.test(admin));
 
 const clock = new SystemClock();

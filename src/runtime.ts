@@ -12,7 +12,7 @@ import type {
     QuotedMessage,
     ReactionEvent,
 } from "./adapters/types.ts";
-import { channelKey } from "./adapters/types.ts";
+import { channelKey, chatKind } from "./adapters/types.ts";
 import { type Attend, BodyActor, type BodyState, type Lease } from "./body/actor.ts";
 import { type DayState, dayState } from "./body/life.ts";
 import {
@@ -71,7 +71,7 @@ import {
     withoutForwarded,
     withoutQuote,
 } from "./perception/channel.ts";
-import { type Persona, reactionChoices } from "./persona/schema.ts";
+import { type Persona, reactionChoicesIn } from "./persona/schema.ts";
 import { explainAliases, explainClocks, timeThere } from "./reply/aliases.ts";
 import { exceedsCodeLimit, toBursts } from "./reply/bursts.ts";
 import { type GuardLimits, SendGuard } from "./reply/guards.ts";
@@ -1032,7 +1032,7 @@ export class Runtime {
             clock.now(),
         );
         const gate = await llm.generate("gate", {
-            stable: renderGateInstructions(persona, channel.ref.platform),
+            stable: renderGateInstructions(persona, channel.ref),
             transcript: `${renderPeople(writers)}${transcript}`,
             volatile: "",
             schema: gateFeaturesSchema,
@@ -1087,7 +1087,7 @@ export class Runtime {
         }
         if (askerKey) Object.assign(feeling, { user: askerKey, gate: features.affinityChange, ...idField });
         if (decision.addressed) this.vitals.spend(ADDRESSED_BATTERY_COST);
-        const reaction = reactionChoices(persona, channel.ref.platform).find(({ label }) => label === features.quickReaction);
+        const reaction = reactionChoicesIn(persona, channel.ref).find(({ label }) => label === features.quickReaction);
         const reactTarget = asker ?? newest;
         const react = async () => {
             if (!reaction || !reactTarget) return;
@@ -1159,7 +1159,7 @@ export class Runtime {
         const pictures = llm.canSee(role) ? choosePictures(window, firstNewIndex, features.aboutPicture, this.#options.picturesPerReply ?? 0) : [];
         const context = `${renderPeople(people)}${memories}${lookup}${renderSavedImages(offered)}`;
         const volatile = renderReplyState({ now, persona, competence, addressed: talkedTo, situation });
-        const stable = renderReplyInstructions(persona);
+        const stable = renderReplyInstructions(persona, chatKind(channel.ref));
         const fetched = await Promise.all(pictures.map(({ image }) => this.#fetched(channel.ref.platform, image)));
         const write = (shown: readonly ShownPicture[]) => {
             const numbers = new Map(shown.map((picture) => [picture.messageId, picture.number]));

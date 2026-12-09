@@ -178,6 +178,33 @@ describe("Runtime", () => {
         expect(reply.calls[0]?.transcript).toContain("alice: 今天好冷");
     });
 
+    it("answers everything in a private chat, and knows it's one", async () => {
+        const privateChat = { platform: "cli", channelId: "private:alice", disclosed: true } as const;
+        const { adapter, gate, reply, settle } = await setup({
+            gate: QUIET,
+            persona: { talkativeness: 0 },
+            control: { groups: [{ platform: "cli", channelId: "group", disclosed: true }, privateChat] },
+        });
+        adapter.say("alice", "在吗", "private:alice");
+        await settle();
+        expect(adapter.sent).toMatchObject([{ channelId: "private:alice", text: "哈哈" }]);
+        expect(gate.calls[0]?.stable).toContain("private one-on-one chat");
+        expect(reply.calls[0]?.stable).toContain("in a private chat with one person");
+        adapter.say("bob", "在吗", "group");
+        await settle();
+        expect(adapter.sent).toHaveLength(1);
+        expect(gate.calls[1]?.stable).toContain("You observe a group chat");
+        expect(reply.calls).toHaveLength(1);
+    });
+
+    it("ignores a private chat that isn't listed", async () => {
+        const { adapter, gate, trace, settle } = await setup({});
+        adapter.say("mallory", "在吗", "private:mallory");
+        await settle();
+        expect(gate.calls).toHaveLength(0);
+        expect(trace.ofKind("control.not_allowed")).toHaveLength(1);
+    });
+
     it("writes her mood in the reply call, traced and never sent", async () => {
         const { adapter, gate, reply, trace, settle } = await setup({ reply: () => JSON.stringify({ mood: "又是这个", messages: ["哈哈"] }) });
         adapter.say("alice", "今天好冷");

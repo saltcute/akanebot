@@ -155,3 +155,27 @@ export interface Adapter {
 export function channelKey(channel: ChannelRef): string {
     return `${channel.platform}:${channel.channelId}`;
 }
+
+/** Whether she's in a group with several people or in a one-on-one private chat. */
+export type ChatKind = "group" | "private";
+
+/**
+ * A private chat's channel ID is the other person's account ID behind this prefix, on every platform. It keeps a QQ private chat
+ * from sharing a key with a group of the same number, and lets config name a private chat by who it's with.
+ */
+const PRIVATE_PREFIX = "private:";
+
+export function privateChannelId(userId: string): string {
+    return `${PRIVATE_PREFIX}${userId}`;
+}
+
+/** The account on the other side of a private chat, or undefined for a group. */
+export function privatePartner(channelId: string): string | undefined {
+    return channelId.startsWith(PRIVATE_PREFIX) ? channelId.slice(PRIVATE_PREFIX.length) : undefined;
+}
+
+/** Takes a channel or a channel key such as `qq:private:123`. */
+export function chatKind(channel: ChannelRef | string): ChatKind {
+    const channelId = typeof channel === "string" ? channel.slice(channel.indexOf(":") + 1) : channel.channelId;
+    return privatePartner(channelId) === undefined ? "group" : "private";
+}

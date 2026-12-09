@@ -231,6 +231,13 @@ describe("OneBot message mapping", () => {
     it("recognises its own messages", () => {
         expect(map([text("me")], { user_id: "999" })?.isSelf).toBe(true);
     });
+
+    it("names a private chat by the other person, whoever sent the message", () => {
+        const dm = { message_type: "private", group_id: undefined, sender: { nickname: "nick" } };
+        expect(map([text("hi")], dm)).toMatchObject({ channelId: "private:7", sender: { id: "7", displayName: "nick" }, isSelf: false });
+        expect(map([text("hey")], { ...dm, user_id: "999", target_id: "7" })).toMatchObject({ channelId: "private:7", isSelf: true });
+        expect(map([text("hey")], { ...dm, user_id: "999" })).toBeUndefined();
+    });
 });
 
 describe("OneBot forwards", () => {
@@ -395,11 +402,32 @@ describe("OneBotAdapter", () => {
         expect(adapter.channelName("181")).toBe("测试群");
     });
 
-    it("passes group messages on and ignores private ones", async () => {
+    it("passes group and private messages on, each in its own chat", async () => {
         const { socket, messages } = await connected();
-        socket.emit("message", { post_type: "message", message_type: "private", ...event([text("dm")]) });
+        socket.emit("message", { post_type: "message", message_type: "private", ...event([text("dm")]), group_id: undefined });
         socket.emit("message", { post_type: "message", message_type: "group", ...event([text("hi")]) });
-        expect(messages.map((message) => message.text)).toEqual(["hi"]);
+        expect(messages.map(({ text, channelId }) => [text, channelId])).toEqual([
+            ["dm", "private:7"],
+            ["hi", "181"],
+        ]);
+    });
+
+    it("sends to a private chat with send_private_msg", async () => {
+        const { adapter, socket } = await connected();
+        const sending = adapter.send({ platform: "qq", channelId: "private:7" }, "hi");
+        expect(socket.sent.at(-1)).toMatchObject({
+            action: "send_private_msg",
+            params: { user_id: 7, message: [{ type: "text", data: { text: "hi" } }] },
+        });
+        socket.reply({ message_id: 323 });
+        expect(await sending).toEqual({ messageId: "323" });
+    });
+
+    it("refuses to react in a private chat, where QQ has no reactions", async () => {
+        const { adapter, socket } = await connected();
+        const before = socket.sent.length;
+        await expect(adapter.react({ platform: "qq", channelId: "private:7" }, "55", "76")).rejects.toThrow();
+        expect(socket.sent).toHaveLength(before);
     });
 
     it("passes reactions on", async () => {
@@ -776,6 +804,14 @@ describe("OneBot group notices", () => {
             expect(toGroupEvent(notice({ ...recall, user_id: "999", operator_id: "8" }), NOW, names)?.targetIsSelf).toBe(true);
         });
 
+        it("reads a recall in a private chat as the other person taking back their own message", async () => {
+            const friendRecall = { notice_type: "friend_recall", user_id: "7", message_id: "56", group_id: undefined };
+            expect(toGroupEvent(notice(friendRecall), NOW, names)).toMatchObject({ channelId: "private:7", kind: "recalled", actor: undefined });
+            const { socket, removals } = await connected();
+            socket.emit("message", { post_type: "notice", self_id: 999, time: NOW / 1000, notice_type: "friend_recall", user_id: 7, message_id: 56 });
+            expect(removals).toEqual([{ platform: "qq", channelId: "private:7", messageIds: ["56"] }]);
+        });
+
         it("reports the message as gone before looking anyone up, however old the notice is", async () => {
             const { socket, removals, groupEvents } = await connected();
             socket.emit("message", { post_type: "notice", self_id: 999, group_id: 181, time: (NOW - 600_000) / 1000, ...recall });
@@ -823,12 +859,21 @@ describe("OneBot group notices", () => {
             expect(groupEvents[0]).toMatchObject({ actor: { displayName: "n0" }, target: { displayName: "n1" } });
         });
 
-        it("ignores a private poke and other notifications without complaint", async () => {
+        it("puts a private poke in the chat with the other person, without looking anyone up", async () => {
+            const { socket, groupEvents } = await connected();
+            const before = socket.sent.length;
+            socket.emit("message", { post_type: "notice", self_id: 999, time: NOW / 1000, ...poke, target_id: "999" });
+            await vi.waitFor(() => expect(groupEvents).toHaveLength(1));
+            expect(groupEvents[0]).toMatchObject({ channelId: "private:8", kind: "poked", targetIsSelf: true });
+            expect(socket.sent).toHaveLength(before);
+        });
+
+        it("ignores other notifications without complaint", async () => {
             const { socket, groupEvents, statuses } = await connected();
             const before = socket.sent.length;
-            socket.emit("message", { post_type: "notice", self_id: 999, time: NOW / 1000, ...poke });
             socket.emit("message", { post_type: "notice", self_id: 999, time: NOW / 1000, notice_type: "notify", sub_type: "profile_like" });
             socket.emit("message", { post_type: "notice", self_id: 999, group_id: 181, time: NOW / 1000, notice_type: "notify", sub_type: "honor" });
+            await Promise.resolve();
             expect(socket.sent).toHaveLength(before);
             expect(groupEvents).toHaveLength(0);
             expect(statuses.filter((status) => status.includes("message_failed"))).toEqual([]);

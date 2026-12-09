@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
+import { privateChannelId } from "./adapters/types.ts";
 import { peopleSchema } from "./control/people.ts";
 import { pricesSchema } from "./lib/cost.ts";
 import { linksConfigSchema } from "./links/config.ts";
@@ -71,6 +72,21 @@ export const appConfigSchema = z.strictObject({
                 }),
             )
             .default([]),
+        /**
+         * One-on-one chats she answers, each named by the person on the other side. Anyone not listed here is ignored in private.
+         * `shareMemory` is off unless set, so what's said in private stays there.
+         */
+        privateChats: z
+            .array(
+                z.strictObject({
+                    platform: z.enum(["discord", "qq"]),
+                    userId: z.string().min(1),
+                    disclosed: z.boolean(),
+                    shareMemory: z.boolean().default(false),
+                    shadow: z.boolean().optional(),
+                }),
+            )
+            .default([]),
         statePath: z.string().min(1).default("data/control.json"),
     }),
     /** Links one person's accounts across platforms, and says how she knows them. */
@@ -101,9 +117,13 @@ export const appConfigSchema = z.strictObject({
 
 export type AppConfig = z.infer<typeof appConfigSchema>;
 
-/** A group that doesn't say follows the top-level `shadow`, so a group only goes live when the config says so. */
+/**
+ * Every channel she may act in: the groups, then the private chats under their channel IDs. One that doesn't say follows the
+ * top-level `shadow`, so it only goes live when the config says so.
+ */
 export function resolveGroups(config: Pick<AppConfig, "shadow" | "control">) {
-    return config.control.groups.map((group) => ({ ...group, shadow: group.shadow ?? config.shadow }));
+    const privateChats = config.control.privateChats.map(({ userId, ...chat }) => ({ ...chat, channelId: privateChannelId(userId) }));
+    return [...config.control.groups, ...privateChats].map((group) => ({ ...group, shadow: group.shadow ?? config.shadow }));
 }
 
 /** `config.yaml` is the maintainer's own copy. Without one, the tracked example applies. */
