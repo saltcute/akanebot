@@ -206,7 +206,7 @@ CREATE TABLE IF NOT EXISTS rawLog (
     channel TEXT NOT NULL, messageId TEXT NOT NULL, userKey TEXT NOT NULL, displayName TEXT NOT NULL,
     isSelf INTEGER NOT NULL, text TEXT NOT NULL, sentAt INTEGER NOT NULL,
     attended INTEGER NOT NULL DEFAULT 0, segmented INTEGER NOT NULL DEFAULT 0, reactions TEXT, replyTo TEXT, accountName TEXT,
-    seen INTEGER NOT NULL DEFAULT 0,
+    seen INTEGER NOT NULL DEFAULT 0, cleared INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (channel, messageId)
 );
 CREATE INDEX IF NOT EXISTS rawLogOpen ON rawLog (channel, attended, segmented, sentAt);
@@ -299,6 +299,7 @@ export class MemoryStore {
         if (!columns.includes("replyTo")) this.#db.exec("ALTER TABLE rawLog ADD COLUMN replyTo TEXT");
         if (!columns.includes("accountName")) this.#db.exec("ALTER TABLE rawLog ADD COLUMN accountName TEXT");
         if (!columns.includes("seen")) this.#db.exec("ALTER TABLE rawLog ADD COLUMN seen INTEGER NOT NULL DEFAULT 0");
+        if (!columns.includes("cleared")) this.#db.exec("ALTER TABLE rawLog ADD COLUMN cleared INTEGER NOT NULL DEFAULT 0");
         // Everything remembered before sharing existed stays in its own group.
         const memoryColumns = this.#all<{ name: string }>("PRAGMA table_info(memories)").map((column) => column.name);
         if (!memoryColumns.includes("reach")) this.#db.exec("ALTER TABLE memories ADD COLUMN reach TEXT NOT NULL DEFAULT 'group'");
@@ -332,11 +333,16 @@ export class MemoryStore {
     /** What was on her screen: what she read, plus what went by while she was muted and is still waiting to be read. */
     recentVisible(channel: string, limit: number): { message: ChatMessage; attended: boolean }[] {
         const rows = this.#all<LoggedRow>(
-            "SELECT * FROM rawLog WHERE channel = ? AND (attended = 1 OR seen = 1) ORDER BY sentAt DESC, rowid DESC LIMIT ?",
+            "SELECT * FROM rawLog WHERE channel = ? AND (attended = 1 OR seen = 1) AND cleared = 0 ORDER BY sentAt DESC, rowid DESC LIMIT ?",
             channel,
             limit,
         );
         return rows.reverse().map((row) => ({ message: toChatMessage(row), attended: row.attended === 1 }));
+    }
+
+    /** Everything logged here so far stays out of a restored window. The log, and what's still to be digested, are untouched. */
+    clearWindow(channel: string): void {
+        this.#run("UPDATE rawLog SET cleared = 1 WHERE channel = ?", channel);
     }
 
     /** Attended messages not yet digested into memories, oldest first. */

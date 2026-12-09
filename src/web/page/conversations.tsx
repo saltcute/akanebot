@@ -233,6 +233,16 @@ function ConversationPane({ state }: { state: ConversationsState }) {
             await state.load();
         }, "Recalled");
     };
+    const clear = async () => {
+        const agreed = await confirm({
+            title: "Clear her context here?",
+            message:
+                "She stops seeing everything said here so far, and lets go of anything unread. The log stays, and what she already read still becomes memories.",
+            action: "Clear",
+            danger: true,
+        });
+        if (agreed) post("clear", "Context cleared");
+    };
     return (
         <>
             <div class="toolbar">
@@ -259,6 +269,9 @@ function ConversationPane({ state }: { state: ConversationsState }) {
                 </button>
                 <button type="button" disabled={conversation.undigested === 0} title="Turn what she has read into memories now" onClick={digest}>
                     {conversation.undigested > 0 ? `Save ${conversation.undigested} to memory` : "All saved"}
+                </button>
+                <button type="button" title="She forgets everything said here so far" onClick={clear}>
+                    Clear context
                 </button>
             </div>
             <Transcript key={conversation.key} conversation={conversation} onRecall={recall} />

@@ -340,6 +340,21 @@ describe("web console conversations", () => {
         expect(errors).toEqual([]);
     });
 
+    it("clears her context for good, keeping the log and what's still to be digested", async () => {
+        const { adapter, store, runtime, json, post, trace } = await setup();
+        const read = adapter.say("alice", "remember this");
+        store.markAttended(CHANNEL, [read]);
+        adapter.say("bob", "and this, unread");
+        await post(`/api/conversations/${CHANNEL_PATH}/clear`);
+        const detail = await json(`/api/conversations/${CHANNEL_PATH}`);
+        expect(detail).toMatchObject({ messages: [], unread: 0, undigested: 1 });
+        expect(store.recentVisible(CHANNEL, 40)).toEqual([]);
+        expect((await json("/api/history")).total).toBe(2);
+        expect(trace.ofKind("control.web").at(-1)).toMatchObject({ channel: CHANNEL, detail: { action: "clear_context" } });
+        adapter.say("alice", "fresh start");
+        expect(runtime.conversation(CHANNEL)?.messages.map((message) => message.text)).toEqual(["fresh start"]);
+    });
+
     it("stops and resumes everywhere, and survives in the status", async () => {
         const { json, post, runtime } = await setup();
         await post("/api/control/kill");

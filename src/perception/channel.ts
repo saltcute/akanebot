@@ -163,6 +163,16 @@ export class ChannelPerception {
         this.#window = this.#window.filter((entry) => !shouldRemove(entry.message));
     }
 
+    /** Starts over with nothing in view. Whatever was waiting to be read is let go, so an offer already made finds nothing new. */
+    clear(): void {
+        this.#window = [];
+        this.settle(this.#seq);
+        this.#cancelTimer?.();
+        this.#cancelTimer = undefined;
+        this.#firstUnhandledAt = undefined;
+        this.#addressedSinceLastOffer = false;
+    }
+
     /** Attaches to the message rather than adding a line, so a pile of reactions can't push real chat out of the window. */
     noteReaction(messageId: string, reaction: MessageReaction, removed: boolean): readonly MessageReaction[] | undefined {
         const entry = this.#window.find((candidate) => candidate.message.messageId === messageId);

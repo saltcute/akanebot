@@ -773,6 +773,16 @@ export class Runtime {
         return "recalled";
     }
 
+    /**
+     * She loses track of everything said here so far, and a restart doesn't bring it back. Whatever was unread is let go.
+     * The log stays, and what she already read still becomes memories as usual.
+     */
+    clearConversation(key: string): void {
+        this.memory.store.clearWindow(key);
+        this.#channels.get(key)?.perception.clear();
+        this.#options.trace.record("control.web", { channel: key, detail: { action: "clear_context" } });
+    }
+
     /** Also drops what shows part of it: the preview above a reply, and the line saying it was pinned. */
     #unsee(channel: string, messageId: string): void {
         const perception = this.#channels.get(channel)?.perception;

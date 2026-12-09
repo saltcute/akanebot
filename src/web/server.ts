@@ -341,6 +341,13 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
         },
         {
             method: "POST",
+            path: /^\/api\/conversations\/([^/]+)\/clear$/,
+            handle: (request) => {
+                runtime.clearConversation(conversationKey(request));
+            },
+        },
+        {
+            method: "POST",
             path: /^\/api\/conversations\/([^/]+)\/messages\/([^/]+)\/recall$/,
             handle: async (request) => {
                 let outcome: Awaited<ReturnType<Runtime["recallMessage"]>>;
