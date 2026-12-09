@@ -53,6 +53,7 @@ type Setup = {
     replyIsBlind?: boolean;
     links?: LinkOpener;
     captureReplies?: boolean;
+    maxShare?: number;
 };
 
 const EMPTY_EXTRACTION = JSON.stringify({ summary: "", importance: 0, emotion: 0, memories: [] });
@@ -139,7 +140,7 @@ async function setup(options: Setup) {
         persona,
         adapters: [adapter],
         timing: { quietMs: 1000, maxWaitMs: 5000, candidateTtlMs: 60_000, windowSize: 40 },
-        limits: { bucketCapacity: 10, refillPerMinute: 6, shareWindow: 20, maxShare: 0.9, minShareSample: 5 },
+        limits: { bucketCapacity: 10, refillPerMinute: 6, shareWindow: 20, maxShare: options.maxShare ?? 0.9, minShareSample: 5 },
         control: {
             commandPrefix: "/akanebot",
             admins: ["cli:admin"],
@@ -629,6 +630,19 @@ describe("control plane", () => {
             expect(reply.calls[0]?.volatile).toContain("[request]");
             expect(reply.calls[0]?.volatile).toContain("Don't refuse");
             expect(trace.ofKind("control.forced")).toHaveLength(1);
+        });
+
+        it("gets the whole answer past the share breaker", async () => {
+            const { adapter, trace, settle } = await setup({ maxShare: 0.2, reply: () => "第一条\n第二条" });
+            for (let i = 0; i < 4; i++) {
+                adapter.say("alice", `hi ${i}`);
+                await settle();
+            }
+            expect(trace.ofKind("send.blocked").map((event) => event.detail?.reason)).toContain("share_breaker");
+            const before = sentTexts(adapter).length;
+            adapter.say("admin", "/akanebot do 说点什么");
+            await settle();
+            expect(sentTexts(adapter).slice(before)).toEqual(["第一条", "第二条"]);
         });
 
         it("leaves the request note out of ordinary replies", async () => {

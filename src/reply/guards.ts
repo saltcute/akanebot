@@ -8,9 +8,9 @@ export type GuardLimits = {
     /** Largest burst of messages across all channels. */
     bucketCapacity: number;
     refillPerMinute: number;
-    /** How many recent messages per channel count towards the agent's share. */
+    /** How many recent turns per channel count towards the agent's share. A burst of her lines in a row is one turn. */
     shareWindow: number;
-    /** The agent stops talking above this fraction of recent messages. */
+    /** The agent stops talking above this fraction of recent turns. */
     maxShare: number;
     /** The share breaker ignores channels with fewer recent messages than this. */
     minShareSample: number;
@@ -21,6 +21,14 @@ export type Observation = "new" | "duplicate" | "self_echo" | "backlog";
 type BlockReason = "aborted" | "rate_limited" | "share_breaker" | "bot_loop" | "shadow";
 type Speaker = "self" | "bot" | "human";
 type Post = Promise<{ messageId: string }>;
+
+export type GuardedSendOptions = SendOptions & {
+    /**
+     * Skips the share breaker. For the later lines of a reply whose first line passed it, so a reply goes out whole or not at all,
+     * and for a task an admin made her do. Every other limit still applies.
+     */
+    skipShare?: boolean;
+};
 
 export type SendOutcome =
     | { kind: "sent"; messageId: string }
@@ -79,8 +87,9 @@ export class SendGuard {
         return "new";
     }
 
-    async send(adapter: Adapter, channel: ChannelRef, text: string, options: SendOptions = {}): Promise<SendOutcome> {
-        return this.#checked(channel, text, options, () => adapter.send(channel, text, options));
+    async send(adapter: Adapter, channel: ChannelRef, text: string, options: GuardedSendOptions = {}): Promise<SendOutcome> {
+        const { skipShare, ...sendOptions } = options;
+        return this.#checked(channel, text, sendOptions, skipShare === true, () => adapter.send(channel, text, sendOptions));
     }
 
     /** A picture counts as talking, under the same limits. `description` stands in for it in the trace. */
@@ -89,17 +98,18 @@ export class SendGuard {
         channel: ChannelRef,
         image: OutgoingImage,
         description: string,
-        options: SendOptions = {},
+        options: GuardedSendOptions = {},
     ): Promise<SendOutcome> {
         const post = adapter.sendImage?.bind(adapter);
         if (!post) return { kind: "failed", detail: "this platform can't send pictures" };
-        return this.#checked(channel, `(sends a picture: ${description})`, options, () => post(channel, image, options));
+        const { skipShare, ...sendOptions } = options;
+        return this.#checked(channel, `(sends a picture: ${description})`, sendOptions, skipShare === true, () => post(channel, image, sendOptions));
     }
 
-    #checked(channel: ChannelRef, text: string, options: SendOptions, post: () => Post): Promise<SendOutcome> | SendOutcome {
+    #checked(channel: ChannelRef, text: string, options: SendOptions, skipShare: boolean, post: () => Post): Promise<SendOutcome> | SendOutcome {
         const key = channelKey(channel);
         if (options.signal?.aborted) return this.#blocked(key, "aborted", text);
-        const share = this.#shareExceeded(key);
+        const share = skipShare ? undefined : this.#shareExceeded(key);
         if (share) return this.#blocked(key, "share_breaker", text, share);
         if (this.#inBotLoop(key))
             return this.#blocked(key, "bot_loop", text, { recent: speakerLine((this.#recent.get(key) ?? []).slice(-BOT_LOOP_WINDOW)) });
@@ -177,6 +187,8 @@ export class SendGuard {
 
     #recordSpeaker(channel: string, speaker: Speaker): void {
         const recent = this.#recent.get(channel) ?? [];
+        // She often answers in a burst of short lines. Counting each would hold her to one line per human message.
+        if (speaker === "self" && recent.at(-1) === "self") return;
         recent.push(speaker);
         if (recent.length > this.#limits.shareWindow) recent.shift();
         this.#recent.set(channel, recent);

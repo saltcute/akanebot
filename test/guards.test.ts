@@ -161,15 +161,49 @@ describe("SendGuard.send", () => {
 
     it("stops the agent dominating a channel", async () => {
         const { guard, adapter } = setup({ bucketCapacity: 100 });
-        for (let i = 0; i < 3; i++) guard.observe(message(`in${i}`));
-        for (let i = 0; i < 3; i++) await guard.send(adapter, channel, "x");
+        for (let i = 0; i < 3; i++) {
+            guard.observe(message(`in${i}`));
+            await guard.send(adapter, channel, "x");
+        }
         await expect(guard.send(adapter, channel, "x")).resolves.toEqual({ kind: "blocked", reason: "share_breaker" });
+    });
+
+    it("counts a burst of her lines as one turn", async () => {
+        const { guard, adapter } = setup({ bucketCapacity: 100, maxShare: 0.5 });
+        for (let i = 0; i < 3; i++) {
+            guard.observe(message(`in${i}`));
+            await guard.send(adapter, channel, "x");
+            await expect(guard.send(adapter, channel, "y", { skipShare: true })).resolves.toMatchObject({ kind: "sent" });
+        }
+        expect(guard.snapshot().channels[0]).toMatchObject({ share: 0.5, sample: 6 });
+        guard.observe(message("in3"));
+        await expect(guard.send(adapter, channel, "x")).resolves.toMatchObject({ kind: "sent" });
+    });
+
+    it("lets a send skip the share breaker but no other limit", async () => {
+        const { guard, adapter } = setup({ bucketCapacity: 4 });
+        for (let i = 0; i < 3; i++) {
+            guard.observe(message(`in${i}`));
+            await guard.send(adapter, channel, "x");
+        }
+        await expect(guard.send(adapter, channel, "x", { skipShare: true })).resolves.toMatchObject({ kind: "sent" });
+        await expect(guard.send(adapter, channel, "x", { skipShare: true })).resolves.toMatchObject({ kind: "blocked", reason: "rate_limited" });
+    });
+
+    it("never hands skipShare to the adapter", async () => {
+        const { guard, adapter } = setup();
+        const seen: unknown[] = [];
+        const spying = { ...adapter, send: async (_channel: unknown, _text: string, options: unknown) => (seen.push(options), { messageId: "o1" }) };
+        await guard.send(spying, channel, "x", { skipShare: true });
+        expect(seen).toEqual([{}]);
     });
 
     it("traces what the share breaker held back and the counts that tripped it", async () => {
         const { guard, adapter, trace } = setup({ bucketCapacity: 100 });
-        for (let i = 0; i < 3; i++) guard.observe(message(`in${i}`));
-        for (let i = 0; i < 3; i++) await guard.send(adapter, channel, "x");
+        for (let i = 0; i < 3; i++) {
+            guard.observe(message(`in${i}`));
+            await guard.send(adapter, channel, "x");
+        }
         await guard.send(adapter, channel, "held back");
         const blocked = trace.all().find((event) => event.kind === "send.blocked");
         expect(blocked?.detail).toEqual({
@@ -179,7 +213,7 @@ describe("SendGuard.send", () => {
             sample: 6,
             share: 0.5,
             maxShare: 0.4,
-            recent: "hhhsss",
+            recent: "hshshs",
         });
     });
 

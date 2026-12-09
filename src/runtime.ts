@@ -1256,6 +1256,8 @@ export class Runtime {
             const quote = index === 0 && answering && interruptedSince(answering, [...window, ...overtakenBy]) ? answering : undefined;
             const outcome = await this.guard.send(channel.adapter, channel.ref, text, {
                 signal: lease.signal,
+                // The first line decides whether the reply may go out, so it's never cut off partway.
+                skipShare: forced !== undefined || index > 0,
                 ...(quote ? { replyToMessageId: quote.messageId } : {}),
                 ...(mention ? { mention } : {}),
             });
@@ -1272,7 +1274,10 @@ export class Runtime {
             perception.recordOwn(own);
             this.memory.recordOwn(own);
         }
-        if (picked) await this.#sendSavedImage(channel, picked, seenSeq, decision.addressed, lease, bursts.length === 0 ? answering : undefined);
+        if (picked) {
+            const skipShare = forced !== undefined || bursts.length > 0;
+            await this.#sendSavedImage(channel, picked, seenSeq, decision.addressed, lease, skipShare, bursts.length === 0 ? answering : undefined);
+        }
     }
 
     /**
@@ -1343,6 +1348,7 @@ export class Runtime {
         seenSeq: number,
         addressed: boolean,
         lease: Lease,
+        skipShare: boolean,
         answering?: ChatMessage,
     ): Promise<void> {
         const { clock, pacing, trace } = this.#options;
@@ -1359,7 +1365,7 @@ export class Runtime {
             return;
         }
         const quote = answering && interruptedSince(answering, perception.window()) ? answering : undefined;
-        const options = { signal: lease.signal, ...(quote ? { replyToMessageId: quote.messageId } : {}) };
+        const options = { signal: lease.signal, skipShare, ...(quote ? { replyToMessageId: quote.messageId } : {}) };
         const outcome = content.link
             ? await this.guard.send(channel.adapter, channel.ref, content.link, options)
             : await this.guard.sendImage(channel.adapter, channel.ref, content, picked.description, options);
