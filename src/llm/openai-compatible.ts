@@ -3,7 +3,7 @@ import { type ZodType, z } from "zod";
 import type { BackendCapabilities, LlmBackend, LlmRequest, LlmResult, Usage } from "./backend.ts";
 import type { BackendFactory } from "./registry.ts";
 
-const REQUEST_TIMEOUT_MS = 60_000;
+const REQUEST_TIMEOUT_MS = 120_000;
 const ERROR_DETAIL_CHARS = 300;
 
 export const openAiCompatibleConfigSchema = z.looseObject({
@@ -92,12 +92,12 @@ export class OpenAiCompatibleBackend implements LlmBackend {
         ].filter(Boolean);
         const content = request.images?.length
             ? [
-                  ...request.images.flatMap(({ url, label, inline }) => [
-                      ...(label ? [{ type: "text", text: label }] : []),
-                      { type: "image_url", image_url: { url: inline ? `data:${inline.mediaType};base64,${inline.data}` : url } },
-                  ]),
-                  { type: "text", text: request.transcript },
-              ]
+                ...request.images.flatMap(({ url, label, inline }) => [
+                    ...(label ? [{ type: "text", text: label }] : []),
+                    { type: "image_url", image_url: { url: inline ? `data:${inline.mediaType};base64,${inline.data}` : url } },
+                ]),
+                { type: "text", text: request.transcript },
+            ]
             : request.transcript;
         const messages: unknown[] = [...(system.length > 0 ? [{ role: "system", content: system.join("\n\n") }] : []), { role: "user", content }];
         if (this.capabilities.trailingSystem && request.volatile) messages.push({ role: "system", content: request.volatile });
@@ -105,8 +105,8 @@ export class OpenAiCompatibleBackend implements LlmBackend {
             jsonSchema && this.#structured === "json_schema"
                 ? { type: "json_schema", json_schema: { name: "response", schema: jsonSchema } }
                 : jsonSchema && this.#structured === "json_object"
-                  ? { type: "json_object" }
-                  : undefined;
+                    ? { type: "json_object" }
+                    : undefined;
         return {
             model: this.#model,
             max_tokens: request.maxOutput,
@@ -184,6 +184,6 @@ function errorMessage(body: string): string {
     try {
         const message = (JSON.parse(body) as { error?: { message?: unknown } }).error?.message;
         if (typeof message === "string") return message.slice(0, ERROR_DETAIL_CHARS);
-    } catch {}
+    } catch { }
     return body.slice(0, ERROR_DETAIL_CHARS);
 }
