@@ -8,14 +8,17 @@ import {
     confirm,
     count,
     Facts,
+    Field,
     forgotten,
     formatTime,
     LoadMore,
+    NameButton,
     type Option,
     PAGE_SIZE,
     Pill,
     Search,
     Select,
+    Slider,
     Tally,
     useDebounced,
     useInfiniteList,
@@ -50,7 +53,7 @@ function MemoryRow({ memory, current, onOpen }: { memory: MemoryItem; current: b
     return (
         <li>
             <button type="button" class="row" aria-current={current} onClick={() => onOpen(memory.id)}>
-                <p class="gist">{memory.gist}</p>
+                <p class="mb-1 break-words">{memory.gist}</p>
                 <div class="meta">
                     <Pill tone="accent">{MEMORY_KINDS[memory.kind] ?? memory.kind}</Pill>
                     {memory.reach === "shared" ? <Pill tone="ok">{MEMORY_REACHES.shared}</Pill> : undefined}
@@ -65,11 +68,7 @@ function MemoryRow({ memory, current, onOpen }: { memory: MemoryItem; current: b
 
 function Person({ personKey, name }: { personKey: string | null; name: string | null }) {
     if (personKey?.includes(":") && !personKey.startsWith("name:") && !personKey.endsWith(":self"))
-        return (
-            <button type="button" class="link" onClick={() => showPerson(personKey)}>
-                {name}
-            </button>
-        );
+        return <NameButton onClick={() => showPerson(personKey)}>{name}</NameButton>;
     return <>{name}</>;
 }
 
@@ -117,48 +116,49 @@ function MemoryDetail({
                 <Pill tone={memory.reach === "shared" ? "ok" : ""}>{MEMORY_REACHES[memory.reach] ?? memory.reach}</Pill>
                 <span>{`#${memory.id} in ${memory.scopeName}`}</span>
             </div>
-            <label class="field">
-                What she remembers
-                <textarea rows={3} required maxLength={4000} value={gist} onInput={(event) => setGist(event.currentTarget.value)} />
-            </label>
-            <label class="field">
-                Details
-                <textarea rows={5} maxLength={20000} value={detail} onInput={(event) => setDetail(event.currentTarget.value)} />
-            </label>
-            <label class="field">
-                Importance
-                <div class="range">
-                    <input
-                        type="range"
-                        min="0"
-                        max="1"
-                        step="0.05"
-                        aria-label="Importance"
-                        value={importance}
-                        onInput={(event) => setImportance(Number(event.currentTarget.value))}
-                    />
-                    <output>{importance.toFixed(2)}</output>
-                </div>
-            </label>
-            <div class="actions">
-                <button type="button" class="primary" onClick={save}>
+            <Field label="What she remembers">
+                <textarea
+                    class="textarea w-full"
+                    rows={3}
+                    required
+                    maxLength={4000}
+                    value={gist}
+                    onInput={(event) => setGist(event.currentTarget.value)}
+                />
+            </Field>
+            <Field label="Details">
+                <textarea
+                    class="textarea w-full"
+                    rows={5}
+                    maxLength={20000}
+                    value={detail}
+                    onInput={(event) => setDetail(event.currentTarget.value)}
+                />
+            </Field>
+            <Slider label="Importance" value={importance} min={0} step="0.05" onChange={setImportance} />
+            <div class="flex flex-wrap gap-2">
+                <button type="button" class="btn btn-sm btn-primary" onClick={save}>
                     Save
                 </button>
                 {memory.shareable || memory.reach === "shared" ? (
-                    <button type="button" onClick={() => change("reach", MEMORY_REACHES[otherReach] ?? otherReach, { reach: otherReach })}>
+                    <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick={() => change("reach", MEMORY_REACHES[otherReach] ?? otherReach, { reach: otherReach })}
+                    >
                         {memory.reach === "shared" ? "Keep in this group" : "Share with other groups"}
                     </button>
                 ) : undefined}
                 {state === "active" ? (
-                    <button type="button" onClick={() => change("archive", "Archived")}>
+                    <button type="button" class="btn btn-sm" onClick={() => change("archive", "Archived")}>
                         Archive
                     </button>
                 ) : (
-                    <button type="button" onClick={() => change("restore", "Restored")}>
+                    <button type="button" class="btn btn-sm" onClick={() => change("restore", "Restored")}>
                         Restore
                     </button>
                 )}
-                <button type="button" class="danger push" onClick={remove}>
+                <button type="button" class="btn btn-sm btn-error ml-auto" onClick={remove}>
                     Delete
                 </button>
             </div>
@@ -178,14 +178,14 @@ function MemoryDetail({
                     memory.supersededBy !== null && ["Replaced by", `#${memory.supersededBy}`],
                 ]}
             />
-            <h3>Came from ({memory.sources.length})</h3>
+            <h3 class="font-semibold">Came from ({memory.sources.length})</h3>
             {memory.sources.length === 0 ? (
                 <div class="meta">No source messages recorded.</div>
             ) : (
                 memory.sources.map((source) => (
                     <div class="source" key={source.messageId}>
                         <Person personKey={source.speaker} name={source.displayName} />
-                        {source.sentAt === null ? undefined : <span class="row-time"> {formatTime(source.sentAt)}</span>}
+                        {source.sentAt === null ? undefined : <span class="text-base-content/60"> {formatTime(source.sentAt)}</span>}
                         <p>{source.text ?? "(the original message has expired)"}</p>
                     </div>
                 ))
@@ -260,7 +260,7 @@ function View() {
                     <Tally list={list} noun={["memory", "memories"]} />
                 </div>
                 <div class="scroll" key={list.generation}>
-                    <ul class="rows">
+                    <ul>
                         {list.items.map((item) => (
                             <MemoryRow key={item.id} memory={item} current={item.id === memory?.id} onOpen={open} />
                         ))}

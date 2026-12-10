@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { PersonImpact, PersonSummary } from "../api-types.ts";
 import type { Tab } from "./app.tsx";
 import { showPerson } from "./dialogs.tsx";
-import { act, api, confirm, count, Facts, forgotten, formatTime, Pill, Search, toast, useStore } from "./ui.tsx";
+import { act, api, confirm, count, Facts, forgotten, formatTime, Loading, Pill, Search, Slider, toast, useStore } from "./ui.tsx";
 
 type Standing = NonNullable<PersonSummary["standing"]>;
 
@@ -29,26 +29,6 @@ function Badges({ person }: { person: PersonSummary }) {
 
 function score(value: number | undefined): string {
     return value === undefined ? "None yet" : value.toFixed(2);
-}
-
-function Slider({ label, value, min, onChange }: { label: string; value: number; min: number; onChange: (value: number) => void }) {
-    return (
-        <label class="field">
-            {label}
-            <div class="range">
-                <input
-                    type="range"
-                    min={min}
-                    max="1"
-                    step="0.01"
-                    aria-label={label}
-                    value={value}
-                    onInput={(event) => onChange(Number(event.currentTarget.value))}
-                />
-                <output>{value.toFixed(2)}</output>
-            </div>
-        </label>
-    );
 }
 
 /** Only what was moved gets sent, so saving one value can't round off the other. Keyed by person, so it starts over for each. */
@@ -83,11 +63,11 @@ function StandingEditor({ person, standing, onChanged }: { person: PersonSummary
         <>
             <Slider label="Familiarity" value={familiarity ?? standing.familiarity} min={0} onChange={setFamiliarity} />
             <Slider label="Affinity" value={affinity ?? standing.affinity} min={-1} onChange={setAffinity} />
-            <div class="actions">
-                <button type="button" class="primary" onClick={save}>
+            <div class="flex flex-wrap gap-2">
+                <button type="button" class="btn btn-sm btn-primary" onClick={save}>
                     Save
                 </button>
-                <button type="button" onClick={reset}>
+                <button type="button" class="btn btn-sm" onClick={reset}>
                     Reset relationship
                 </button>
             </div>
@@ -127,7 +107,7 @@ function Detail({ person, onChanged }: { person: PersonSummary | undefined; onCh
     };
     return (
         <div class="detail">
-            <h2 class="detail-title">{person.name}</h2>
+            <h2 class="text-lg font-bold break-words">{person.name}</h2>
             <div class="meta">
                 <Badges person={person} />
             </div>
@@ -146,29 +126,29 @@ function Detail({ person, onChanged }: { person: PersonSummary | undefined; onCh
                 ]}
             />
             {person.standing ? <StandingEditor key={person.key} person={person} standing={person.standing} onChanged={onChanged} /> : undefined}
-            <h3>Groups ({person.groups.length})</h3>
+            <h3 class="font-semibold">Groups ({person.groups.length})</h3>
             {person.groups.length === 0 ? (
                 <div class="meta">She hasn't formed an opinion in any group.</div>
             ) : (
                 person.groups.map((group) => (
                     <div class="source" key={group.channel}>
                         <b>{group.name}</b>
-                        <span class="row-time"> {formatTime(group.updatedAt)}</span>
+                        <span class="text-base-content/60"> {formatTime(group.updatedAt)}</span>
                         <p>{`Familiarity ${group.familiarity.toFixed(2)}, affinity ${group.affinity.toFixed(2)}`}</p>
                     </div>
                 ))
             )}
-            <div class="actions">
+            <div class="flex flex-wrap gap-2">
                 {person.optedOut ? (
-                    <button type="button" onClick={optIn}>
+                    <button type="button" class="btn btn-sm" onClick={optIn}>
                         Opt back in
                     </button>
                 ) : (
-                    <button type="button" class="danger" onClick={optOut}>
+                    <button type="button" class="btn btn-sm btn-error" onClick={optOut}>
                         Opt out…
                     </button>
                 )}
-                <button type="button" class="danger push" onClick={() => showPerson(person.key)}>
+                <button type="button" class="btn btn-sm btn-error ml-auto" onClick={() => showPerson(person.key)}>
                     Forget…
                 </button>
             </div>
@@ -191,17 +171,19 @@ function View() {
     }, [timesForgotten]);
 
     const shown = people?.filter((person) => matches(person, search.trim())) ?? [];
-    let rows = <div class="empty">Loading…</div>;
+    let rows = (
+        <div class="empty">
+            <Loading />
+        </div>
+    );
     if (people && shown.length === 0) rows = <div class="empty">Nobody matches.</div>;
     else if (people)
         rows = (
-            <ul class="rows">
+            <ul>
                 {shown.map((person) => (
                     <li key={person.key}>
                         <button type="button" class="row" aria-current={person.key === selected} onClick={() => setSelected(person.key)}>
-                            <div class="row-head">
-                                <span class="row-title">{person.name}</span>
-                            </div>
+                            <div class="font-semibold break-words">{person.name}</div>
                             <div class="meta">
                                 <Badges person={person} />
                             </div>

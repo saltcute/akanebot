@@ -8,10 +8,13 @@ import {
     confirm,
     forgotten,
     LoadMore,
+    NameButton,
     PAGE_SIZE,
     Pill,
+    QuoteBox,
     Search,
     Select,
+    SmallButton,
     Tally,
     Time,
     useDebounced,
@@ -24,32 +27,30 @@ const keyOf = (message: HistoryMessage) => `${message.channel}/${message.message
 
 function MessageLine({ message, onDelete }: { message: HistoryMessage; onDelete: (message: HistoryMessage) => void }) {
     return (
-        <article class={`message${message.isSelf ? " self" : ""}`}>
-            <div class="message-head">
+        <article class={`chat ${message.isSelf ? "chat-end" : "chat-start"}`}>
+            <div class="chat-header flex-wrap items-baseline gap-x-2">
                 {message.isSelf || message.senderKey.endsWith(":event") ? (
                     <b>{message.senderName}</b>
                 ) : (
-                    <button type="button" class="link" onClick={() => showPerson(message.senderKey)}>
-                        {message.senderName}
-                    </button>
+                    <NameButton onClick={() => showPerson(message.senderKey)}>{message.senderName}</NameButton>
                 )}
-                <Time at={message.sentAt} />
-                <span class="row-time">{message.channelName}</span>
+                <span class="opacity-60">
+                    <Time at={message.sentAt} />
+                </span>
+                <span class="opacity-60">{message.channelName}</span>
                 {message.attended ? undefined : <Pill>Not read</Pill>}
                 {message.digested ? <Pill tone="ok">Digested</Pill> : undefined}
-                <button type="button" class="why" onClick={() => showDecisions(message.messageId)}>
-                    Why?
-                </button>
-                <button type="button" class="why" onClick={() => onDelete(message)}>
-                    Delete
-                </button>
+                <SmallButton onClick={() => showDecisions(message.messageId)}>Why?</SmallButton>
+                <SmallButton onClick={() => onDelete(message)}>Delete</SmallButton>
             </div>
-            {message.quoted ? (
-                <div class="message-quote">
-                    <b>{message.quoted.senderName}</b> {message.quoted.text}
-                </div>
-            ) : undefined}
-            <p class="message-text">{message.text}</p>
+            <div class={`chat-bubble max-w-[75ch] ${message.isSelf ? "chat-bubble-primary" : ""}`}>
+                {message.quoted ? (
+                    <QuoteBox>
+                        <b>{message.quoted.senderName}</b> {message.quoted.text}
+                    </QuoteBox>
+                ) : undefined}
+                <p class="break-words whitespace-pre-wrap">{message.text}</p>
+            </div>
         </article>
     );
 }
@@ -114,7 +115,7 @@ function View() {
                     <Tally list={list} noun={["message", "messages"]} />
                 </div>
                 <div class="scroll" key={list.generation}>
-                    <div class="transcript">
+                    <div class="flex flex-col p-4">
                         {list.items.map((message) => (
                             <MessageLine key={keyOf(message)} message={message} onDelete={remove} />
                         ))}

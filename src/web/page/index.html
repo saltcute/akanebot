@@ -7,8 +7,10 @@
         <link rel="stylesheet" href="./style.css" />
         <script type="module" src="./app.tsx"></script>
     </head>
-    <body>
+    <body class="bg-base-200 text-base-content">
         <div id="root"></div>
-        <div id="toast" role="status" aria-live="polite"></div>
+        <div class="toast toast-center z-[1000] pointer-events-none">
+            <div id="toast" role="status" aria-live="polite" class="alert alert-neutral opacity-0 motion-safe:transition-opacity"></div>
+        </div>
     </body>
 </html>

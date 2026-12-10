@@ -21,6 +21,7 @@ import {
     errorMessage,
     hooks,
     Modals,
+    ModalTitle,
     minutesLeft,
     Pill,
     session,
@@ -82,15 +83,29 @@ function Login({ error }: { error: string | undefined }) {
         signIn(input.current?.value.trim() ?? "");
     };
     return (
-        <div class="login">
-            <form onSubmit={submit}>
-                <h1>Akanebot Console</h1>
-                <p>Paste the token printed when the bot started, or your AKANEBOT_WEB_TOKEN.</p>
-                <input ref={input} type="password" autocomplete="current-password" required aria-label="Access token" placeholder="Access token" />
-                {error ? <div class="error">{error}</div> : undefined}
-                <button class="primary" type="submit">
-                    Sign in
-                </button>
+        <div class="grid h-full place-items-center p-4">
+            <form class="card card-border w-full max-w-sm bg-base-100" onSubmit={submit}>
+                <div class="card-body gap-3">
+                    <h1 class="card-title">Akanebot Console</h1>
+                    <p class="text-sm text-base-content/60">Paste the token printed when the bot started, or your AKANEBOT_WEB_TOKEN.</p>
+                    <input
+                        ref={input}
+                        class="input w-full"
+                        type="password"
+                        autocomplete="current-password"
+                        required
+                        aria-label="Access token"
+                        placeholder="Access token"
+                    />
+                    {error ? (
+                        <div role="alert" class="alert alert-error py-2 text-sm">
+                            {error}
+                        </div>
+                    ) : undefined}
+                    <button class="btn btn-primary" type="submit">
+                        Sign in
+                    </button>
+                </div>
             </form>
         </div>
     );
@@ -127,7 +142,7 @@ async function stopEverywhere(): Promise<void> {
 function showAlerts(alerts: readonly TraceEvent[]): void {
     showModal(() => (
         <>
-            <h2>Recent alerts</h2>
+            <ModalTitle>Recent alerts</ModalTitle>
             <Events events={[...alerts].reverse()} />
         </>
     ));
@@ -136,7 +151,7 @@ function showAlerts(alerts: readonly TraceEvent[]): void {
 function Stat({ label, value }: { label: string; value: string }) {
     return (
         <span>
-            {label} <b>{value}</b>
+            {label} <b class="font-semibold text-base-content">{value}</b>
         </span>
     );
 }
@@ -146,26 +161,26 @@ function Vitals({ status }: { status: StatusResponse }) {
     const body = BODY_STATES[status.body] ?? status.body;
     const detail = awayDetail(status);
     return (
-        <div class="vitals">
+        <div class="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-sm text-base-content/60 lg:ml-auto">
             <Stat label="Now" value={detail ? `${body} (${detail})` : body} />
             <Stat label="Battery" value={`${Math.round(status.battery * 100)}%`} />
             <Stat label="Today" value={`$${spentTodayUsd.toFixed(2)} / $${dailyBudgetUsd.toFixed(2)}`} />
             <SendingMode status={status} />
             {status.alerts.length > 0 ? (
-                <button type="button" onClick={() => showAlerts(status.alerts)}>
+                <button type="button" class="btn btn-sm btn-warning" onClick={() => showAlerts(status.alerts)}>
                     Alerts ({status.alerts.length})
                 </button>
             ) : undefined}
             {status.killed ? (
-                <button type="button" class="primary" onClick={() => control("resume", "Running again")}>
+                <button type="button" class="btn btn-sm btn-primary" onClick={() => control("resume", "Running again")}>
                     Resume
                 </button>
             ) : (
-                <button type="button" class="danger" onClick={stopEverywhere}>
+                <button type="button" class="btn btn-sm btn-error" onClick={stopEverywhere}>
                     Stop everywhere
                 </button>
             )}
-            <button type="button" onClick={() => signOut()}>
+            <button type="button" class="btn btn-sm btn-ghost" onClick={() => signOut()}>
                 Sign out
             </button>
         </div>
@@ -185,13 +200,20 @@ function Console({ status }: { status: StatusResponse }) {
     };
     const View = TABS[tab].view;
     return (
-        <div class="app">
-            <header class="top">
-                <div class="brand">{status.personaName}</div>
+        <div class="flex h-full flex-col">
+            <header class="navbar min-h-0 flex-wrap gap-x-4 gap-y-2 border-b border-base-300 bg-base-100 px-4 py-2">
+                <div class="text-lg font-bold">{status.personaName}</div>
                 <nav aria-label="Tabs">
-                    <div class="tabs" role="tablist">
+                    <div class="tabs tabs-box tabs-sm" role="tablist">
                         {(Object.entries(TABS) as [TabId, Tab][]).map(([id, { label }]) => (
-                            <button type="button" key={id} role="tab" aria-selected={tab === id} onClick={() => choose(id)}>
+                            <button
+                                type="button"
+                                key={id}
+                                role="tab"
+                                class={`tab ${tab === id ? "tab-active" : ""}`}
+                                aria-selected={tab === id}
+                                onClick={() => choose(id)}
+                            >
                                 {label}
                             </button>
                         ))}
@@ -199,7 +221,11 @@ function Console({ status }: { status: StatusResponse }) {
                 </nav>
                 <Vitals status={status} />
             </header>
-            {status.killed ? <div class="banner">Stopped everywhere. It isn't reading or replying until you resume.</div> : undefined}
+            {status.killed ? (
+                <div role="alert" class="alert alert-error rounded-none font-semibold">
+                    Stopped everywhere. It isn't reading or replying until you resume.
+                </div>
+            ) : undefined}
             <View key={tab} />
         </div>
     );

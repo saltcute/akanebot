@@ -1,12 +1,12 @@
 import type { PersonImpact, TraceEvent } from "../api-types.ts";
-import { act, api, confirm, count, Events, forgotten, showModal, toast } from "./ui.tsx";
+import { act, api, confirm, count, Events, forgotten, ModalTitle, showModal, toast } from "./ui.tsx";
 
 export function showDecisions(messageId: string): Promise<boolean> {
     return act(async () => {
         const { decisions } = await api<{ decisions: TraceEvent[] }>(`/messages/${encodeURIComponent(messageId)}/decisions`);
         showModal(() => (
             <>
-                <h2>Why she did what she did</h2>
+                <ModalTitle>Why she did what she did</ModalTitle>
                 {decisions.length === 0 ? <p>Nothing recorded for this message since the bot last started.</p> : <Events events={decisions} />}
             </>
         ));
@@ -33,7 +33,7 @@ export function showPerson(key: string): Promise<boolean> {
         };
         showModal((close) => (
             <>
-                <h2>{person.displayName}</h2>
+                <ModalTitle>{person.displayName}</ModalTitle>
                 <p class="meta">{person.key}</p>
                 <p>
                     She has {count(person.memories, "memory", "memories")}, {count(person.messages, "logged message", "logged messages")} and{" "}
@@ -41,8 +41,8 @@ export function showPerson(key: string): Promise<boolean> {
                     feels about them.
                 </p>
                 <p class="meta">She can still learn about them from new messages. To stop that, opt them out on the People tab.</p>
-                <div class="actions">
-                    <button type="button" class="danger" onClick={() => forget(close)}>
+                <div>
+                    <button type="button" class="btn btn-error btn-sm" onClick={() => forget(close)}>
                         Forget this person
                     </button>
                 </div>

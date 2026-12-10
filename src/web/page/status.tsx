@@ -2,15 +2,17 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { BodySnapshot } from "../api-types.ts";
 import type { Tab } from "./app.tsx";
-import { act, api, BODY_STATES, count, Facts, formatTime, minutesLeft, Pill, tick, useStore } from "./ui.tsx";
+import { act, api, BODY_STATES, count, Facts, formatTime, Loading, minutesLeft, Pill, tick, useStore } from "./ui.tsx";
 
 const ACTIVITIES: Record<string, string> = { asleep: "Asleep", busy: "Busy with her day", free: "Free" };
 
 function Card({ title, children }: { title: string; children: ComponentChildren }) {
     return (
-        <section class="card">
-            <h3>{title}</h3>
-            {children}
+        <section class="card card-border bg-base-100">
+            <div class="card-body gap-3 p-5">
+                <h3 class="card-title text-base">{title}</h3>
+                {children}
+            </div>
         </section>
     );
 }
@@ -67,15 +69,16 @@ function Day({ body, onChanged }: { body: BodySnapshot; onChanged: () => Promise
                 ]}
             />
             {body.day.notes.length > 0 ? (
-                <ul class="notes">
+                <ul class="list-disc pl-5 text-sm">
                     {body.day.notes.map((note) => (
                         <li key={note}>{note}</li>
                     ))}
                 </ul>
             ) : undefined}
-            <div class="range">
+            <div class="flex items-center gap-3">
                 <input
                     type="range"
+                    class="range range-sm range-primary flex-1"
                     min="-1"
                     max="1"
                     step="0.01"
@@ -83,14 +86,14 @@ function Day({ body, onChanged }: { body: BodySnapshot; onChanged: () => Promise
                     value={shown}
                     onInput={(event) => setMood(Number(event.currentTarget.value))}
                 />
-                <output class="wide">{`${moodWord(shown)} (${shown.toFixed(2)})`}</output>
+                <output class="w-[16ch] flex-none text-right text-sm tabular-nums">{`${moodWord(shown)} (${shown.toFixed(2)})`}</output>
             </div>
-            <div class="actions">
-                <button type="button" onClick={() => change(() => api("/body/mood", { method: "PUT", body: { mood: shown } }))}>
+            <div class="flex flex-wrap gap-2">
+                <button type="button" class="btn btn-sm" onClick={() => change(() => api("/body/mood", { method: "PUT", body: { mood: shown } }))}>
                     Set mood
                 </button>
                 {body.day.moodSet ? (
-                    <button type="button" onClick={() => change(() => api("/body/mood", { method: "DELETE" }))}>
+                    <button type="button" class="btn btn-sm btn-ghost" onClick={() => change(() => api("/body/mood", { method: "DELETE" }))}>
                         Back to today's roll
                     </button>
                 ) : undefined}
@@ -112,9 +115,10 @@ function Energy({ body, onChanged }: { body: BodySnapshot; onChanged: () => Prom
         }, "Saved");
     return (
         <Card title="Social battery">
-            <div class="range">
+            <div class="flex items-center gap-3">
                 <input
                     type="range"
+                    class="range range-sm range-primary flex-1"
                     min="0"
                     max="1"
                     step="0.01"
@@ -122,10 +126,10 @@ function Energy({ body, onChanged }: { body: BodySnapshot; onChanged: () => Prom
                     value={shown}
                     onInput={(event) => setLevel(Number(event.currentTarget.value))}
                 />
-                <output>{percent(shown)}</output>
+                <output class="w-[5ch] flex-none text-right text-sm tabular-nums">{percent(shown)}</output>
             </div>
-            <div class="actions">
-                <button type="button" onClick={save}>
+            <div class="flex flex-wrap gap-2">
+                <button type="button" class="btn btn-sm" onClick={save}>
                     Set battery
                 </button>
             </div>
@@ -199,10 +203,15 @@ function View() {
     useEffect(() => {
         load().catch(() => {});
     }, [polls]);
-    if (!body) return <main class="single" />;
+    if (!body)
+        return (
+            <main class="single empty">
+                <Loading />
+            </main>
+        );
     return (
         <main class="single">
-            <div class="cards">
+            <div class="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] items-start gap-3 p-4">
                 <Now body={body} />
                 <Day body={body} onChanged={load} />
                 <Energy body={body} onChanged={load} />

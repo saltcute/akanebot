@@ -9,9 +9,12 @@ import {
     api,
     apiBlob,
     confirm,
+    Field,
     forgotten,
     formatTime,
     LoadMore,
+    ModalTitle,
+    NameButton,
     type Option,
     openModal,
     Pill,
@@ -29,6 +32,7 @@ const IMAGES_PER_PAGE = 24;
 const KEEP_LOADED_MARGIN = "800px";
 
 const keyOf = (image: SavedImage) => image.id;
+const FRAME = "flex h-44 items-center justify-center overflow-hidden rounded-box bg-base-200";
 
 /** Pictures need the auth header, so a plain src can't fetch them. Each is fetched as it nears the view and released as it leaves. */
 function Preview({ image }: { image: SavedImage }) {
@@ -70,9 +74,9 @@ function Preview({ image }: { image: SavedImage }) {
     }, [image.id]);
     let content = null;
     if (failed) content = <span class="meta">Couldn't load this picture</span>;
-    else if (url) content = <img src={url} alt={image.description} />;
+    else if (url) content = <img class="max-h-full max-w-full object-contain" src={url} alt={image.description} />;
     return (
-        <div class="image-frame" ref={ref}>
+        <div class={FRAME} ref={ref}>
             {content}
         </div>
     );
@@ -82,8 +86,8 @@ function Picture({ image }: { image: SavedImage }) {
     if (image.link !== null) {
         // Only ever a link to a GIF site, and the page may not load anything from those, so it opens in its own tab.
         return (
-            <div class="image-frame">
-                <a href={image.link} target="_blank" rel="noreferrer noopener">
+            <div class={FRAME}>
+                <a class="link" href={image.link} target="_blank" rel="noreferrer noopener">
                     Open GIF link
                 </a>
             </div>
@@ -103,21 +107,33 @@ function EditForm({ image, close }: { image: SavedImage; close: (saved?: ImageEd
     };
     return (
         <>
-            <h2>Edit picture</h2>
-            <form onSubmit={save}>
-                <label class="field">
-                    What she sees it as
-                    <textarea rows={3} required maxLength={200} value={description} onInput={(event) => setDescription(event.currentTarget.value)} />
-                </label>
-                <label class="field">
-                    Good for
-                    <input type="text" required maxLength={40} value={useFor} onInput={(event) => setUseFor(event.currentTarget.value)} />
-                </label>
-                <div class="actions">
-                    <button type="button" class="push" onClick={() => close()}>
+            <ModalTitle>Edit picture</ModalTitle>
+            <form class="flex flex-col gap-3" onSubmit={save}>
+                <Field label="What she sees it as">
+                    <textarea
+                        class="textarea w-full"
+                        rows={3}
+                        required
+                        maxLength={200}
+                        value={description}
+                        onInput={(event) => setDescription(event.currentTarget.value)}
+                    />
+                </Field>
+                <Field label="Good for">
+                    <input
+                        class="input w-full"
+                        type="text"
+                        required
+                        maxLength={40}
+                        value={useFor}
+                        onInput={(event) => setUseFor(event.currentTarget.value)}
+                    />
+                </Field>
+                <div class="modal-action">
+                    <button type="button" class="btn btn-ghost" onClick={() => close()}>
                         Cancel
                     </button>
-                    <button class="primary" type="submit">
+                    <button class="btn btn-primary" type="submit">
                         Save
                     </button>
                 </div>
@@ -128,27 +144,30 @@ function EditForm({ image, close }: { image: SavedImage; close: (saved?: ImageEd
 
 function Card({ image, onEdit, onDelete }: { image: SavedImage; onEdit: (image: SavedImage) => void; onDelete: (image: SavedImage) => void }) {
     return (
-        <article class="card image-card">
-            <Picture image={image} />
-            <p>{image.description}</p>
-            <p class="meta">Good for: {image.useFor}</p>
-            <p class="meta">
-                From{" "}
-                <button type="button" class="link" onClick={() => showPerson(image.userKey)}>
-                    {image.posterName}
-                </button>{" "}
-                in {image.scopeName}, {formatTime(image.savedAt)}
-            </p>
-            <div class="actions">
-                {image.link === null ? undefined : <Pill>Link</Pill>}
-                {image.timesSent > 0 ? <Pill tone="ok">{`Sent ${image.timesSent}×`}</Pill> : <Pill>Never sent</Pill>}
-                <span class="row-time">Liked {image.appeal.toFixed(2)}</span>
-                <button type="button" class="push" onClick={() => onEdit(image)}>
-                    Edit
-                </button>
-                <button type="button" onClick={() => onDelete(image)}>
-                    Delete
-                </button>
+        <article class="card card-border min-w-0 bg-base-100 break-words">
+            <figure class="p-3 pb-0">
+                <div class="w-full">
+                    <Picture image={image} />
+                </div>
+            </figure>
+            <div class="card-body gap-2 p-4">
+                <p>{image.description}</p>
+                <p class="text-sm text-base-content/60">Good for: {image.useFor}</p>
+                <p class="text-sm text-base-content/60">
+                    From <NameButton onClick={() => showPerson(image.userKey)}>{image.posterName}</NameButton> in {image.scopeName},{" "}
+                    {formatTime(image.savedAt)}
+                </p>
+                <div class="card-actions items-center">
+                    {image.link === null ? undefined : <Pill>Link</Pill>}
+                    {image.timesSent > 0 ? <Pill tone="ok">{`Sent ${image.timesSent}×`}</Pill> : <Pill>Never sent</Pill>}
+                    <span class="text-sm text-base-content/60">Liked {image.appeal.toFixed(2)}</span>
+                    <button type="button" class="btn btn-xs ml-auto" onClick={() => onEdit(image)}>
+                        Edit
+                    </button>
+                    <button type="button" class="btn btn-xs btn-error" onClick={() => onDelete(image)}>
+                        Delete
+                    </button>
+                </div>
             </div>
         </article>
     );
@@ -217,7 +236,7 @@ function View() {
                 </div>
                 <div class="scroll" key={list.generation}>
                     {list.items.length > 0 ? (
-                        <div class="cards image-cards">
+                        <div class="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] items-start gap-3 p-4">
                             {list.items.map((image) => (
                                 <Card key={image.id} image={image} onEdit={edit} onDelete={remove} />
                             ))}

@@ -69,8 +69,19 @@ export function count(amount: number, singular: string, plural: string): string 
     return `${amount} ${amount === 1 ? singular : plural}`;
 }
 
-export function Pill({ tone = "", children }: { tone?: string; children?: ComponentChildren }) {
-    return <span class={`pill ${tone}`}>{children}</span>;
+export type Tone = "" | "accent" | "warn" | "danger" | "ok";
+
+/** Solid, because silk's status colors are pastel and only read well as a fill behind their own content color. */
+const TONES: Record<Tone, string> = {
+    "": "badge-ghost",
+    accent: "badge-info",
+    warn: "badge-warning",
+    danger: "badge-error",
+    ok: "badge-success",
+};
+
+export function Pill({ tone = "", children }: { tone?: Tone; children?: ComponentChildren }) {
+    return <span class={`badge badge-sm whitespace-nowrap ${TONES[tone]}`}>{children}</span>;
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -78,9 +89,9 @@ export function toast(message: string): void {
     const box = document.getElementById("toast");
     if (!box) return;
     box.textContent = message;
-    box.classList.add("visible");
+    box.classList.replace("opacity-0", "opacity-100");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => box.classList.remove("visible"), TOAST_MS);
+    toastTimer = setTimeout(() => box.classList.replace("opacity-100", "opacity-0"), TOAST_MS);
 }
 
 type RequestOptions = { method?: string; body?: unknown };
@@ -190,13 +201,13 @@ export function openModal<T = undefined>(render: (close: (value?: T) => void) =>
 export async function confirm(question: { title: string; message?: string; action: string; danger?: boolean }): Promise<boolean> {
     const agreed = await openModal<boolean>((close) => (
         <>
-            <h2>{question.title}</h2>
+            <ModalTitle>{question.title}</ModalTitle>
             {question.message ? <p>{question.message}</p> : undefined}
-            <div class="actions">
-                <button type="button" class="push" autofocus onClick={() => close(false)}>
+            <div class="modal-action">
+                <button type="button" class="btn btn-ghost" autofocus onClick={() => close(false)}>
                     Cancel
                 </button>
-                <button type="button" class={question.danger === false ? "primary" : "danger"} onClick={() => close(true)}>
+                <button type="button" class={`btn ${question.danger === false ? "btn-primary" : "btn-error"}`} onClick={() => close(true)}>
                     {question.action}
                 </button>
             </div>
@@ -205,13 +216,17 @@ export async function confirm(question: { title: string; message?: string; actio
     return agreed === true;
 }
 
+export function ModalTitle({ children }: { children: ComponentChildren }) {
+    return <h2 class="mb-3 text-lg font-bold break-words">{children}</h2>;
+}
+
 /** A modal with a close button, for things to read rather than answer. */
 export function showModal(render: (close: () => void) => ComponentChildren): Promise<undefined> {
     return openModal((close) => (
         <>
             {render(close)}
-            <div class="actions">
-                <button type="button" class="push" onClick={() => close()}>
+            <div class="modal-action">
+                <button type="button" class="btn" onClick={() => close()}>
                     Close
                 </button>
             </div>
@@ -226,8 +241,8 @@ function ModalDialog({ modal }: { modal: Modal }) {
     }, []);
     // Escape closes a <dialog> by itself, so the stack is told to forget it.
     return (
-        <dialog ref={ref} onClose={modal.dismiss}>
-            {modal.render()}
+        <dialog ref={ref} class="modal" onClose={modal.dismiss}>
+            <div class="modal-box flex max-w-2xl flex-col gap-2">{modal.render()}</div>
         </dialog>
     );
 }
@@ -393,11 +408,11 @@ export function LoadMore<T, Extra>({ list, empty }: { list: InfiniteList<T, Extr
     let note: ComponentChildren;
     if (list.failed)
         note = (
-            <button type="button" onClick={list.loadMore}>
+            <button type="button" class="btn btn-sm" onClick={list.loadMore}>
                 Try again
             </button>
         );
-    else if (list.loading) note = "Loading…";
+    else if (list.loading) note = <Loading />;
     else if (list.items.length === 0) note = empty;
     else if (list.done && list.items.length > PAGE_SIZE) note = "That's everything.";
     return (
@@ -413,15 +428,111 @@ export function Tally<T, Extra>({ list, noun }: { list: InfiniteList<T, Extra>; 
     return <span class="meta">{list.items.length < list.total ? `${list.items.length} of ${list.total}` : count(list.total, ...noun)}</span>;
 }
 
+/** A person's name that opens what she knows of them. */
+export function NameButton({ onClick, children }: { onClick: () => void; children: ComponentChildren }) {
+    return (
+        <button type="button" class="link link-hover font-semibold" onClick={onClick}>
+            {children}
+        </button>
+    );
+}
+
+/** A quiet button that sits beside a message, like Why? or Delete. */
+export function SmallButton({ onClick, title, children }: { onClick: () => void; title?: string; children: ComponentChildren }) {
+    return (
+        <button type="button" class="btn btn-ghost btn-xs" title={title} onClick={onClick}>
+            {children}
+        </button>
+    );
+}
+
+export function QuoteBox({ children }: { children: ComponentChildren }) {
+    return <div class="mb-1 line-clamp-3 border-l-2 border-current/30 pl-2 text-sm break-words whitespace-pre-wrap opacity-70">{children}</div>;
+}
+
+/** A labelled input. The label wraps it, so clicking the words focuses the input. */
+export function Field({ label, children }: { label: string; children: ComponentChildren }) {
+    return (
+        // biome-ignore lint/a11y/noLabelWithoutControl: every caller passes the input it labels as a child.
+        <label class="flex flex-col gap-1">
+            <span class="text-sm text-base-content/60">{label}</span>
+            {children}
+        </label>
+    );
+}
+
+/** A slider with its value beside it, at a fixed width so the slider doesn't resize as the readout changes. */
+export function Slider({
+    label,
+    value,
+    min,
+    step = "0.01",
+    onChange,
+}: {
+    label: string;
+    value: number;
+    min: number;
+    step?: string;
+    onChange: (value: number) => void;
+}) {
+    return (
+        <Field label={label}>
+            <div class="flex items-center gap-3">
+                <input
+                    type="range"
+                    class="range range-sm range-primary flex-1"
+                    min={min}
+                    max="1"
+                    step={step}
+                    aria-label={label}
+                    value={value}
+                    onInput={(event) => onChange(Number(event.currentTarget.value))}
+                />
+                <output class="w-[5ch] flex-none text-right text-sm tabular-nums">{value.toFixed(2)}</output>
+            </div>
+        </Field>
+    );
+}
+
+export function Loading() {
+    return <span class="loading loading-dots loading-sm" role="status" aria-label="Loading" />;
+}
+
 export function Search({ value, onInput, label }: { value: string; onInput: (value: string) => void; label: string }) {
-    return <input type="search" placeholder={label} aria-label={label} value={value} onInput={(event) => onInput(event.currentTarget.value)} />;
+    return (
+        <input
+            type="search"
+            class="input input-sm min-w-0 flex-[1_1_160px]"
+            placeholder={label}
+            aria-label={label}
+            value={value}
+            onInput={(event) => onInput(event.currentTarget.value)}
+        />
+    );
 }
 
 export type Option = [value: string, text: string];
 
-export function Select({ value, onChange, label, options }: { value: string; onChange: (value: string) => void; label: string; options: Option[] }) {
+export function Select({
+    value,
+    onChange,
+    label,
+    options,
+    join = false,
+}: {
+    value: string;
+    onChange: (value: string) => void;
+    label: string;
+    options: Option[];
+    join?: boolean;
+}) {
     return (
-        <select aria-label={label} value={value} onChange={(event) => onChange(event.currentTarget.value)}>
+        <select
+            class={`select select-sm w-auto ${join ? "join-item" : ""}`}
+            aria-label={label}
+            value={value}
+            onChange={(event) => onChange(event.currentTarget.value)}
+        >
             {options.map(([option, text]) => (
                 <option key={option} value={option}>
                     {text}
@@ -435,8 +546,8 @@ export function Events({ events }: { events: readonly TraceEvent[] }) {
     return (
         <>
             {events.map((event, index) => (
-                <div class="event" key={index}>
-                    <b>{event.kind}</b> · {formatTime(event.at)}
+                <div class="event border-t border-base-300 py-2 text-sm" key={index}>
+                    <b>{event.kind}</b> <span class="text-base-content/60">· {formatTime(event.at)}</span>
                     {event.detail ? <pre>{JSON.stringify(event.detail, null, 2)}</pre> : undefined}
                 </div>
             ))}

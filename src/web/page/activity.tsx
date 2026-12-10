@@ -2,7 +2,7 @@ import { useState } from "preact/hooks";
 import type { ActivityEvent, ActivityPage } from "../api-types.ts";
 import type { Tab } from "./app.tsx";
 import { showDecisions } from "./dialogs.tsx";
-import { api, LoadMore, type Option, Pill, Select, Time, useInfiniteList } from "./ui.tsx";
+import { api, LoadMore, type Option, Pill, Select, SmallButton, Time, useInfiniteList } from "./ui.tsx";
 
 const EVENTS_PER_PAGE = 100;
 
@@ -11,15 +11,17 @@ const keyOf = (event: ActivityEvent) => event.seq;
 function EventLine({ event }: { event: ActivityEvent }) {
     const hasDetail = event.detail !== undefined && Object.keys(event.detail).length > 0;
     return (
-        <div class="event">
-            <div class="message-head">
+        <div class="event border-t border-base-300 py-2 text-sm">
+            <div class="flex flex-wrap items-center gap-2">
                 <Pill tone={event.kind === "alert" ? "danger" : "accent"}>{event.kind}</Pill>
-                <Time at={event.at} />
-                {event.channelName ? <span class="row-time">{event.channelName}</span> : undefined}
+                <span class="text-base-content/60">
+                    <Time at={event.at} />
+                </span>
+                {event.channelName ? <span class="text-base-content/60">{event.channelName}</span> : undefined}
                 {event.messageId ? (
-                    <button type="button" class="why" onClick={() => event.messageId && showDecisions(event.messageId)}>
-                        Why?
-                    </button>
+                    <span class="ml-auto">
+                        <SmallButton onClick={() => event.messageId && showDecisions(event.messageId)}>Why?</SmallButton>
+                    </span>
                 ) : undefined}
             </div>
             {hasDetail ? <pre>{JSON.stringify(event.detail, null, 2)}</pre> : undefined}
@@ -60,13 +62,13 @@ function View() {
                         onChange={setChannel}
                         options={[["", "All conversations"], ...(list.extra.channels ?? []).map((option): Option => [option.key, option.name])]}
                     />
-                    <button type="button" onClick={list.reload}>
+                    <button type="button" class="btn btn-sm" onClick={list.reload}>
                         Show newest
                     </button>
                     <span class="meta">Since the bot last started. Open Why? for the full record of a message.</span>
                 </div>
                 <div class="scroll" key={list.generation}>
-                    <div class="event-list">
+                    <div class="px-4 pb-4">
                         {list.items.map((event) => (
                             <EventLine key={event.seq} event={event} />
                         ))}

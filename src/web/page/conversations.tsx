@@ -2,7 +2,24 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ConversationDetail, ConversationMessage, ConversationSummary } from "../api-types.ts";
 import type { Tab } from "./app.tsx";
 import { showDecisions, showPerson } from "./dialogs.tsx";
-import { act, api, confirm, count, formatTime, type Option, Pill, Select, Time, tick, toast, useStore } from "./ui.tsx";
+import {
+    act,
+    api,
+    confirm,
+    count,
+    formatTime,
+    Loading,
+    NameButton,
+    type Option,
+    Pill,
+    QuoteBox,
+    Select,
+    SmallButton,
+    Time,
+    tick,
+    toast,
+    useStore,
+} from "./ui.tsx";
 
 const STICK_TO_BOTTOM_PX = 40;
 const MUTE_CHOICES: Option[] = [
@@ -74,10 +91,15 @@ function Badges({ conversation }: { conversation: ConversationSummary }) {
 }
 
 function ConversationList({ state }: { state: ConversationsState }) {
-    if (state.conversations === undefined) return <div class="empty">Loading…</div>;
+    if (state.conversations === undefined)
+        return (
+            <div class="empty">
+                <Loading />
+            </div>
+        );
     if (state.conversations.length === 0) return <div class="empty">No channels are allowed yet. Add one under control.groups in the config.</div>;
     return (
-        <ul class="rows">
+        <ul>
             {state.conversations.map((conversation) => (
                 <li key={conversation.key}>
                     <button
@@ -86,11 +108,11 @@ function ConversationList({ state }: { state: ConversationsState }) {
                         aria-current={conversation.key === state.selected}
                         onClick={() => state.select(conversation.key)}
                     >
-                        <div class="row-head">
-                            <span class="row-title">{conversationTitle(conversation)}</span>
-                            <span class="row-time">{formatTime(conversation.lastMessage?.sentAt)}</span>
+                        <div class="flex items-baseline justify-between gap-2">
+                            <span class="font-semibold break-words">{conversationTitle(conversation)}</span>
+                            <span class="text-sm whitespace-nowrap text-base-content/60">{formatTime(conversation.lastMessage?.sentAt)}</span>
                         </div>
-                        <div class="preview">
+                        <div class="mt-0.5 mb-1 truncate text-sm text-base-content/60">
                             {conversation.lastMessage ? `${conversation.lastMessage.senderName}: ${conversation.lastMessage.text}` : "Nothing yet"}
                         </div>
                         <div class="meta">
@@ -106,13 +128,13 @@ function ConversationList({ state }: { state: ConversationsState }) {
 /** Left uncontrolled, so a poll redrawing the transcript doesn't fold it back up while someone is reading. */
 function Forward({ lines, topLevel = false }: { lines: Forwarded; topLevel?: boolean }) {
     return (
-        <details class="forward">
-            <summary>Forwarded, {count(lines.length, "message", "messages")}</summary>
+        <details class="mt-1 border-l-2 border-current/25 pl-2 text-sm">
+            <summary class="cursor-pointer opacity-70">Forwarded, {count(lines.length, "message", "messages")}</summary>
             {topLevel ? (
-                <p class="meta">Names are only what the forward claims. She only skims this, so she may not have reached the end.</p>
+                <p class="text-xs opacity-70">Names are only what the forward claims. She only skims this, so she may not have reached the end.</p>
             ) : undefined}
             {lines.map((line, index) => (
-                <div class="forward-line" key={index}>
+                <div class="mt-1 break-words whitespace-pre-wrap" key={index}>
                     {line.by === undefined ? undefined : <b>{line.by} </b>}
                     {line.text}
                     {line.forwarded ? <Forward lines={line.forwarded} /> : undefined}
@@ -123,44 +145,49 @@ function Forward({ lines, topLevel = false }: { lines: Forwarded; topLevel?: boo
 }
 
 function Quote({ quoted }: { quoted: ConversationMessage["quoted"] }) {
-    if (!quoted) return <div class="message-quote">Replying to an earlier message</div>;
+    if (!quoted) return <QuoteBox>Replying to an earlier message</QuoteBox>;
     return (
-        <div class="message-quote">
+        <QuoteBox>
             <b>{quoted.senderName}</b> {quoted.text}
-        </div>
+        </QuoteBox>
     );
 }
 
+function bubbleClass(message: ConversationMessage): string {
+    const classes = ["chat-bubble max-w-[75ch]"];
+    if (message.isSelf) classes.push("chat-bubble-primary");
+    if (message.isShadow) classes.push("border border-dashed border-warning");
+    else if (message.addressed) classes.push("border-l-4 border-primary");
+    return classes.join(" ");
+}
+
 function Message({ message, onRecall }: { message: ConversationMessage; onRecall: (message: ConversationMessage) => void }) {
-    const classes = ["message", message.isSelf && "self", message.isShadow && "shadow", message.addressed && "addressed"].filter(Boolean).join(" ");
     return (
-        <article class={classes}>
-            <div class="message-head">
+        <article class={`chat ${message.isSelf ? "chat-end" : "chat-start"}`}>
+            <div class="chat-header flex-wrap items-baseline gap-x-2">
                 {message.isSelf || message.isEvent ? (
                     <b>{message.senderName}</b>
                 ) : (
-                    <button type="button" class="link" onClick={() => showPerson(message.senderKey)}>
-                        {message.senderName}
-                    </button>
+                    <NameButton onClick={() => showPerson(message.senderKey)}>{message.senderName}</NameButton>
                 )}
-                <Time at={message.sentAt} />
+                <span class="opacity-60">
+                    <Time at={message.sentAt} />
+                </span>
                 {message.isShadow ? <Pill tone="warn">Shadow, not sent</Pill> : undefined}
-                {message.isShadow ? undefined : (
-                    <button type="button" class="why" onClick={() => showDecisions(message.messageId)}>
-                        Why?
-                    </button>
-                )}
+                {message.isShadow ? undefined : <SmallButton onClick={() => showDecisions(message.messageId)}>Why?</SmallButton>}
                 {message.isSelf && !message.isShadow && !message.isEvent ? (
-                    <button type="button" class="why" title="Take it back in the chat, and out of what she can see" onClick={() => onRecall(message)}>
+                    <SmallButton title="Take it back in the chat, and out of what she can see" onClick={() => onRecall(message)}>
                         Recall
-                    </button>
+                    </SmallButton>
                 ) : undefined}
             </div>
-            {message.isReply ? <Quote quoted={message.quoted} /> : undefined}
-            <p class="message-text">{message.text}</p>
-            {message.forwarded ? <Forward lines={message.forwarded} topLevel /> : undefined}
+            <div class={bubbleClass(message)}>
+                {message.isReply ? <Quote quoted={message.quoted} /> : undefined}
+                <p class="break-words whitespace-pre-wrap">{message.text}</p>
+                {message.forwarded ? <Forward lines={message.forwarded} topLevel /> : undefined}
+            </div>
             {message.reactions.length > 0 ? (
-                <div class="reactions">
+                <div class="chat-footer mt-1 flex flex-wrap gap-1">
                     {message.reactions.map((reaction) => (
                         <Pill key={`${reaction.emoji} ${reaction.by}`}>{`${reaction.emoji} ${reaction.by}`}</Pill>
                     ))}
@@ -186,11 +213,11 @@ function Transcript({ conversation, onRecall }: { conversation: ConversationDeta
             {conversation.messages.length === 0 ? (
                 <div class="empty">Nothing here yet.</div>
             ) : (
-                <div class="transcript">
+                <div class="flex flex-col p-4">
                     {conversation.messages.flatMap((message, index) => [
                         ...(index === conversation.firstNewIndex
                             ? [
-                                  <div class="divider" key="unread">
+                                  <div class="divider divider-primary my-1 text-xs font-semibold text-primary" key="unread">
                                       Unread
                                   </div>,
                               ]
@@ -206,7 +233,7 @@ function Transcript({ conversation, onRecall }: { conversation: ConversationDeta
 function ConversationPane({ state }: { state: ConversationsState }) {
     const [muteFor, setMuteFor] = useState("60");
     const conversation = state.conversation;
-    if (!conversation) return <div class="empty">{state.conversations === undefined ? "Loading…" : "Pick a conversation."}</div>;
+    if (!conversation) return <div class="empty">{state.conversations === undefined ? <Loading /> : "Pick a conversation."}</div>;
     const path = `/conversations/${encodeURIComponent(conversation.key)}`;
     const post = (action: string, done: string, body?: unknown) =>
         act(async () => {
@@ -248,29 +275,36 @@ function ConversationPane({ state }: { state: ConversationsState }) {
             <div class="toolbar">
                 <h2>{conversationTitle(conversation)}</h2>
                 {conversation.mutedUntil ? (
-                    <button type="button" onClick={() => post("unmute", "Unmuted")}>
+                    <button type="button" class="btn btn-sm" onClick={() => post("unmute", "Unmuted")}>
                         Unmute
                     </button>
                 ) : (
-                    <>
-                        <Select label="Mute for" value={muteFor} onChange={setMuteFor} options={MUTE_CHOICES} />
-                        <button type="button" onClick={() => post("mute", "Muted", { minutes: Number(muteFor) })}>
+                    <div class="join">
+                        <Select label="Mute for" value={muteFor} onChange={setMuteFor} options={MUTE_CHOICES} join />
+                        <button type="button" class="btn btn-sm join-item" onClick={() => post("mute", "Muted", { minutes: Number(muteFor) })}>
                             Mute
                         </button>
-                    </>
+                    </div>
                 )}
                 <button
                     type="button"
+                    class="btn btn-sm"
                     disabled={conversation.unread === 0}
                     title="She won't answer or remember these"
                     onClick={() => post("read", "Marked as read")}
                 >
                     {conversation.unread > 0 ? `Let go of ${conversation.unread} unread` : "Nothing unread"}
                 </button>
-                <button type="button" disabled={conversation.undigested === 0} title="Turn what she has read into memories now" onClick={digest}>
+                <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={conversation.undigested === 0}
+                    title="Turn what she has read into memories now"
+                    onClick={digest}
+                >
                     {conversation.undigested > 0 ? `Save ${conversation.undigested} to memory` : "All saved"}
                 </button>
-                <button type="button" title="She forgets everything said here so far" onClick={clear}>
+                <button type="button" class="btn btn-sm btn-error" title="She forgets everything said here so far" onClick={clear}>
                     Clear context
                 </button>
             </div>

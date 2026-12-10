@@ -1,11 +1,11 @@
 import { useEffect, useState } from "preact/hooks";
 import type { ConfigView, Persona } from "../api-types.ts";
 import type { Tab } from "./app.tsx";
-import { api, Pill } from "./ui.tsx";
+import { api, Loading, Pill } from "./ui.tsx";
 
 function Section({ title, value }: { title: string; value: unknown }) {
     return (
-        <div class="event">
+        <div class="event border-t border-base-300 py-2 text-sm">
             <b>{title}</b>
             <pre>{JSON.stringify(value, null, 2)}</pre>
         </div>
@@ -16,11 +16,11 @@ function PersonaPane({ persona }: { persona: Persona }) {
     const { prose, ...rest } = persona;
     return (
         <div class="detail">
-            <h2 class="detail-title">{rest.name}</h2>
+            <h2 class="text-lg font-bold break-words">{rest.name}</h2>
             <p class="meta">Read-only. Edit the persona file and it reloads by itself.</p>
-            <h3>How she is written</h3>
-            <p class="message-text">{prose}</p>
-            <h3>Settings</h3>
+            <h3 class="font-semibold">How she is written</h3>
+            <p class="break-words whitespace-pre-wrap">{prose}</p>
+            <h3 class="font-semibold">Settings</h3>
             {Object.entries(rest).map(([name, value]) => (
                 <Section key={name} title={name} value={value} />
             ))}
@@ -38,7 +38,7 @@ function ConfigPane({ view }: { view: ConfigView | null }) {
     if (!view) return <div class="empty">This run has no config to show.</div>;
     return (
         <div class="detail">
-            <h2 class="detail-title">Config</h2>
+            <h2 class="text-lg font-bold">Config</h2>
             <div class="meta">
                 <Disk disk={view.disk} />
                 <span>{view.path}</span>
@@ -64,10 +64,26 @@ function View() {
     return (
         <main class="split wide-list">
             <section class="pane" aria-label="Persona">
-                <div class="scroll">{persona ? <PersonaPane persona={persona} /> : <div class="empty">Loading…</div>}</div>
+                <div class="scroll">
+                    {persona ? (
+                        <PersonaPane persona={persona} />
+                    ) : (
+                        <div class="empty">
+                            <Loading />
+                        </div>
+                    )}
+                </div>
             </section>
             <section class="pane" aria-label="Config">
-                <div class="scroll">{config === undefined ? <div class="empty">Loading…</div> : <ConfigPane view={config} />}</div>
+                <div class="scroll">
+                    {config === undefined ? (
+                        <div class="empty">
+                            <Loading />
+                        </div>
+                    ) : (
+                        <ConfigPane view={config} />
+                    )}
+                </div>
             </section>
         </main>
     );
