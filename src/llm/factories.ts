@@ -5,6 +5,7 @@ import { openAiCompatibleConfigSchema, openAiCompatibleFactory } from "./openai-
 import type { BackendFactory, LlmConfig } from "./registry.ts";
 import { NoSearch, type SearchBackend, type SearchConfig } from "./search.ts";
 import { createVertexSearch, VERTEX_PLATFORM, vertexFactory } from "./vertex.ts";
+import { isVertexClaude } from "./vertex-config.ts";
 
 /** Every real backend type that config may name. */
 export const BACKEND_FACTORIES: Readonly<Record<string, BackendFactory>> = {
@@ -29,8 +30,12 @@ export function missingKeys(config: LlmConfig, env: Readonly<Record<string, stri
 export function unsupportedOptions(config: LlmConfig): string[] {
     return Object.entries(config.roles).flatMap(([name, role]) =>
         [role, ...(role.fallback ? [role.fallback] : [])].flatMap((target) => {
-            const platform = config.backends[target.backend]?.type === "vertex" ? VERTEX_PLATFORM : undefined;
-            return platform && !platform.serverFallback && target.options.refusalFallback === true
+            const fallback = target.options.refusalFallback;
+            if (config.backends[target.backend]?.type !== "vertex" || fallback === undefined || fallback === false) return [];
+            if (!isVertexClaude(target.model)) {
+                return [`${name}: refusalFallback is for Claude models. ${target.model} would be sent it as a field of the request.`];
+            }
+            return fallback === true && !VERTEX_PLATFORM.serverFallback
                 ? [`${name}: refusalFallback: true needs the API's own fallback, which Vertex AI lacks. Name the model to fall back to instead.`]
                 : [];
         }),

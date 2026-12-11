@@ -9,7 +9,7 @@ import { LINK_INSTRUCTIONS, parseLinkReply } from "../src/llm/links.ts";
 import { OpenAiCompatibleBackend } from "../src/llm/openai-compatible.ts";
 import { LlmRegistry, llmConfigSchema } from "../src/llm/registry.ts";
 import { searchConfigSchema } from "../src/llm/search.ts";
-import { VERTEX_PLATFORM } from "../src/llm/vertex.ts";
+import { VERTEX_PLATFORM, vertexFactory, vertexOpenAiBaseUrl } from "../src/llm/vertex.ts";
 
 const signal = new AbortController().signal;
 const request = { stable: "s", transcript: "t", volatile: "v", maxOutput: 10, signal };
@@ -430,5 +430,55 @@ describe("Vertex AI search", () => {
         const config = searchConfigSchema.parse({ type: "vertex", model: "m", projectId: "p", region: "us-east5" });
         expect(config).toEqual({ type: "vertex", model: "m", maxUses: 2, projectId: "p", region: "us-east5" });
         expect(createSearchBackend(config, () => {})).toBeDefined();
+    });
+});
+
+describe("Vertex AI models other than Claude", () => {
+    it("builds the chat completions address Google gives each location", () => {
+        expect(vertexOpenAiBaseUrl("p", "global")).toBe("https://aiplatform.googleapis.com/v1/projects/p/locations/global/endpoints/openapi");
+        expect(vertexOpenAiBaseUrl("p", "us")).toBe("https://aiplatform.us.rep.googleapis.com/v1/projects/p/locations/us/endpoints/openapi");
+        expect(vertexOpenAiBaseUrl("p", "us-central1")).toBe(
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/openapi",
+        );
+    });
+
+    it("sends Claude to Anthropic's API and publisher-named models to chat completions", () => {
+        const config = { type: "vertex", projectId: "p", region: "global" };
+        expect(vertexFactory(config, "claude-opus-5-5")).toBeInstanceOf(AnthropicBackend);
+        const gemini = vertexFactory(config, "google/gemini-3-pro");
+        expect(gemini).toBeInstanceOf(OpenAiCompatibleBackend);
+        expect(gemini.capabilities).toMatchObject({ structured: "json_schema", trailingSystem: false, promptCache: false });
+    });
+
+    it("signs in before each request, and a failed sign-in is an error that isn't retried", async () => {
+        const sent: { url: string; authorization: string }[] = [];
+        const stub = (async (url: string, init: RequestInit) => {
+            sent.push({ url, authorization: (init.headers as Record<string, string>).authorization ?? "" });
+            return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: "hi" } }] }));
+        }) as typeof fetch;
+        let token = 0;
+        const connect = async () => {
+            token += 1;
+            if (token > 2) throw new Error("no credentials");
+            return { baseUrl: "https://example.test/v1", apiKey: `token-${token}` };
+        };
+        const llm = new OpenAiCompatibleBackend({ connect, model: "google/gemini-3-pro", fetch: stub });
+        await llm.generate({ ...request, options: {} });
+        await llm.generate({ ...request, options: {} });
+        expect(sent).toEqual([
+            { url: "https://example.test/v1/chat/completions", authorization: "Bearer token-1" },
+            { url: "https://example.test/v1/chat/completions", authorization: "Bearer token-2" },
+        ]);
+        await expect(llm.generate({ ...request, options: {} })).resolves.toMatchObject({ kind: "error", retryable: false });
+        expect(sent).toHaveLength(2);
+    });
+
+    it("refuses a refusal fallback on them at startup, and searching with them", () => {
+        const config = llmConfigSchema.parse({
+            backends: { v: { type: "vertex" } },
+            roles: { reply: { backend: "v", model: "xai/grok-4", options: { refusalFallback: "other" } } },
+        });
+        expect(unsupportedOptions(config)).toEqual([expect.stringMatching(/^reply: refusalFallback is for Claude/)]);
+        expect(searchConfigSchema.safeParse({ type: "vertex", model: "google/gemini-3-pro" }).success).toBe(false);
     });
 });

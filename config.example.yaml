@@ -104,9 +104,14 @@ backends:
   # A role's options are sent as extra fields of the request, such as temperature or reasoning_effort.
   # If the server rejects response_format, add structured: json_object or none. If it rejects a system message after the chat, add trailingSystem: false.
   # other: { type: openai-compatible, baseUrl: https://example.com/v1, apiKeyEnv: OTHER_API_KEY }
-  # Claude on Google Cloud's Vertex AI, signed in with Google's application default credentials rather than an API key.
+  # Google Cloud's Vertex AI, signed in with Google's application default credentials rather than an API key.
   # projectId and region fall back to ANTHROPIC_VERTEX_PROJECT_ID and CLOUD_ML_REGION, and region then to global.
-  # Vertex AI has no fallback of its own for refused requests, so a role there names the model instead: refusalFallback: claude-opus-5
+  # Claude models keep their own names (claude-opus-5-5) and use Anthropic's API, with the same options as the anthropic backend.
+  # Vertex AI has no fallback of its own for refused requests, so a Claude role there names the model instead: refusalFallback: claude-opus-5
+  # Any other model is named with its publisher, as Model Garden shows it (google/gemini-..., xai/grok-..., deepseek-ai/...-maas),
+  # and uses Vertex AI's OpenAI-compatible chat completions. Its options are sent as extra request fields, such as reasoning_effort,
+  # and structured, trailingSystem and vision work as for openai-compatible. trailingSystem is off unless set here.
+  # Prices go by the model name exactly as written in the role.
   # vertex: { type: vertex, projectId: my-project, region: global }
 
 # Each job picks its own model. Change a model here and no code needs to change.

@@ -18,9 +18,10 @@ export const openAiCompatibleConfigSchema = z.looseObject({
     vision: z.boolean().default(true),
 });
 
-export type OpenAiCompatibleOptions = {
-    baseUrl: string;
-    apiKey: string;
+/** Where to send a request and the key to send with it, asked for before each request when they can change, like a token that expires. */
+export type OpenAiConnection = { baseUrl: string; apiKey: string };
+
+export type OpenAiCompatibleOptions = (OpenAiConnection | { connect: () => Promise<OpenAiConnection> }) & {
     model: string;
     structured?: "json_schema" | "json_object" | "none";
     trailingSystem?: boolean;
@@ -39,15 +40,17 @@ type Completion = {
  */
 export class OpenAiCompatibleBackend implements LlmBackend {
     readonly capabilities: BackendCapabilities;
-    #url: string;
-    #apiKey: string;
+    #connect: () => Promise<OpenAiConnection>;
     #model: string;
     #structured: "json_schema" | "json_object" | "none";
     #fetch: typeof fetch;
 
     constructor(options: OpenAiCompatibleOptions) {
-        this.#url = `${options.baseUrl.replace(/\/+$/, "")}/chat/completions`;
-        this.#apiKey = options.apiKey;
+        if ("connect" in options) this.#connect = options.connect;
+        else {
+            const connection = { baseUrl: options.baseUrl, apiKey: options.apiKey };
+            this.#connect = async () => connection;
+        }
         this.#model = options.model;
         this.#structured = options.structured ?? "json_schema";
         this.#fetch = options.fetch ?? fetch;
@@ -60,11 +63,17 @@ export class OpenAiCompatibleBackend implements LlmBackend {
     }
 
     async generate<T>(request: LlmRequest<T>): Promise<LlmResult<T>> {
+        let connection: OpenAiConnection;
+        try {
+            connection = await this.#connect();
+        } catch (error) {
+            return { kind: "error", retryable: false, detail: `could not sign in: ${String(error)}` };
+        }
         const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
         try {
-            const response = await this.#fetch(this.#url, {
+            const response = await this.#fetch(`${connection.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
                 method: "POST",
-                headers: { "content-type": "application/json", authorization: `Bearer ${this.#apiKey}` },
+                headers: { "content-type": "application/json", authorization: `Bearer ${connection.apiKey}` },
                 body: JSON.stringify(this.#body(request)),
                 signal: AbortSignal.any([request.signal, timeout]),
             });

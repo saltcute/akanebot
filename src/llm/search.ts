@@ -1,10 +1,16 @@
 import { z } from "zod";
-import { vertexLocationShape } from "./vertex-config.ts";
+import { isVertexClaude, vertexLocationShape } from "./vertex-config.ts";
 
 export const searchConfigSchema = z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("none") }),
     z.strictObject({ type: z.literal("anthropic"), model: z.string().min(1), maxUses: z.number().int().positive().default(2) }),
-    z.strictObject({ type: z.literal("vertex"), model: z.string().min(1), maxUses: z.number().int().positive().default(2), ...vertexLocationShape }),
+    z.strictObject({
+        type: z.literal("vertex"),
+        /** Searching uses Anthropic's search tool, so only a Claude model can. */
+        model: z.string().min(1).refine(isVertexClaude, { message: "search on Vertex AI needs a Claude model" }),
+        maxUses: z.number().int().positive().default(2),
+        ...vertexLocationShape,
+    }),
 ]);
 
 export type SearchConfig = z.infer<typeof searchConfigSchema>;
