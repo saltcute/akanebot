@@ -11,7 +11,7 @@ import { DecisionTrace } from "../lib/trace.ts";
 import { createLinkOpener } from "../links/config.ts";
 import { LinkOpener } from "../links/open.ts";
 import { createEmbedder, NullEmbedder } from "../llm/embedder.ts";
-import { BACKEND_FACTORIES, createSearchBackend, missingKeys } from "../llm/factories.ts";
+import { BACKEND_FACTORIES, createSearchBackend, missingKeys, unsupportedOptions } from "../llm/factories.ts";
 import { CannedLinkReader, FakeBackend } from "../llm/fake.ts";
 import { type BackendFactory, LlmRegistry, llmConfigSchema } from "../llm/registry.ts";
 import { MemoryStore } from "../memory/store.ts";
@@ -50,6 +50,11 @@ const persona = loadPersona(config.persona, timezoneOverride);
 const missing = useFake ? [] : missingKeys(config, process.env);
 if (missing.length > 0) {
     console.error(`${missing.join(", ")} is not set. Put it in .env, or run \`pnpm sim --fake\` for canned replies.`);
+    process.exit(1);
+}
+const unsupported = useFake ? [] : unsupportedOptions(config);
+if (unsupported.length > 0) {
+    console.error(unsupported.join("\n"));
     process.exit(1);
 }
 

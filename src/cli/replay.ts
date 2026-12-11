@@ -4,7 +4,7 @@ import { chatOf, type Entry, entriesOf, type Filter, nextPair, ORIGINAL, pending
 import { SystemClock } from "../lib/clock.ts";
 import { costOf } from "../lib/cost.ts";
 import { Rng } from "../lib/rng.ts";
-import { BACKEND_FACTORIES, missingKeys } from "../llm/factories.ts";
+import { BACKEND_FACTORIES, missingKeys, unsupportedOptions } from "../llm/factories.ts";
 import { FakeBackend } from "../llm/fake.ts";
 import { type BackendFactory, LlmRegistry } from "../llm/registry.ts";
 import { MemoryStore } from "../memory/store.ts";
@@ -106,6 +106,8 @@ async function run(): Promise<void> {
     const roles = Object.fromEntries(candidates.flatMap((name) => (config.replay.candidates[name] ? [[name, config.replay.candidates[name]]] : [])));
     const missing = useFake ? [] : missingKeys({ backends: config.backends, roles }, process.env);
     if (missing.length > 0) fail(`${missing.join(", ")} is not set. Put it in .env, pick other candidates with --only, or pass --fake.`);
+    const unsupported = useFake ? [] : unsupportedOptions({ backends: config.backends, roles });
+    if (unsupported.length > 0) fail(unsupported.join("\n"));
     const fakeFactory: BackendFactory = () => new FakeBackend(() => JSON.stringify({ messages: ["（假的回复）"] }));
     const factories = useFake ? Object.fromEntries(Object.keys(BACKEND_FACTORIES).map((type) => [type, fakeFactory])) : BACKEND_FACTORIES;
     const llm = new LlmRegistry({ backends: config.backends, roles }, factories);

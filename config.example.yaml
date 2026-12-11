@@ -26,6 +26,7 @@ embedder:
   cosineCeiling: 0.92
 
 # Web search for topics she's curious about. Set type: none to turn it off.
+# type: vertex searches through Claude on Vertex AI instead, with projectId and region as for a vertex backend.
 search:
   type: anthropic
   model: claude-sonnet-5-5
@@ -103,9 +104,14 @@ backends:
   # A role's options are sent as extra fields of the request, such as temperature or reasoning_effort.
   # If the server rejects response_format, add structured: json_object or none. If it rejects a system message after the chat, add trailingSystem: false.
   # other: { type: openai-compatible, baseUrl: https://example.com/v1, apiKeyEnv: OTHER_API_KEY }
+  # Claude on Google Cloud's Vertex AI, signed in with Google's application default credentials rather than an API key.
+  # projectId and region fall back to ANTHROPIC_VERTEX_PROJECT_ID and CLOUD_ML_REGION, and region then to global.
+  # Vertex AI has no fallback of its own for refused requests, so a role there names the model instead: refusalFallback: claude-opus-5
+  # vertex: { type: vertex, projectId: my-project, region: global }
 
 # Each job picks its own model. Change a model here and no code needs to change.
-# `options` are passed straight to that backend.
+# `options` are passed straight to that backend. refusalFallback: true retries a refused request on a model the API picks,
+# and a model name picks it here.
 roles:
   gate:
     backend: anthropic

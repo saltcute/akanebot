@@ -13,7 +13,7 @@ import { DecisionTrace } from "./lib/trace.ts";
 import { appendTraceEvent, deleteTracesBefore } from "./lib/trace-file.ts";
 import { createLinkOpener } from "./links/config.ts";
 import { createEmbedder } from "./llm/embedder.ts";
-import { BACKEND_FACTORIES, createSearchBackend, missingKeys } from "./llm/factories.ts";
+import { BACKEND_FACTORIES, createSearchBackend, missingKeys, toolsNeedAnthropicKey, unsupportedOptions } from "./llm/factories.ts";
 import { LlmRegistry } from "./llm/registry.ts";
 import { TRACE_DIRECTORY } from "./main-settings.ts";
 import { MemoryStore } from "./memory/store.ts";
@@ -34,9 +34,15 @@ const { config, path: configPath } = loadConfig();
 const timezoneOverride = process.env.AKANEBOT_TIMEZONE || undefined;
 const persona = loadPersona(config.persona, timezoneOverride);
 
-if (!process.env.ANTHROPIC_API_KEY) fail("ANTHROPIC_API_KEY is empty. Add it to .env.");
-const missing = missingKeys(config, process.env);
+const missing = [
+    ...new Set([
+        ...(toolsNeedAnthropicKey(config.search, config.links.reader) && !process.env.ANTHROPIC_API_KEY ? ["ANTHROPIC_API_KEY"] : []),
+        ...missingKeys(config, process.env),
+    ]),
+];
 if (missing.length > 0) fail(`${missing.join(", ")} is empty. Add it to .env.`);
+const unsupported = unsupportedOptions(config);
+if (unsupported.length > 0) fail(unsupported.join("\n"));
 
 const placeholder = /REPLACE_WITH/;
 const groups = resolveGroups(config).filter((group) => group.disclosed && !placeholder.test(group.channelId));

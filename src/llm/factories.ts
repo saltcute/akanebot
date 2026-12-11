@@ -4,11 +4,13 @@ import { type LinkReader, type LinkReaderConfig, NoLinkReader } from "./links.ts
 import { openAiCompatibleConfigSchema, openAiCompatibleFactory } from "./openai-compatible.ts";
 import type { BackendFactory, LlmConfig } from "./registry.ts";
 import { NoSearch, type SearchBackend, type SearchConfig } from "./search.ts";
+import { createVertexSearch, VERTEX_PLATFORM, vertexFactory } from "./vertex.ts";
 
 /** Every real backend type that config may name. */
 export const BACKEND_FACTORIES: Readonly<Record<string, BackendFactory>> = {
     anthropic: anthropicFactory,
     "openai-compatible": openAiCompatibleFactory,
+    vertex: vertexFactory,
 };
 
 /** The environment variables that the backends behind these roles need and that are empty, so a missing key is caught before anything runs. */
@@ -23,8 +25,26 @@ export function missingKeys(config: LlmConfig, env: Readonly<Record<string, stri
     return [...new Set(names)].filter((name) => !env[name]);
 }
 
+/** Role options the backend behind them can't honour, so they're caught at startup instead of on every call. */
+export function unsupportedOptions(config: LlmConfig): string[] {
+    return Object.entries(config.roles).flatMap(([name, role]) =>
+        [role, ...(role.fallback ? [role.fallback] : [])].flatMap((target) => {
+            const platform = config.backends[target.backend]?.type === "vertex" ? VERTEX_PLATFORM : undefined;
+            return platform && !platform.serverFallback && target.options.refusalFallback === true
+                ? [`${name}: refusalFallback: true needs the API's own fallback, which Vertex AI lacks. Name the model to fall back to instead.`]
+                : [];
+        }),
+    );
+}
+
+/** Whether search or the link reader talks to Anthropic's own API, which needs ANTHROPIC_API_KEY whatever the roles use. */
+export function toolsNeedAnthropicKey(search: SearchConfig, reader: LinkReaderConfig): boolean {
+    return search.type === "anthropic" || reader.type === "anthropic";
+}
+
 export function createSearchBackend(config: SearchConfig, onUsage: (usage: Usage, model: string) => void): SearchBackend {
-    return config.type === "none" ? new NoSearch() : createAnthropicSearch(config, onUsage);
+    if (config.type === "none") return new NoSearch();
+    return config.type === "vertex" ? createVertexSearch(config, onUsage) : createAnthropicSearch(config, onUsage);
 }
 
 export function createLinkReader(config: LinkReaderConfig, onUsage: (usage: Usage, model: string) => void): LinkReader {

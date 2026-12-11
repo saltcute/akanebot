@@ -1,13 +1,15 @@
 // biome-ignore-all lint/style/useNamingConvention: the stubbed client speaks the Anthropic API wire format
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { AnthropicBackend, AnthropicLinkReader } from "../src/llm/anthropic.ts";
+import { AnthropicBackend, AnthropicLinkReader, AnthropicSearch } from "../src/llm/anthropic.ts";
 import type { LlmResult } from "../src/llm/backend.ts";
-import { missingKeys } from "../src/llm/factories.ts";
+import { createSearchBackend, missingKeys, unsupportedOptions } from "../src/llm/factories.ts";
 import { FakeBackend, type FakeResponse } from "../src/llm/fake.ts";
 import { LINK_INSTRUCTIONS, parseLinkReply } from "../src/llm/links.ts";
 import { OpenAiCompatibleBackend } from "../src/llm/openai-compatible.ts";
 import { LlmRegistry, llmConfigSchema } from "../src/llm/registry.ts";
+import { searchConfigSchema } from "../src/llm/search.ts";
+import { VERTEX_PLATFORM } from "../src/llm/vertex.ts";
 
 const signal = new AbortController().signal;
 const request = { stable: "s", transcript: "t", volatile: "v", maxOutput: 10, signal };
@@ -147,6 +149,41 @@ describe("AnthropicBackend", () => {
             options: {},
         });
         expect(result).toEqual({ kind: "refused", usage: expect.anything() });
+    });
+
+    function recording(platform?: typeof VERTEX_PLATFORM) {
+        const calls: { api: string; params: Record<string, unknown>; options: Record<string, unknown> }[] = [];
+        const reply = { stop_reason: "end_turn", usage, content: [{ type: "text", text: "hi" }] };
+        const create = (api: string) => async (params: Record<string, unknown>, options: Record<string, unknown>) => {
+            calls.push({ api, params, options });
+            return reply;
+        };
+        const client = { messages: { create: create("messages") }, beta: { messages: { create: create("beta") } } };
+        return { backend: new AnthropicBackend(client as never, "m", platform), calls };
+    }
+
+    it("lets the API pick the refusal fallback, or uses the model config names", async () => {
+        const { backend: first, calls } = recording();
+        await first.generate({ ...request, options: { refusalFallback: true } });
+        await first.generate({ ...request, options: { refusalFallback: "other" } });
+        expect(calls.map((call) => [call.api, call.params.fallbacks])).toEqual([
+            ["beta", "default"],
+            ["beta", [{ model: "other" }]],
+        ]);
+    });
+
+    it("falls back in the SDK on Vertex AI, which has no fallback of its own", async () => {
+        const { backend, calls } = recording(VERTEX_PLATFORM);
+        await expect(backend.generate({ ...request, options: { refusalFallback: "other" } })).resolves.toMatchObject({ kind: "ok", text: "hi" });
+        expect(calls[0]?.api).toBe("beta");
+        expect(calls[0]?.params).not.toHaveProperty("fallbacks");
+        expect(calls[0]?.params).not.toHaveProperty("betas");
+        expect(calls[0]?.options.middleware).toHaveLength(1);
+        await expect(backend.generate({ ...request, options: { refusalFallback: true } })).resolves.toMatchObject({
+            kind: "error",
+            retryable: false,
+        });
+        expect(calls).toHaveLength(1);
     });
 });
 
@@ -348,5 +385,50 @@ describe("missingKeys", () => {
     it("names the empty keys of the backends that roles use, fallbacks included", () => {
         expect(missingKeys(config, {})).toEqual(["ANTHROPIC_API_KEY", "OTHER_KEY"]);
         expect(missingKeys(config, { ANTHROPIC_API_KEY: "x", OTHER_KEY: "y" })).toEqual([]);
+    });
+
+    it("asks for no key for Vertex AI, which uses Google's own credentials", () => {
+        const vertex = llmConfigSchema.parse({
+            backends: { v: { type: "vertex", region: "global" } },
+            roles: { reply: { backend: "v", model: "m" } },
+        });
+        expect(missingKeys(vertex, {})).toEqual([]);
+    });
+});
+
+describe("unsupportedOptions", () => {
+    it("catches a refusal fallback Vertex AI can't pick for itself", () => {
+        const config = llmConfigSchema.parse({
+            backends: { a: { type: "anthropic" }, v: { type: "vertex" } },
+            roles: {
+                reply: { backend: "a", model: "m", options: { refusalFallback: true } },
+                technical: { backend: "v", model: "m", options: { refusalFallback: "other" } },
+                gate: { backend: "a", model: "m", fallback: { backend: "v", model: "m", options: { refusalFallback: true } } },
+            },
+        });
+        expect(unsupportedOptions(config)).toEqual([expect.stringMatching(/^gate: /)]);
+    });
+});
+
+describe("AnthropicSearch", () => {
+    it("uses the basic search tool on Vertex AI, the only one it has", async () => {
+        const sent: Record<string, unknown>[] = [];
+        const reply = { stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 }, content: [{ type: "text", text: "gist" }] };
+        const create = async (params: Record<string, unknown>) => {
+            sent.push(params);
+            return reply;
+        };
+        const client = { messages: { create } } as never;
+        const search = new AnthropicSearch({ client, model: "m", maxUses: 1, platform: VERTEX_PLATFORM, onUsage: () => {} });
+        expect(await search.search("topic", signal)).toEqual({ kind: "found", note: "gist" });
+        expect(sent[0]?.tools).toEqual([{ type: "web_search_20250305", name: "web_search", max_uses: 1 }]);
+    });
+});
+
+describe("Vertex AI search", () => {
+    it("takes a project and region and builds without calling anything", () => {
+        const config = searchConfigSchema.parse({ type: "vertex", model: "m", projectId: "p", region: "us-east5" });
+        expect(config).toEqual({ type: "vertex", model: "m", maxUses: 2, projectId: "p", region: "us-east5" });
+        expect(createSearchBackend(config, () => {})).toBeDefined();
     });
 });

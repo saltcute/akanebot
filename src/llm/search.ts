@@ -1,8 +1,10 @@
 import { z } from "zod";
+import { vertexLocationShape } from "./vertex-config.ts";
 
 export const searchConfigSchema = z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("none") }),
     z.strictObject({ type: z.literal("anthropic"), model: z.string().min(1), maxUses: z.number().int().positive().default(2) }),
+    z.strictObject({ type: z.literal("vertex"), model: z.string().min(1), maxUses: z.number().int().positive().default(2), ...vertexLocationShape }),
 ]);
 
 export type SearchConfig = z.infer<typeof searchConfigSchema>;

@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.6.0",
+    "@anthropic-ai/vertex-sdk": "^1.2.0",
     "@huggingface/transformers": "^4.3.2",
     "discord.js": "^14.28.1",
     "sharp": "^0.35.5",

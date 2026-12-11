@@ -1,5 +1,5 @@
 // biome-ignore-all lint/style/useNamingConvention: these objects are the Anthropic API wire format
-import Anthropic from "@anthropic-ai/sdk";
+import Anthropic, { betaRefusalFallbackMiddleware } from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import type { ZodType } from "zod";
 import type { BackendCapabilities, LlmBackend, LlmRequest, LlmResult, Usage } from "./backend.ts";
@@ -12,15 +12,39 @@ const REQUEST_TIMEOUT_MS = 60_000;
 const SEARCH_TIMEOUT_MS = 45_000;
 const LINK_TIMEOUT_MS = 45_000;
 
-/** `effort`, `thinking` and `refusalFallback` come from the role's `options` in config. */
+/** A role option the platform can't honour. Startup checks catch these, so this only guards against a config they missed. */
+class ConfigError extends Error {}
+
+/** The part of a client the backends use, which Anthropic's own client and the Vertex AI one both have. */
+export type AnthropicClient = {
+    messages: Pick<Anthropic["messages"], "create">;
+    beta: { messages: Pick<Anthropic["beta"]["messages"], "create"> };
+};
+
+/** Where the API is served from changes which features it has. */
+export type AnthropicPlatform = {
+    /** Whether the API itself can retry a refused request on another model. Without it the SDK does, and needs a model named. */
+    serverFallback: boolean;
+    /** The newest web search tool the platform has. */
+    webSearchTool: string;
+};
+
+export const ANTHROPIC_PLATFORM: AnthropicPlatform = { serverFallback: true, webSearchTool: "web_search_20260209" };
+
+/**
+ * `effort`, `thinking` and `refusalFallback` come from the role's `options` in config.
+ * `refusalFallback: true` lets the API pick the model a refused request is retried on, and a model name picks it in config.
+ */
 export class AnthropicBackend implements LlmBackend {
     readonly capabilities: BackendCapabilities = { promptCache: true, structured: "native", trailingSystem: true, vision: true };
-    #client: Anthropic;
+    #client: AnthropicClient;
     #model: string;
+    #platform: AnthropicPlatform;
 
-    constructor(client: Anthropic, model: string) {
+    constructor(client: AnthropicClient, model: string, platform: AnthropicPlatform = ANTHROPIC_PLATFORM) {
         this.#client = client;
         this.#model = model;
+        this.#platform = platform;
     }
 
     async generate<T>(request: LlmRequest<T>): Promise<LlmResult<T>> {
@@ -59,8 +83,16 @@ export class AnthropicBackend implements LlmBackend {
             messages,
         };
         const callOptions = { signal: request.signal, timeout: REQUEST_TIMEOUT_MS };
+        if (typeof refusalFallback === "string" && !this.#platform.serverFallback) {
+            const middleware = [betaRefusalFallbackMiddleware([{ model: refusalFallback }])];
+            return this.#client.beta.messages.create(params as never, { ...callOptions, middleware }) as unknown as Promise<Anthropic.Message>;
+        }
+        if (refusalFallback === true && !this.#platform.serverFallback) {
+            throw new ConfigError("refusalFallback: true needs the API's own fallback, which this platform lacks. Name the fallback model instead");
+        }
         if (refusalFallback) {
-            const beta = { ...params, fallbacks: "default", betas: [REFUSAL_FALLBACK_BETA] };
+            const fallbacks = typeof refusalFallback === "string" ? [{ model: refusalFallback }] : "default";
+            const beta = { ...params, fallbacks, betas: [REFUSAL_FALLBACK_BETA] };
             return this.#client.beta.messages.create(beta as never, callOptions) as unknown as Promise<Anthropic.Message>;
         }
         return this.#client.messages.create(params as never, callOptions) as unknown as Promise<Anthropic.Message>;
@@ -69,15 +101,23 @@ export class AnthropicBackend implements LlmBackend {
 
 /** Uses Anthropic's server-side search, so no search provider of our own is needed. */
 export class AnthropicSearch implements SearchBackend {
-    #client: Anthropic;
+    #client: AnthropicClient;
     #model: string;
     #maxUses: number;
+    #tool: string;
     #onUsage: (usage: Usage, model: string) => void;
 
-    constructor(options: { client: Anthropic; model: string; maxUses: number; onUsage: (usage: Usage, model: string) => void }) {
+    constructor(options: {
+        client: AnthropicClient;
+        model: string;
+        maxUses: number;
+        platform?: AnthropicPlatform;
+        onUsage: (usage: Usage, model: string) => void;
+    }) {
         this.#client = options.client;
         this.#model = options.model;
         this.#maxUses = options.maxUses;
+        this.#tool = (options.platform ?? ANTHROPIC_PLATFORM).webSearchTool;
         this.#onUsage = options.onUsage;
     }
 
@@ -88,7 +128,7 @@ export class AnthropicSearch implements SearchBackend {
                 max_tokens: 1500,
                 system: SEARCH_INSTRUCTIONS,
                 output_config: { effort: "low" },
-                tools: [{ type: "web_search_20260209", name: "web_search", max_uses: this.#maxUses }],
+                tools: [{ type: this.#tool, name: "web_search", max_uses: this.#maxUses }],
                 messages: [{ role: "user", content: `Topic: ${query}` }],
             };
             const message = (await this.#client.messages.create(params as never, {
@@ -117,12 +157,12 @@ export class AnthropicSearch implements SearchBackend {
  * Limited to one fetch of the vetted host, so a redirect or a link on the page can't take it anywhere else.
  */
 export class AnthropicLinkReader implements LinkReader {
-    #client: Anthropic;
+    #client: AnthropicClient;
     #model: string;
     #maxContentTokens: number;
     #onUsage: (usage: Usage, model: string) => void;
 
-    constructor(options: { client: Anthropic; model: string; maxContentTokens: number; onUsage: (usage: Usage, model: string) => void }) {
+    constructor(options: { client: AnthropicClient; model: string; maxContentTokens: number; onUsage: (usage: Usage, model: string) => void }) {
         this.#client = options.client;
         this.#model = options.model;
         this.#maxContentTokens = options.maxContentTokens;
@@ -220,6 +260,7 @@ function toUsage(usage: Anthropic.Usage): Usage {
 }
 
 function toError<T>(error: unknown): LlmResult<T> {
+    if (error instanceof ConfigError) return { kind: "error", retryable: false, detail: error.message };
     if (error instanceof Anthropic.APIUserAbortError) return { kind: "error", retryable: false, detail: "aborted" };
     if (error instanceof Anthropic.APIConnectionError) return { kind: "error", retryable: true, detail: error.message };
     if (error instanceof Anthropic.APIError) {
