@@ -262,6 +262,8 @@ const GATE_MAX_OUTPUT = 600;
 // Thinking counts against these, so they leave room for high effort. The answer itself is short.
 const REPLY_MAX_OUTPUT = 6000;
 const TECHNICAL_MAX_OUTPUT = 12000;
+const EXPLICIT_NOTE =
+    "Everyone talking here is an adult who has chosen to have explicit chat with you. You can go along with sexual or adult talk if you feel like it, in your own voice and mood, or turn it down the way anyone would. The limits below still hold.";
 const MAX_NEW_MESSAGES_READ = 15;
 const MAX_NOTIFICATIONS = 2;
 const ABANDON_AFTER_NEW_MESSAGES = 6;
@@ -1170,7 +1172,9 @@ export class Runtime {
         const talking = new Set(newMessages.map(userKey));
         people.push(...explainAliases(this.#people, window, recalled), ...explainClocks(this.#people, window, talking, now));
         const lowBattery = battery < LOW_BATTERY;
-        const technical = competence.mode !== "casual";
+        // Explicit chat goes to its own model only if the operator flagged everyone talking here. One unflagged person in the window rules it out.
+        const explicit = features.isExplicit && llm.modelOf("explicit") !== undefined && this.#everyoneAllowsExplicit(window);
+        const technical = !explicit && competence.mode !== "casual";
         // Only a request made to her counts. Someone asking the room, or another member, is ordinary chat.
         const requested = features.asksForPicture && decision.addressed;
         const offerState = { requested, mood: day.mood, affinity: speakContext.affinity, battery };
@@ -1184,8 +1188,9 @@ export class Runtime {
             ...(searchAsked && !lookup ? ["You were asked to look something up online, but you couldn't just now. Don't pretend you did."] : []),
             ...(requested && !technical ? [pictureRequestNote(declined)] : []),
             ...(forced ? [forcedNote(persona)] : []),
+            ...(explicit ? [EXPLICIT_NOTE] : []),
         ];
-        const role = technical ? "technical" : "reply";
+        const role = explicit ? "explicit" : technical ? "technical" : "reply";
         const pictures = llm.canSee(role) ? choosePictures(window, firstNewIndex, features.aboutPicture, this.#options.picturesPerReply ?? 0) : [];
         const context = `${renderPeople(people)}${memories}${lookup}${renderSavedImages(offered)}`;
         const volatile = renderReplyState({ now, persona, competence, addressed: talkedTo, situation });
@@ -1425,6 +1430,12 @@ export class Runtime {
         );
         perception.recordOwn(own);
         this.memory.recordOwn(own);
+    }
+
+    /** Goes by account through people in config, so a nickname never gets anyone in. A window with no humans in it doesn't qualify. */
+    #everyoneAllowsExplicit(window: readonly ChatMessage[]): boolean {
+        const humans = window.filter((message) => !message.isSelf && !message.groupEvent);
+        return humans.length > 0 && humans.every((message) => this.#people.allowsExplicit(userKey(message)));
     }
 
     #peopleIn(messages: readonly ChatMessage[], now: number): { name: string; description: string }[] {

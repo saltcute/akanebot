@@ -41,6 +41,7 @@ const CANNED_GATE = JSON.stringify({
     aboutPicture: false,
     asksForPicture: false,
     asksToSearch: false,
+    isExplicit: false,
 });
 
 const useFake = process.argv.includes("--fake");

@@ -14,6 +14,7 @@ const GATE_FEATURE_KEYS = [
     "aboutPicture",
     "asksForPicture",
     "asksToSearch",
+    "isExplicit",
 ];
 const RECALL_KEYS = ["id", "score", "detailed", "fromGroup"];
 

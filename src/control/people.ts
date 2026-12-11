@@ -12,6 +12,8 @@ const personSchema = z.strictObject({
     aliases: z.array(z.string().trim().min(2)).optional(),
     /** Their IANA zone, so their local time is worked out in code. Shown to her while they're in the conversation or someone there names them. */
     timezone: z.string().refine(isTimeZone, "Unknown time zone").optional(),
+    /** An adult who wants explicit chat with her. Only a conversation where everyone talking has this goes to the `explicit` role. */
+    explicit: z.boolean().optional(),
 });
 
 export type PersonEntry = z.infer<typeof personSchema>;
@@ -74,6 +76,11 @@ export class People {
 
     timezoneOf(user: string): string | undefined {
         return this.#byAccount.get(user)?.timezone;
+    }
+
+    /** Whether the operator said this person may get explicit chat. Anyone unlisted may not. */
+    allowsExplicit(user: string): boolean {
+        return this.#byAccount.get(user)?.explicit === true;
     }
 
     aliasesOf(user: string): readonly string[] {

@@ -31,6 +31,8 @@ type Setup = {
     people?: People;
     reply?: FakeResponder;
     technical?: FakeResponder;
+    /** Configures the optional explicit role. */
+    explicitRole?: boolean;
     gate?: Partial<GateFeatures>;
     /** One gate result per call, overriding `gate`. */
     gates?: Partial<GateFeatures>[];
@@ -101,6 +103,7 @@ async function setup(options: Setup) {
     const memoryStore = options.memoryStore ?? new MemoryStore(":memory:");
     const reply = new FakeBackend(asMessages(options.reply ?? (() => "哈哈")), options.replyIsBlind ? { vision: false } : {});
     const technical = new FakeBackend(asMessages(options.technical ?? (() => "技术回复")));
+    const explicit = new FakeBackend(asMessages(() => "explicit reply"));
     const cost = new CostMeter({ clock, prices: { m: { input: 1_000_000, cachedInput: 0, output: 0 } }, dailyBudgetUsd: options.budget ?? 1000 });
     const llm = new LlmRegistry(
         llmConfigSchema.parse({
@@ -108,6 +111,7 @@ async function setup(options: Setup) {
                 g: { type: "gate" },
                 r: { type: "reply" },
                 t: { type: "technical" },
+                x: { type: "explicit" },
                 e: { type: "extract" },
                 k: { type: "consolidate" },
                 v: { type: "vision" },
@@ -116,6 +120,7 @@ async function setup(options: Setup) {
                 gate: { backend: "g", model: "m" },
                 reply: { backend: "r", model: "m" },
                 technical: { backend: "t", model: "m" },
+                ...(options.explicitRole ? { explicit: { backend: "x", model: "m" } } : {}),
                 extract: { backend: "e", model: "m" },
                 consolidate: { backend: "k", model: "m" },
                 vision: { backend: "v", model: "m" },
@@ -125,6 +130,7 @@ async function setup(options: Setup) {
             gate: () => gate,
             reply: () => reply,
             technical: () => technical,
+            explicit: () => explicit,
             extract: () => extract,
             consolidate: () => consolidateBackend,
             vision: () => vision,
@@ -166,7 +172,7 @@ async function setup(options: Setup) {
         await clock.advance(ms);
         await runtime.whenIdle();
     };
-    return { clock, trace, adapter, gate, reply, technical, extract, vision, memoryStore, runtime, settle, store };
+    return { clock, trace, adapter, gate, reply, technical, explicit, extract, vision, memoryStore, runtime, settle, store };
 }
 
 describe("Runtime", () => {
@@ -374,6 +380,47 @@ describe("Runtime", () => {
         await settle();
         expect(reply.calls).toHaveLength(0);
         expect(technical.calls[0]?.volatile).toContain("You know this one");
+    });
+
+    describe("explicit chat", () => {
+        const flagged = new People([
+            { name: "alice", ids: ["cli:alice"], explicit: true },
+            { name: "bob", ids: ["cli:bob"], explicit: true },
+        ]);
+
+        it("goes to the explicit role when everyone talking is flagged", async () => {
+            const { adapter, explicit, reply, settle } = await setup({ explicitRole: true, people: flagged, gate: { isExplicit: true } });
+            adapter.say("alice", "嗯哼");
+            adapter.say("bob", "嗯哼");
+            await settle();
+            expect(reply.calls).toHaveLength(0);
+            expect(explicit.calls[0]?.volatile).toContain("chosen to have explicit chat");
+            expect(adapter.sent.map((s) => s.text)).toEqual(["explicit reply"]);
+        });
+
+        it("stays on the reply role while anyone unflagged is in the window", async () => {
+            const { adapter, explicit, reply, settle } = await setup({ explicitRole: true, people: flagged, gate: { isExplicit: true } });
+            adapter.say("carol", "早");
+            adapter.say("alice", "嗯哼");
+            await settle();
+            expect(explicit.calls).toHaveLength(0);
+            expect(reply.calls[0]?.volatile).not.toContain("explicit chat");
+        });
+
+        it("stays on the reply role unless the gate says it's explicit", async () => {
+            const { adapter, explicit, reply, settle } = await setup({ explicitRole: true, people: flagged });
+            adapter.say("alice", "在吗");
+            await settle();
+            expect(explicit.calls).toHaveLength(0);
+            expect(reply.calls).toHaveLength(1);
+        });
+
+        it("stays on the reply role when no explicit role is configured", async () => {
+            const { adapter, reply, settle } = await setup({ people: flagged, gate: { isExplicit: true } });
+            adapter.say("alice", "嗯哼");
+            await settle();
+            expect(reply.calls).toHaveLength(1);
+        });
     });
 
     it("tells the model it is out of its depth on a hard question", async () => {

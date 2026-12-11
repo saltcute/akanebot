@@ -43,6 +43,7 @@ export function features(overrides: Partial<GateFeatures> = {}): GateFeatures {
         aboutPicture: false,
         asksForPicture: false,
         asksToSearch: false,
+        isExplicit: false,
         ...overrides,
     };
 }

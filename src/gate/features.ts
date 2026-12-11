@@ -21,6 +21,7 @@ export const gateFeaturesSchema = z.object({
     aboutPicture: z.boolean(),
     asksForPicture: z.boolean(),
     asksToSearch: z.boolean(),
+    isExplicit: z.boolean(),
 });
 
 export type GateFeatures = z.infer<typeof gateFeaturesSchema>;
@@ -54,6 +55,7 @@ Fields:
 - aboutPicture: are the new messages talking about a picture in the chat, shown as [image: ...], [animated image: ...] or [animated image, first frame only: ...]? true if they ask about one, comment on one, compare pictures, or only make sense to someone who can see one, even a picture posted a while ago.
 - asksForPicture: are the new messages asking ${persona.name} to post a picture, meme, sticker or reaction image? false if they ask someone else, or only talk about pictures.
 - asksToSearch: are the new messages asking ${persona.name} to search for something online, look it up or google it? false if they ask someone else, or only mention searching.
+- isExplicit: are the new messages sexually explicit, or flirting, asking or steering ${persona.name} toward sexual or adult content? false for ordinary jokes, innuendo nobody follows up on, and talk about relationships.
 
 Profile of ${persona.name}:
 ${persona.prose}`;

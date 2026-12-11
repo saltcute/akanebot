@@ -81,6 +81,8 @@ control:
 # She sees the note only while that account is talking, so it can't be claimed by copying a nickname.
 # aliases are other names people call them by, two characters or longer. When one comes up, she's told whose nickname it is, and nothing about who's talking.
 # timezone is their IANA zone. While they're in the conversation, or someone there names them, she's told what time it is for them, which beats her guess from the platform.
+# explicit: true marks an adult who wants explicit chat with her. Explicit chat goes to the explicit role only while everyone talking is marked,
+# and nobody else ever reaches it. Leave it off for anyone you aren't sure of.
 # Opting out or being forgotten covers all of a person's accounts. Admin rights stay per account.
 people: []
 #  - { name: 土豆, ids: ["discord:123456789", "qq:123456789"], note: 关系很好的网友，经常一起聊音游, aliases: [薯仔, potato], timezone: America/Toronto }
@@ -130,6 +132,11 @@ roles:
     backend: anthropic
     model: claude-opus-5-5
     options: { effort: medium, refusalFallback: true }
+  # Optional. Explicit or adult chat, used only when the gate says the chat is explicit and everyone talking is marked explicit under people.
+  # Without it, explicit chat goes to reply like anything else.
+  # explicit:
+  #   backend: other
+  #   model: some-uncensored-model
 
   vision:
     backend: anthropic
