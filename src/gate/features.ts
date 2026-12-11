@@ -20,6 +20,7 @@ export const gateFeaturesSchema = z.object({
     safeToRepeat: z.boolean(),
     aboutPicture: z.boolean(),
     asksForPicture: z.boolean(),
+    asksToSearch: z.boolean(),
 });
 
 export type GateFeatures = z.infer<typeof gateFeaturesSchema>;
@@ -47,11 +48,12 @@ Fields:
 - difficulty: 1 = intro course, 3 = typical undergraduate coursework, 5 = graduate or specialist. Use 1 when not technical.
 - highStakes: does it involve commands someone may run, security, health, legal or money?
 - affinityChange: -1 to 1, how much the new messages change how ${persona.name} feels about the person who wrote the latest one aimed at them, judged as ${persona.name} would take it given the profile below and what <people> says about that person. 0 for ordinary chat and for messages not aimed at ${persona.name}. Small values like 0.2 or -0.2 for a kind word or a mild jab, 1 or -1 only for something they'd remember for weeks. The same words can land differently: teasing from someone they're close to may be welcome, and flattery from a stranger may mean little.
-- lookUp: if this involves something ${persona.name} wouldn't know and would be curious about, a few generic search words for it. No names or personal details of anyone in the chat. Otherwise empty.
+- lookUp: if this involves something ${persona.name} wouldn't know and would be curious about, or the new messages ask ${persona.name} to look something up, a few generic search words for it. No names or personal details of anyone in the chat. Otherwise empty.
 - quickReaction: one reaction from ${reactions || "(none)"}, copied exactly, that would fit as a reaction to the latest message, or empty.
 - safeToRepeat: would it be harmless for ${persona.name} to post the latest message word for word as their own? true for ordinary memes, jokes and reactions. false for anything hateful, sexual, attacking a specific person or revealing someone's personal details, and for anything that would have ${persona.name} agree to meet in person, join a game, call or anything else outside this chat, or confess or promise something about themselves.
 - aboutPicture: are the new messages talking about a picture in the chat, shown as [image: ...], [animated image: ...] or [animated image, first frame only: ...]? true if they ask about one, comment on one, compare pictures, or only make sense to someone who can see one, even a picture posted a while ago.
 - asksForPicture: are the new messages asking ${persona.name} to post a picture, meme, sticker or reaction image? false if they ask someone else, or only talk about pictures.
+- asksToSearch: are the new messages asking ${persona.name} to search for something online, look it up or google it? false if they ask someone else, or only mention searching.
 
 Profile of ${persona.name}:
 ${persona.prose}`;

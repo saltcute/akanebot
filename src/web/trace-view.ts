@@ -13,6 +13,7 @@ const GATE_FEATURE_KEYS = [
     "safeToRepeat",
     "aboutPicture",
     "asksForPicture",
+    "asksToSearch",
 ];
 const RECALL_KEYS = ["id", "score", "detailed", "fromGroup"];
 

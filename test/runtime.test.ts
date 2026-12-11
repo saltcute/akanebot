@@ -1471,6 +1471,47 @@ describe("senses", () => {
             expect(transcript.match(/<\/lookup>/g)).toHaveLength(1);
         });
 
+        describe("when asked to", () => {
+            const asked = { lookUp: "rust language", asksToSearch: true };
+            const incurious = { search: { curiosity: 0, dailyCap: 5 } };
+
+            it("searches even when it isn't curious", async () => {
+                const { search, queries } = searcher();
+                const { adapter, reply, settle } = await setup({ search, persona: incurious, gate: asked });
+                adapter.say("alice", "@小茜 帮我搜一下 rust");
+                await settle();
+                expect(queries).toEqual(["rust language"]);
+                expect(reply.calls[0]?.transcript).toContain("<lookup>");
+            });
+
+            it("still rolls for curiosity when the request is to the room", async () => {
+                const { search, queries } = searcher();
+                const persona = { ...incurious, talkativeness: 1 };
+                const { adapter, reply, settle } = await setup({ search, persona, gate: { ...asked, addressedToMe: "no" as const, interest: 1 } });
+                adapter.say("alice", "谁帮我搜一下 rust");
+                await settle();
+                expect(reply.calls).toHaveLength(1);
+                expect(queries).toEqual([]);
+            });
+
+            it("still stops at the daily cap, and knows she didn't look", async () => {
+                const { search, queries } = searcher();
+                const { adapter, reply, settle } = await setup({ search, persona: { search: { curiosity: 0, dailyCap: 0 } }, gate: asked });
+                adapter.say("alice", "@小茜 帮我搜一下 rust");
+                await settle();
+                expect(queries).toEqual([]);
+                expect(reply.calls[0]?.volatile).toContain("Don't pretend you did.");
+            });
+
+            it("still won't send someone's name to a search engine", async () => {
+                const { search, queries } = searcher();
+                const { adapter, settle } = await setup({ search, persona: incurious, gate: { lookUp: "alice 住址", asksToSearch: true } });
+                adapter.say("alice", "@小茜 搜一下 alice 住址");
+                await settle();
+                expect(queries).toEqual([]);
+            });
+        });
+
         it("carries on if the search finds nothing", async () => {
             const { search } = searcher("");
             const { adapter, reply, settle } = await setup({ search, persona: curious, gate: { lookUp: "x" } });

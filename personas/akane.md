@@ -16,7 +16,7 @@ forgetfulness: 0.4 # higher = recalls less
 socialBattery: 550 # messages per day before it gets short with people
 maxCharsRead: 280 # skims anything longer
 
-search: { curiosity: 0.3, dailyCap: 45 }
+search: { curiosity: 0.3, dailyCap: 45 } # chance of looking up something unfamiliar (always, when asked to), and how many a day
 links: { curiosity: 0.4, dailyCap: 25 } # chance of opening a link she reads (likelier when it's sent to her), and how many a day
 
 skills: # 1 = barely heard of it，3 = passed the course，5 = specialist

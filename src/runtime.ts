@@ -1163,7 +1163,9 @@ export class Runtime {
 
         lease.setState("composing");
         const { block: memories, recalled } = await this.memory.recall(key, newMessages);
-        const lookup = await this.#maybeLookUp(key, features.lookUp, newMessages, lease.signal);
+        // Only a request made to her counts, as with pictures. Asked, she skips the curiosity roll, but not the cap or the privacy check.
+        const searchAsked = features.asksToSearch && decision.addressed;
+        const lookup = await this.#maybeLookUp(key, features.lookUp, newMessages, searchAsked, lease.signal);
         const people = this.#peopleIn(newMessages, now);
         const talking = new Set(newMessages.map(userKey));
         people.push(...explainAliases(this.#people, window, recalled), ...explainClocks(this.#people, window, talking, now));
@@ -1179,6 +1181,7 @@ export class Runtime {
             ...(lowBattery ? ["You've been chatting all day and are running out of energy for it. Keep it very short."] : []),
             ...lateReplyNote(asker && talkedTo ? now - asker.sentAt : 0),
             ...(lookup ? ["You just looked this up online and only half get it."] : []),
+            ...(searchAsked && !lookup ? ["You were asked to look something up online, but you couldn't just now. Don't pretend you did."] : []),
             ...(requested && !technical ? [pictureRequestNote(declined)] : []),
             ...(forced ? [forcedNote(persona)] : []),
         ];
@@ -1662,8 +1665,8 @@ export class Runtime {
         trace.record("link.read", { ...idFields, detail: { site: outcome.site, layer: outcome.layer } });
     }
 
-    /** Only when the gate spotted something unfamiliar, curiosity strikes, and today's cap has room. */
-    async #maybeLookUp(key: string, query: string, newMessages: readonly ChatMessage[], signal: AbortSignal): Promise<string> {
+    /** Only when the gate spotted something unfamiliar and today's cap has room, and then if curiosity strikes or someone asked her to. */
+    async #maybeLookUp(key: string, query: string, newMessages: readonly ChatMessage[], asked: boolean, signal: AbortSignal): Promise<string> {
         const { search, trace } = this.#options;
         const topic = query.trim();
         if (!search || topic === "") return "";
@@ -1672,10 +1675,10 @@ export class Runtime {
             trace.record("search.skipped_personal", { channel: key });
             return "";
         }
-        if (!this.#searchRng.chance(this.#persona.search.curiosity)) return "";
+        if (!asked && !this.#searchRng.chance(this.#persona.search.curiosity)) return "";
         this.vitals.noteSearch();
         const result = await search.search(topic, signal);
-        trace.record("search.done", { channel: key, detail: { query: topic, note: result.kind === "found" ? result.note : "" } });
+        trace.record("search.done", { channel: key, detail: { query: topic, note: result.kind === "found" ? result.note : "", asked } });
         return result.kind === "found" ? renderLookup(result.note) : "";
     }
 
