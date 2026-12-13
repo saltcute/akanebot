@@ -69,12 +69,13 @@ export class OpenAiCompatibleBackend implements LlmBackend {
         } catch (error) {
             return { kind: "error", retryable: false, detail: `could not sign in: ${String(error)}` };
         }
+        const jsonSchema = request.schema ? (z.toJSONSchema(request.schema) as JsonSchema) : undefined;
         const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
         try {
             const response = await this.#fetch(`${connection.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
                 method: "POST",
                 headers: { "content-type": "application/json", authorization: `Bearer ${connection.apiKey}` },
-                body: JSON.stringify(this.#body(request)),
+                body: JSON.stringify(this.#body(request, jsonSchema && strictSchema(jsonSchema))),
                 signal: AbortSignal.any([request.signal, timeout]),
             });
             if (!response.ok) {
@@ -82,7 +83,7 @@ export class OpenAiCompatibleBackend implements LlmBackend {
                 const retryable = status === 408 || status === 409 || status === 429 || status >= 500;
                 return { kind: "error", retryable, detail: `${status}: ${errorMessage(await response.text())}` };
             }
-            return toResult((await response.json()) as Completion, request.schema);
+            return toResult((await response.json()) as Completion, request.schema, jsonSchema);
         } catch (error) {
             if (request.signal.aborted) return { kind: "error", retryable: false, detail: "aborted" };
             // Whatever else goes wrong here is the connection: a timeout, a dropped socket, or a body that isn't JSON.
@@ -90,8 +91,7 @@ export class OpenAiCompatibleBackend implements LlmBackend {
         }
     }
 
-    #body<T>(request: LlmRequest<T>): Record<string, unknown> {
-        const jsonSchema = request.schema ? z.toJSONSchema(request.schema) : undefined;
+    #body<T>(request: LlmRequest<T>, jsonSchema: JsonSchema | undefined): Record<string, unknown> {
         const system = [
             request.stable,
             jsonSchema && this.#structured !== "json_schema"
@@ -133,7 +133,68 @@ export const openAiCompatibleFactory: BackendFactory = (config, model) => {
     return new OpenAiCompatibleBackend({ ...parsed, apiKey, model });
 };
 
-function toResult<T>(completion: Completion, schema: ZodType<T> | undefined): LlmResult<T> {
+type JsonSchema = { [key: string]: unknown };
+
+/**
+ * OpenAI's strict mode, which some servers and proxies enforce whether or not `strict` is asked for, wants every property
+ * listed as required. An optional property is sent as required but nullable instead, and `withoutOptionalNulls` takes the
+ * null back out before the answer is parsed.
+ */
+export function strictSchema(schema: JsonSchema): JsonSchema {
+    return mapSchema(schema, (node) => {
+        const properties = node.properties as Record<string, JsonSchema> | undefined;
+        if (node.type !== "object" || !properties) return node;
+        const required = new Set((node.required as string[] | undefined) ?? []);
+        const strictProperties = Object.fromEntries(
+            Object.entries(properties).map(([key, value]) => [key, required.has(key) ? value : { anyOf: [value, { type: "null" }] }]),
+        );
+        return { ...node, properties: strictProperties, required: Object.keys(properties) };
+    });
+}
+
+/** Applies `change` to every subschema, innermost first. */
+function mapSchema(node: JsonSchema, change: (node: JsonSchema) => JsonSchema): JsonSchema {
+    const mapped: JsonSchema = { ...node };
+    if (isRecord(node.properties)) {
+        mapped.properties = Object.fromEntries(Object.entries(node.properties).map(([key, value]) => [key, mapSchema(value as JsonSchema, change)]));
+    }
+    if (isRecord(node.items)) mapped.items = mapSchema(node.items, change);
+    for (const key of ["anyOf", "oneOf", "allOf"]) {
+        const list = node[key];
+        if (Array.isArray(list)) mapped[key] = list.map((entry: JsonSchema) => mapSchema(entry, change));
+    }
+    for (const key of ["$defs", "definitions"]) {
+        const defs = node[key];
+        if (isRecord(defs))
+            mapped[key] = Object.fromEntries(Object.entries(defs).map(([name, value]) => [name, mapSchema(value as JsonSchema, change)]));
+    }
+    return change(mapped);
+}
+
+/** Drops a null wherever the original schema had the property as optional, so the answer parses as if it had been left out. */
+export function withoutOptionalNulls(value: unknown, schema: JsonSchema | undefined): unknown {
+    if (!schema) return value;
+    for (const key of ["anyOf", "oneOf"]) {
+        const list = schema[key];
+        if (Array.isArray(list)) return list.reduce((current: unknown, entry: JsonSchema) => withoutOptionalNulls(current, entry), value);
+    }
+    if (Array.isArray(value)) return isRecord(schema.items) ? value.map((entry) => withoutOptionalNulls(entry, schema.items as JsonSchema)) : value;
+    if (!isRecord(value) || !isRecord(schema.properties)) return value;
+    const properties = schema.properties as Record<string, JsonSchema>;
+    const required = new Set((schema.required as string[] | undefined) ?? []);
+    const result: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+        if (entry === null && key in properties && !required.has(key)) continue;
+        result[key] = key in properties ? withoutOptionalNulls(entry, properties[key]) : entry;
+    }
+    return result;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function toResult<T>(completion: Completion, schema: ZodType<T> | undefined, jsonSchema: JsonSchema | undefined): LlmResult<T> {
     const choice = completion.choices?.[0];
     if (!choice) return { kind: "error", retryable: false, detail: "response had no choices" };
     const usage = toUsage(completion.usage);
@@ -155,7 +216,7 @@ function toResult<T>(completion: Completion, schema: ZodType<T> | undefined): Ll
     } catch {
         return { kind: "error", retryable: false, detail: "structured response was not JSON" };
     }
-    const parsed = schema.safeParse(raw);
+    const parsed = schema.safeParse(withoutOptionalNulls(raw, jsonSchema));
     if (!parsed.success) return { kind: "error", retryable: false, detail: `structured response failed its schema: ${parsed.error.message}` };
     return { kind: "ok", text, data: parsed.data, usage };
 }

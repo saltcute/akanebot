@@ -292,6 +292,22 @@ describe("OpenAiCompatibleBackend", () => {
         });
     });
 
+    it("sends optional fields as required and nullable, and reads a null back as left out", async () => {
+        const optional = z.object({ messages: z.array(z.string()), replyingTo: z.number().optional(), note: z.string().nullable() });
+        const { llm, sent } = backend(completion('{"messages":["hi"],"replyingTo":null,"note":null}'));
+        const result = await llm.generate({ ...request, schema: optional, options: {} });
+        expect(result).toMatchObject({ kind: "ok", data: { messages: ["hi"], note: null } });
+        expect(result.kind === "ok" && "replyingTo" in (result.data as object)).toBe(false);
+        expect(sent[0]?.body.response_format).toMatchObject({
+            json_schema: {
+                schema: {
+                    required: ["messages", "replyingTo", "note"],
+                    properties: { replyingTo: { anyOf: [{ type: "number" }, { type: "null" }] } },
+                },
+            },
+        });
+    });
+
     it("counts cached input apart from the rest", async () => {
         const { llm } = backend(completion("hello"));
         await expect(llm.generate({ ...request, options: {} })).resolves.toEqual({
