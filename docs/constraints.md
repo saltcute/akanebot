@@ -43,31 +43,41 @@ Omitting `contextPool` keeps this off. Both groups must be disclosed and allow m
 
 When someone speaks, Akane looks for the same person among the last 20 messages she attended in each connected group, within the past hour. Accounts match through `people`, never by nickname. Only messages still in the live window can qualify. Restarting clears eligibility. The gate marks potentially suitable lines during its usual call. A missing judgment leaves the line in its group.
 
-### Per-person settings
+### Defaults and personal rules
 
-Set `control.contextPoolDefault` to `filtered` (the default) or `none`. A person's `contextPools` rules apply across their linked accounts when Akane is responding to them. To give just one person access to recent context, set the default to `none` and add a rule for that person.
+Use `control.contextPoolDefaults` to set defaults by label. Each unlisted label inherits `control.contextPoolDefault`, which starts as `filtered`. Both settings accept `none`, `speakerOnly` and `filtered`. A person's `contextPools` rules override the defaults across their linked accounts when Akane is responding to them.
+
+For two social circles, put each group in its own circle and a common pool. In this example, only the person named Example gets recent context across circles, and only their own eligible lines cross. Within each circle they get full context. Everyone else gets filtered excerpts within their own circle.
 
 ```yaml
 control:
   contextPoolDefault: none
+  contextPoolDefaults: { friends: filtered, university: filtered, personal: none }
   groups:
-    - { platform: discord, channelId: "111", disclosed: true, contextPool: friends }
-    - { platform: qq, channelId: "222", disclosed: true, contextPool: [friends, university] }
-    - { platform: qq, channelId: "333", disclosed: true, contextPool: university }
+    - { platform: discord, channelId: "111", disclosed: true, contextPool: [friends, personal] }
+    - { platform: qq, channelId: "222", disclosed: true, contextPool: [friends, personal] }
+    - { platform: qq, channelId: "333", disclosed: true, contextPool: [university, personal] }
+    - { platform: qq, channelId: "444", disclosed: true, contextPool: [university, personal] }
 people:
   - name: Example
     ids: ["discord:123", "qq:456"]
-    contextPools: { friends: full, university: filtered }
+    contextPools: { friends: full, university: full, personal: speakerOnly }
 ```
 
 | Mode | Recent context in the reply request |
 |---|---|
 | `none` | No recent conversation from that pool. |
+| `speakerOnly` | Only eligible messages written by the person Akane is answering, including their linked accounts. Even anonymous comments by others stay out. |
 | `filtered` | Up to two exchanges ranked by topic overlap and recency. Each can include up to two adjacent lines on either side of the speaker within five minutes. The filtered excerpts share a 500 UTF-8 byte budget. |
-| `full` | All eligible lines in chronological order from the last 20 attended messages within one hour in each matching group. Only available as a personal rule. Full windows skip ranking and the filtered group and byte limits, so input costs grow with each qualifying group. |
+| `full` | All eligible lines in chronological order per matching group. Only available as a personal rule. |
 
-Akane compares each source group with the current group. If they share multiple labels, only explicit rules on shared labels compete. The strictest wins, in order of `none`, `filtered`, then `full`. The default applies if no rule matches. If the model explicitly chooses a different person after seeing recent context, Akane drops the draft.
+Akane compares each source group directly with the current group. Only labels they share count. When several labels match, she uses the first applicable mode in the following order.
 
-Each qualifying group must contain an eligible line from the person Akane is answering. Both sharing modes keep the same privacy checks. Personal remarks are eligible only for the matching speaker. Other participants can contribute anonymous, impersonal comments. These controls govern what Akane sees when answering someone. Everyone in the current group can still read a posted reply. There is no extra model call.
+1. Personal rules take priority, in order of `none`, `filtered`, `full`, then `speakerOnly`. An explicit personal `none` blocks the pair. A shared circle's `full` or `filtered` rule still applies when the two groups also share a `speakerOnly` pool.
+2. If there is no matching personal rule, defaults apply in order of `filtered`, `speakerOnly`, then `none`. A default of `none` for the common pool leaves the circles' own defaults intact.
+
+If the model explicitly chooses a different person after seeing recent context, Akane drops the draft. Both `speakerOnly` and `full` use the same 20-message, one-hour window and skip the filtered group and byte limits, so input costs grow with each qualifying group.
+
+Each qualifying group must contain an eligible line from the person Akane is answering. All modes keep the same privacy checks. Personal remarks are eligible only for the matching speaker. In `filtered` and `full`, other participants can contribute anonymous, impersonal comments. These controls govern what Akane sees when answering someone. Everyone in the current group can still read a posted reply. There is no extra model call.
 
 Pictures, forwards, quotes, links, commands and requests for secrecy stay out. No recent context goes into an explicit or high-stakes reply or an admin task. Only the current chat can supply reply targets and pings. The `reply.context` trace reports the number of groups and lines used. With `replay.capture` on, the saved request includes the excerpt and is deleted with any source message or participant, including on edits and opt-outs.

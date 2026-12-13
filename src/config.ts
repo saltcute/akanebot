@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
 import { privateChannelId } from "./adapters/types.ts";
-import { contextModeSchema, contextPoolLabel, peopleSchema } from "./control/people.ts";
+import { contextPoolDefaultSchema, contextPoolLabel, peopleSchema } from "./control/people.ts";
 import { pricesSchema } from "./lib/cost.ts";
 import { linksConfigSchema } from "./links/config.ts";
 import { embedderConfigSchema } from "./llm/embedder.ts";
@@ -58,8 +58,9 @@ export const appConfigSchema = z.strictObject({
         commandPrefix: z.string().min(1).default("/akanebot"),
         /** `platform:userId` of each person allowed to run admin commands. */
         admins: z.array(z.string().min(1)).default([]),
-        /** Applies when the person has no override for a shared pool. Full windows require an explicit personal rule. */
-        contextPoolDefault: contextModeSchema.exclude(["full"]).default("filtered"),
+        /** Each pool inherits the global default unless named here. Full windows require an explicit personal rule. */
+        contextPoolDefault: contextPoolDefaultSchema.default("filtered"),
+        contextPoolDefaults: z.record(contextPoolLabel, contextPoolDefaultSchema).default({}),
         /** The agent acts only in groups listed here with `disclosed: true`. */
         groups: z
             .array(

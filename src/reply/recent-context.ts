@@ -1,5 +1,5 @@
 import { type ChannelRef, type ChatMessage, channelKey, chatKind } from "../adapters/types.ts";
-import type { ContextPoolDefault, People } from "../control/people.ts";
+import type { ContextPoolDefault, ContextPoolDefaults, People } from "../control/people.ts";
 import { userKey } from "../control/state.ts";
 import type { GateFeatures } from "../gate/features.ts";
 import { looksLikeInstruction } from "../memory/poison-guards.ts";
@@ -73,16 +73,19 @@ export class RecentConversations {
     #people: People;
     #window: (key: string) => readonly ChatMessage[];
     #fallback: ContextPoolDefault;
+    #defaults: ContextPoolDefaults;
 
     constructor(
         groups: readonly ContextGroup[],
         people: People,
         window: (key: string) => readonly ChatMessage[],
         fallback: ContextPoolDefault = "filtered",
+        defaults: ContextPoolDefaults = {},
     ) {
         this.#people = people;
         this.#window = window;
         this.#fallback = fallback;
+        this.#defaults = defaults;
         for (const group of groups) {
             if (!group.disclosed || group.shareMemory === false || chatKind(group) !== "group" || !group.contextPool) continue;
             const labels = typeof group.contextPool === "string" ? [group.contextPool] : group.contextPool;
@@ -116,7 +119,7 @@ export class RecentConversations {
         }
     }
 
-    /** Apply the same privacy checks for both modes. Preserve gaps so filtered excerpts cannot jump over excluded lines. */
+    /** Apply the same privacy checks for all modes. Preserve gaps so filtered excerpts cannot jump over excluded lines. */
     #eligibleWindow(key: string, samePerson: (message: ChatMessage) => boolean, now: number): (ChatMessage | undefined)[] {
         return this.#window(key)
             .filter((line) => line.isSelf || this.#read.has(line))
@@ -164,17 +167,18 @@ export class RecentConversations {
         const samePerson = (line: ChatMessage) => this.#people.personOf(userKey(line)) === person;
         const query = tokens(asker.text.slice(0, maxChars));
         const candidates: Excerpt[] = [];
-        const full: ChatMessage[][] = [];
+        const windows: ChatMessage[][] = [];
         // Compare each source directly with this group, once even if several labels match.
         for (const [key, otherPools] of this.#pools) {
             if (key === here) continue;
             const shared = pools.filter((pool) => otherPools.includes(pool));
-            const mode = this.#people.contextMode(account, shared, this.#fallback);
+            const mode = this.#people.contextMode(account, shared, this.#fallback, this.#defaults);
             if (mode === "none") continue;
             const recent = this.#eligibleWindow(key, samePerson, now);
-            if (mode === "full") {
+            if (mode === "full" || mode === "speakerOnly") {
                 const lines = recent.filter((line) => line !== undefined);
-                if (lines.some(samePerson)) full.push(lines);
+                const own = lines.filter(samePerson);
+                if (own.length) windows.push(mode === "speakerOnly" ? own : lines);
                 continue;
             }
             const best = this.#best(recent, samePerson, query, now);
@@ -205,8 +209,8 @@ export class RecentConversations {
             }
             if (groups === MAX_FILTERED_GROUPS) break;
         }
-        // Full windows can span the hour. Date each line and keep them outside the filtered excerpt budget.
-        for (const lines of full) {
+        // Full and speaker-only windows can span the hour. Date each line outside the filtered excerpt budget.
+        for (const lines of windows) {
             block += "Another group\n";
             for (const line of lines) block += `(${age(line)}) ${renderLine(line)}`;
             sources.push(...lines);

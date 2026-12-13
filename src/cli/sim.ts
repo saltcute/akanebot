@@ -114,6 +114,7 @@ const runtime = new Runtime({
     control: {
         commandPrefix: config.control.commandPrefix,
         contextPoolDefault: config.control.contextPoolDefault,
+        contextPoolDefaults: config.control.contextPoolDefaults,
         admins: [...config.control.admins, "cli:admin"],
         groups: [...resolveGroups(config), { platform: "cli", channelId: "group", disclosed: true }],
     },

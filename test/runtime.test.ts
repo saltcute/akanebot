@@ -3152,10 +3152,65 @@ describe("opening links", () => {
 });
 
 describe("recent conversation across connected groups", () => {
-    const group = (channelId: string, contextPool = "friends") => ({ platform: "cli" as const, channelId, disclosed: true, contextPool });
+    const group = (channelId: string, contextPool: string | string[] = "friends") => ({
+        platform: "cli" as const,
+        channelId,
+        disclosed: true,
+        contextPool,
+    });
     const control = { groups: [group("group"), group("away")] };
     const source = { ...QUIET, speakerLines: [1], publicLines: [2] };
     const options = { control, persona: { talkativeness: 0 }, gates: [source, TALKING_TO_IT], captureReplies: true };
+
+    it("keeps each circle's context while carrying only the selected speaker's lines across circles", async () => {
+        const people = new People([
+            { name: "alice", ids: ["cli:alice", "cli:alt"], contextPools: { friends: "full", school: "full", personal: "speakerOnly" } },
+        ]);
+        const { adapter, reply, trace, memoryStore, settle } = await setup({
+            ...options,
+            control: {
+                groups: [group("group", ["friends", "personal"]), group("other", ["personal", "friends"]), group("campus", ["school", "personal"])],
+                contextPoolDefault: "none",
+                contextPoolDefaults: { friends: "filtered", school: "filtered", personal: "none" },
+            },
+            gates: [
+                { ...QUIET, speakerLines: [1, 2], publicLines: [3, 4, 5, 6] },
+                { ...QUIET, speakerLines: [1, 2], publicLines: [3, 4] },
+                TALKING_TO_IT,
+                TALKING_TO_IT,
+            ],
+            people,
+        });
+        adapter.say("alice", "我在学钢琴", "other");
+        adapter.say("bob", "我在学画画", "other");
+        for (let i = 0; i < 4; i++) adapter.say("carol", `音乐节 ${i}`, "other");
+        await settle();
+        const own = adapter.say("alt", "我在练吉他", "campus");
+        adapter.say("bob", "我喜欢水彩", "campus");
+        const bystander = adapter.say("dave", "校庆音乐会", "campus");
+        adapter.say("alt", "琴弦打折了", "campus");
+        await settle();
+        adapter.say("alice", "@小茜 好难啊");
+        await settle();
+        const first = reply.calls[0]?.transcript;
+        expect(first).toContain("我在学钢琴");
+        expect(first).toContain("音乐节 3");
+        expect(first).toContain("我在练吉他");
+        expect(first).toContain("琴弦打折了");
+        expect(first).not.toMatch(/校庆音乐会|水彩|画画|campus|personal/);
+        expect(memoryStore.replyCaptures()[0]?.transcript).toBe(first);
+        adapter.say("bob", "@小茜 在吗");
+        await settle();
+        const second = reply.calls[1]?.transcript;
+        expect(second).toContain("我在学画画");
+        expect(second).toContain("音乐节 0");
+        expect(second).not.toMatch(/音乐节 3|水彩|校庆音乐会|吉他|琴弦/);
+        expect(trace.ofKind("reply.context").map((event) => event.detail?.groups)).toEqual([2, 1]);
+        adapter.remove([bystander], "campus");
+        expect(memoryStore.replyCaptures()).toHaveLength(2);
+        adapter.remove([own], "campus");
+        expect(memoryStore.replyCaptures().map((capture) => capture.transcript)).toEqual([second]);
+    });
 
     it("uses the addressed person's pool rule and the configured default for everyone else", async () => {
         const people = new People([{ name: "alice", ids: ["cli:alice", "cli:alt"], contextPools: { friends: "full" } }]);

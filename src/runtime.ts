@@ -28,7 +28,7 @@ import { Routine } from "./body/routine.ts";
 import { busyPeriod, isAsleep } from "./body/schedule.ts";
 import { Vitals } from "./body/vitals.ts";
 import { MAX_MUTE_MINUTES, runCommand } from "./control/admin.ts";
-import { type ContextPoolDefault, NO_LINKS, type People } from "./control/people.ts";
+import { type ContextPoolDefault, type ContextPoolDefaults, NO_LINKS, type People } from "./control/people.ts";
 import { ControlState, type ControlStore, userKey } from "./control/state.ts";
 import { assessCompetence } from "./gate/competence.ts";
 import { contextGateSchema, type GateFeatures, gateFeaturesSchema, renderGateInstructions } from "./gate/features.ts";
@@ -98,6 +98,7 @@ export type ControlOptions = {
     /** `platform:userId` of each person allowed to run admin commands. */
     admins: readonly string[];
     contextPoolDefault?: ContextPoolDefault;
+    contextPoolDefaults?: ContextPoolDefaults;
     /** A group with `shadow` reads and decides, but never posts anything. */
     groups: readonly (ContextGroup & { shadow?: boolean })[];
 };
@@ -342,6 +343,7 @@ export class Runtime {
             this.#people,
             (key) => (this.#state.isMuted(key) ? [] : (this.#channels.get(key)?.perception.window() ?? [])),
             options.control.contextPoolDefault,
+            options.control.contextPoolDefaults,
         );
         if (this.#state.killed) this.body.goAway(KILL_REASON);
         this.#pacingRng = options.rng.fork("pacing");

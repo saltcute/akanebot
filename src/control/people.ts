@@ -2,9 +2,11 @@ import { z } from "zod";
 import { isTimeZone } from "../persona/schema.ts";
 
 export const contextPoolLabel = z.string().trim().min(1).max(64);
-export const contextModeSchema = z.enum(["none", "filtered", "full"]);
+export const contextModeSchema = z.enum(["none", "filtered", "full", "speakerOnly"]);
+export const contextPoolDefaultSchema = contextModeSchema.exclude(["full"]);
 type ContextMode = z.infer<typeof contextModeSchema>;
-export type ContextPoolDefault = Exclude<ContextMode, "full">;
+export type ContextPoolDefault = z.infer<typeof contextPoolDefaultSchema>;
+export type ContextPoolDefaults = Readonly<Record<string, ContextPoolDefault>>;
 
 const personSchema = z.strictObject({
     /** What she knows them as, whatever their display name is today. */
@@ -90,15 +92,21 @@ export class People {
         return this.#byAccount.get(user)?.explicit === true;
     }
 
-    /** Only direct overlaps count. The strictest explicit choice wins, then the default if no rule applies. */
-    contextMode(user: string, sharedPools: readonly string[], fallback: ContextPoolDefault): ContextMode {
+    /** Personal rules take precedence. A speaker-only pool extends continuity without limiting a shared circle. */
+    contextMode(user: string, sharedPools: readonly string[], fallback: ContextPoolDefault, defaults: ContextPoolDefaults = {}): ContextMode {
         if (sharedPools.length === 0) return "none";
         const rules = this.#byAccount.get(user)?.contextPools;
-        if (!rules) return fallback;
-        const modes = new Set(sharedPools.map((label) => rules[label]));
-        if (modes.has("none")) return "none";
+        if (rules) {
+            const modes = new Set(sharedPools.map((label) => rules[label]));
+            if (modes.has("none")) return "none";
+            if (modes.has("filtered")) return "filtered";
+            if (modes.has("full")) return "full";
+            if (modes.has("speakerOnly")) return "speakerOnly";
+        }
+        // A pool that grants nothing by default mustn't disable another pool both groups belong to.
+        const modes = new Set(sharedPools.map((label) => (Object.hasOwn(defaults, label) ? defaults[label] : fallback)));
         if (modes.has("filtered")) return "filtered";
-        return modes.has("full") ? "full" : fallback;
+        return modes.has("speakerOnly") ? "speakerOnly" : "none";
     }
 
     aliasesOf(user: string): readonly string[] {

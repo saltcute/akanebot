@@ -351,6 +351,23 @@ describe("persona files", () => {
 });
 
 describe("example config", () => {
+    it("accepts named pool defaults, keeps full per-person and rejects invalid pool settings", () => {
+        const example = parse(readFileSync("config.example.yaml", "utf8"));
+        const parseDefaults = (contextPoolDefaults?: unknown) =>
+            appConfigSchema.parse({
+                ...example,
+                control: { contextPoolDefaults },
+                people: [{ name: "Alice", ids: ["qq:1"], contextPools: { personal: "speakerOnly" } }],
+            });
+        expect(parseDefaults().control.contextPoolDefaults).toEqual({});
+        const config = parseDefaults({ " friends ": "filtered", personal: "none", music: "speakerOnly" });
+        expect(config.control.contextPoolDefaults).toEqual({ friends: "filtered", personal: "none", music: "speakerOnly" });
+        expect(config.people[0]?.contextPools?.personal).toBe("speakerOnly");
+        expect(() => parseDefaults({ friends: "full" })).toThrow();
+        expect(() => parseDefaults({ " ": "none" })).toThrow();
+        expect(() => parseDefaults({ personal: "speaker" })).toThrow();
+    });
+
     it("defaults to filtered context and reserves full windows for per-person overrides", () => {
         const example = parse(readFileSync("config.example.yaml", "utf8"));
         const person = { name: "Alice", ids: ["qq:1"] };

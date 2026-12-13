@@ -27,6 +27,32 @@ function draft(overrides: Partial<MemoryDraft> = {}): MemoryDraft {
 }
 
 describe("People", () => {
+    it("applies only directly shared pool defaults and falls back per label", () => {
+        const defaults = { personal: "none", school: "filtered", music: "speakerOnly" } as const;
+        const mode = (labels: string[]) => PEOPLE.contextMode("qq:1", labels, "filtered", defaults);
+        expect(mode([])).toBe("none");
+        expect(mode(["personal"])).toBe("none");
+        expect(mode(["personal", "school"])).toBe("filtered");
+        expect(mode(["friends", "personal"])).toBe("filtered");
+        expect(mode(["music", "personal"])).toBe("speakerOnly");
+    });
+
+    it("keeps explicit restrictions and uses speakerOnly when that is the only personal rule", () => {
+        const people = new People([
+            {
+                name: "a",
+                ids: ["qq:1", "discord:2"],
+                contextPools: { privateCircle: "none", friends: "full", school: "filtered", personal: "speakerOnly" },
+            },
+        ]);
+        const mode = (...labels: string[]) => people.contextMode("discord:2", labels, "filtered", { personal: "none" });
+        expect(mode("personal")).toBe("speakerOnly");
+        expect(mode("personal", "friends")).toBe("full");
+        expect(mode("school", "personal")).toBe("filtered");
+        expect(mode("friends", "school", "personal")).toBe("filtered");
+        expect(mode("personal", "privateCircle", "friends")).toBe("none");
+    });
+
     it("treats every linked account as one person", () => {
         expect(PEOPLE.accountsOf("discord:2")).toEqual(["qq:1", "discord:2"]);
         expect(PEOPLE.personOf("discord:2")).toBe(PEOPLE.personOf("qq:1"));
