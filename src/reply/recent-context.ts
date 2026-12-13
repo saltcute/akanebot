@@ -14,7 +14,7 @@ const RADIUS = 2;
 // A conservative budget for byte-based tokenizers, including the wrapper. Keep complete lines only.
 const MAX_BYTES = 500;
 
-type Group = ChannelRef & { disclosed: boolean; shareMemory?: boolean; contextPool?: string | undefined };
+export type ContextGroup = ChannelRef & { disclosed: boolean; shareMemory?: boolean; contextPool?: string | readonly string[] | undefined };
 type Scope = "local" | "speaker" | "public";
 type Excerpt = { anchor: ChatMessage; lines: ChatMessage[]; score: number };
 export type RecentContext = { block: string; sources: ChatMessage[]; groups: number; valid: () => boolean };
@@ -62,17 +62,19 @@ export function copiesExcerpt(recent: RecentContext, bursts: readonly string[], 
 /** The gate only nominates numbered lines. An approval belongs to that version of a message in its live window.
  * No copies of chat text, no restored approvals after restart, and no way to discover a message from the raw log. */
 export class RecentConversations {
-    #pools = new Map<string, string>();
+    #pools = new Map<string, readonly string[]>();
     #read = new WeakMap<ChatMessage, Scope>();
     #people: People;
     #window: (key: string) => readonly ChatMessage[];
 
-    constructor(groups: readonly Group[], people: People, window: (key: string) => readonly ChatMessage[]) {
+    constructor(groups: readonly ContextGroup[], people: People, window: (key: string) => readonly ChatMessage[]) {
         this.#people = people;
         this.#window = window;
         for (const group of groups) {
-            const pool = group.contextPool?.trim();
-            if (pool && group.disclosed && group.shareMemory !== false && chatKind(group) === "group") this.#pools.set(channelKey(group), pool);
+            if (!group.disclosed || group.shareMemory === false || chatKind(group) !== "group" || !group.contextPool) continue;
+            const labels = typeof group.contextPool === "string" ? [group.contextPool] : group.contextPool;
+            const pools = labels.map((label) => label.trim()).filter(Boolean);
+            if (pools.length) this.#pools.set(channelKey(group), pools);
         }
     }
 
@@ -132,14 +134,15 @@ export class RecentConversations {
 
     select(asker: ChatMessage, number: number, now: number, maxChars: number): RecentContext | undefined {
         const here = channelKey(asker);
-        const pool = this.#pools.get(here);
-        if (!pool || asker.sender.isBot || !this.#window(here).includes(asker)) return undefined;
+        const pools = this.#pools.get(here);
+        if (!pools || asker.sender.isBot || !this.#window(here).includes(asker)) return undefined;
         const person = this.#people.personOf(userKey(asker));
         const samePerson = (line: ChatMessage) => this.#people.personOf(userKey(line)) === person;
         const query = tokens(asker.text.slice(0, maxChars));
         const candidates: Excerpt[] = [];
-        for (const [key, otherPool] of this.#pools) {
-            if (key === here || pool !== otherPool) continue;
+        // Compare each source directly with this group, once even if several labels match.
+        for (const [key, otherPools] of this.#pools) {
+            if (key === here || !pools.some((pool) => otherPools.includes(pool))) continue;
             const best = this.#best(key, samePerson, query, now);
             if (best) candidates.push(best);
         }

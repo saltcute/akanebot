@@ -65,11 +65,13 @@ control:
   #  - { platform: qq, channelId: "123456789", disclosed: true }
   # Memories marked general can come up in other listed groups. shareMemory: false walls a group off in both directions.
   #  - { platform: qq, channelId: "987654321", disclosed: true, shareMemory: false }
-  # Optional recent context. Give mutually trusted groups the same contextPool label to let the reply model
-  # see short excerpts when the same person speaks in both. This shares actual words and can reveal details.
+  # Optional recent context. contextPool takes one label or a list. Groups with a label in common can share
+  # short excerpts when the same person speaks in both. This shares actual words and can reveal details.
   # Off when omitted. Private chats and groups with shareMemory: false never participate.
   #  - { platform: discord, channelId: "111111111", disclosed: true, contextPool: friends }
-  #  - { platform: qq, channelId: "222222222", disclosed: true, contextPool: friends }
+  #  - { platform: qq, channelId: "222222222", disclosed: true, contextPool: [friends, university] }
+  #  - { platform: qq, channelId: "333333333", disclosed: true, contextPool: university }
+  # The middle group shares with both others. The first and last groups do not share with each other.
   # shadow on a group overrides the top-level setting, so she can talk in one group while only watching another.
   #  - { platform: discord, channelId: "555555555", disclosed: true, shadow: false }
   # Private chats she answers, one per person, by their account ID. Anyone not listed is ignored in private.

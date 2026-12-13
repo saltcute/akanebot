@@ -10,6 +10,8 @@ import { llmConfigSchema, roleTargetSchema } from "./llm/registry.ts";
 import { searchConfigSchema } from "./llm/search.ts";
 import { pacingSchema } from "./reply/timing.ts";
 
+const contextPoolLabel = z.string().trim().min(1).max(64);
+
 export const appConfigSchema = z.strictObject({
     ...llmConfigSchema.shape,
     prices: pricesSchema,
@@ -67,8 +69,8 @@ export const appConfigSchema = z.strictObject({
                     disclosed: z.boolean(),
                     /** False walls the group off, so it neither adds to the memories groups share nor recalls them. */
                     shareMemory: z.boolean().default(true),
-                    /** Only groups with the same explicit label can share recent conversation. */
-                    contextPool: z.string().trim().min(1).max(64).optional(),
+                    /** Two groups must have at least one label in common to share recent conversation. */
+                    contextPool: z.union([contextPoolLabel, z.array(contextPoolLabel).min(1)]).optional(),
                     /** Overrides the top-level `shadow` for this group. */
                     shadow: z.boolean().optional(),
                 }),

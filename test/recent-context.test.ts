@@ -7,7 +7,12 @@ import { features, PERSONA } from "./fixtures.ts";
 
 const minute = 60_000;
 const now = 90 * minute;
-const group = (channelId: string, contextPool = "friends") => ({ platform: "qq" as const, channelId, contextPool, disclosed: true });
+const group = (channelId: string, contextPool: string | string[] = "friends") => ({
+    platform: "qq" as const,
+    channelId,
+    contextPool,
+    disclosed: true,
+});
 
 function line(channelId: string, text: string, id = "alice", age = 1): ChatMessage {
     return {
@@ -32,6 +37,8 @@ function setup() {
         group("two"),
         group("three"),
         group("separate", "school"),
+        group("both", ["friends", "school"]),
+        group("overlap", ["school", "friends", "friends"]),
         group("private:alice"),
         { ...group("walled"), shareMemory: false },
         { ...group("unknown"), disclosed: false },
@@ -54,6 +61,26 @@ function setup() {
 }
 
 describe("selecting background from live group windows", () => {
+    it("shares directly with each pool without connecting the two pools through a common group", () => {
+        const { add, select } = setup();
+        const friends = line("one", "piano");
+        const school = line("separate", "math");
+        const both = line("both", "guitar");
+        add([friends]);
+        add([school]);
+        expect(select(line("both", "music"))?.sources).toEqual([friends, school]);
+        add([both]);
+        expect(select()?.sources).toEqual([friends, both]);
+        expect(select(line("separate", "music"))?.sources).toEqual([both]);
+    });
+
+    it("takes a source only once when multiple labels match", () => {
+        const { add, select } = setup();
+        const source = line("overlap", "piano");
+        add([source]);
+        expect(select(line("both", "music"))).toMatchObject({ groups: 1, sources: [source] });
+    });
+
     it.each(["private:alice", "unknown", "walled", "separate", "ordinary"])("never crosses the boundary in either direction for %s", (channel) => {
         const { add, select } = setup();
         add([line(channel, "maimai")]);

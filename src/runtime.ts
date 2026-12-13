@@ -90,7 +90,7 @@ import {
     replySchema,
     timezoneNote,
 } from "./reply/prompt.ts";
-import { copiesExcerpt, RecentConversations } from "./reply/recent-context.ts";
+import { type ContextGroup, copiesExcerpt, RecentConversations } from "./reply/recent-context.ts";
 import { type Pacing, readingDelay, thinkingDelay, typingDelay } from "./reply/timing.ts";
 
 export type ControlOptions = {
@@ -98,7 +98,7 @@ export type ControlOptions = {
     /** `platform:userId` of each person allowed to run admin commands. */
     admins: readonly string[];
     /** A group with `shadow` reads and decides, but never posts anything. */
-    groups: readonly (ChannelRef & { disclosed: boolean; shareMemory?: boolean; contextPool?: string | undefined; shadow?: boolean })[];
+    groups: readonly (ContextGroup & { shadow?: boolean })[];
 };
 
 export type RuntimeOptions = {

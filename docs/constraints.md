@@ -35,7 +35,9 @@ For other messages, `talkativeness` and `ignoreDirectAsks` affect the gate's fir
 
 ## Recent context across groups
 
-To connect two groups, give both entries under `control.groups` the same `contextPool` label in `config.yaml` and restart. The example config shows a pair. Use a different label for each circle of friends. Omitting the label keeps this off. Both groups must be disclosed and allow memory sharing. A private chat can never take part. This setting leaves the existing rules for long-term memories and pictures unchanged.
+Set `contextPool` under each participating group in `control.groups` in `config.yaml` and restart. Use a single label such as `contextPool: friends` or a list such as `contextPool: [friends, university]`. The latter group can share recent context with both circles. A friends-only group and a university-only group still cannot see each other's excerpts. Each source counts once even if several labels match.
+
+Omitting `contextPool` keeps this off. Both groups must be disclosed and allow memory sharing. A private chat can never take part. This setting leaves the existing rules for long-term memories and pictures unchanged.
 
 **Only connect groups whose members are comfortable with this.** The reply model sees short excerpts of actual chat. Filtering and a check for copied phrases reduce the risk of disclosure, but the models can misclassify a line or paraphrase something from another group.
 

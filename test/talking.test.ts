@@ -355,10 +355,20 @@ describe("example config", () => {
         const example = parse(readFileSync("config.example.yaml", "utf8"));
         const group = { platform: "qq", channelId: "1", disclosed: true };
         const parseGroups = (groups: unknown[]) => appConfigSchema.parse({ ...example, control: { groups } });
-        const config = parseGroups([group, { ...group, channelId: "2", contextPool: " friends " }]);
-        expect(resolveGroups(config)).toMatchObject([group, { channelId: "2", contextPool: "friends" }]);
+        const config = parseGroups([
+            group,
+            { ...group, channelId: "2", contextPool: " friends " },
+            { ...group, channelId: "3", contextPool: ["friends", " school "] },
+        ]);
+        expect(resolveGroups(config)).toMatchObject([
+            group,
+            { channelId: "2", contextPool: "friends" },
+            { channelId: "3", contextPool: ["friends", "school"] },
+        ]);
         expect(config.control.groups[0]?.contextPool).toBeUndefined();
         expect(() => parseGroups([{ ...group, contextPool: " " }])).toThrow();
+        expect(() => parseGroups([{ ...group, contextPool: [] }])).toThrow();
+        expect(() => parseGroups([{ ...group, contextPool: ["friends", " "] }])).toThrow();
         const dm = { platform: "qq", userId: "1", disclosed: true, contextPool: "friends" };
         expect(appConfigSchema.safeParse({ ...example, control: { privateChats: [dm] } }).success).toBe(false);
     });
