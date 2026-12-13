@@ -94,7 +94,7 @@ async function setup(options: Setup) {
     const trace = new DecisionTrace(clock);
     const store = options.store ?? new MemoryControlStore();
     const persona = { ...PERSONA, ignoreDirectAsks: 0, ...options.persona };
-    const adapter = new CliAdapter({ clock, selfName: persona.name });
+    const adapter = new CliAdapter({ clock, selfName: persona.name, aliases: persona.aliases });
     const gateQueue = [...(options.gates ?? [])];
     const gate = new FakeBackend(() => JSON.stringify(features({ addressedToMe: "yes", ...options.gate, ...gateQueue.shift() })));
     const extract = new FakeBackend(options.extract ?? (() => EMPTY_EXTRACTION));
@@ -360,11 +360,36 @@ describe("Runtime", () => {
         expect(trace.ofKind("send.sent")[0]?.detail).not.toHaveProperty("mention");
     });
 
-    it("can leave a direct question on read", async () => {
-        const { adapter, settle } = await setup({ persona: { ignoreDirectAsks: 1 } });
-        adapter.say("alice", "@小茜 在吗");
+    it.each(["@茜 在吗", "小茜你看这个", "AKANE 在吗"])(
+        "leaves the decision on '%s' to the reply model, even with an emoji available",
+        async (text) => {
+            const { adapter, reply, trace, settle } = await setup({
+                persona: { aliases: ["茜", "akane"], ignoreDirectAsks: 1, lowEffort: 1, talkativeness: 0 },
+                gate: { ...QUIET, quickReaction: "👍" },
+                reply: () => JSON.stringify({ shouldReply: false, messages: ["嗯"] }),
+            });
+            adapter.say("alice", text);
+            adapter.say("bob", "今天好冷");
+            await settle();
+            expect(trace.ofKind("gate.decision")[0]?.detail).toMatchObject({ probability: 1, addressed: true, requiresReplyModel: true });
+            expect(reply.calls).toHaveLength(1);
+            expect(reply.calls[0]?.volatile).not.toContain("[request]");
+            expect(trace.ofKind("reply.chose_silence")).toHaveLength(1);
+            expect(adapter.reactions).toEqual([]);
+            expect(adapter.sent).toEqual([]);
+        },
+    );
+
+    it("can still leave a private question without a ping or name on read", async () => {
+        const { adapter, reply, trace, settle } = await setup({
+            control: { groups: [{ platform: "cli", channelId: "private:alice", disclosed: true }] },
+            persona: { ignoreDirectAsks: 1 },
+            gate: QUIET,
+        });
+        adapter.say("alice", "在吗", "private:alice");
         await settle();
-        expect(adapter.sent).toEqual([]);
+        expect(trace.ofKind("gate.decision")[0]?.detail).toMatchObject({ probability: 0, addressed: true });
+        expect(reply.calls).toHaveLength(0);
     });
 
     it("tells the reply what to assume about other people's clocks", async () => {
@@ -1182,10 +1207,10 @@ describe("living like a person", () => {
             expect(state).not.toContain("秘密暗号");
         });
 
-        it("treats a stale question as less pressing", async () => {
+        it("treats a stale question without a ping or name as less pressing", async () => {
             const persona = { ...awakeAllDay, schedule: { sleep: { weekday: "01:00-20:00", weekend: "01:00-20:00" }, busy: [] } };
             const { adapter, trace, settle } = await setup({ routine: true, persona, startAt: wednesday + 2 * hour });
-            adapter.say("alice", "@小茜 在吗");
+            adapter.say("alice", "在吗");
             await settle(19 * hour);
             expect(trace.ofKind("gate.decision")[0]?.detail?.probability).toBeLessThan(0.5);
         });
@@ -1194,10 +1219,10 @@ describe("living like a person", () => {
     describe("ignoring", () => {
         it("won't ignore the same person twice in a row", async () => {
             const { adapter, trace, settle } = await setup({ persona: { ignoreDirectAsks: 1 } });
-            adapter.say("alice", "@小茜 在吗");
+            adapter.say("alice", "在吗");
             await settle();
             expect(adapter.sent).toEqual([]);
-            adapter.say("alice", "@小茜 在吗?");
+            adapter.say("alice", "在吗?");
             await settle();
             expect(adapter.sent).toHaveLength(1);
             expect(trace.ofKind("gate.decision")[1]?.detail).toMatchObject({ probability: 1 });
@@ -1205,10 +1230,10 @@ describe("living like a person", () => {
 
         it("can ignore again once enough time has passed", async () => {
             const { adapter, settle } = await setup({ persona: { ignoreDirectAsks: 1 } });
-            adapter.say("alice", "@小茜 在吗");
+            adapter.say("alice", "在吗");
             await settle();
             await settle(40 * minute);
-            adapter.say("alice", "@小茜 在吗?");
+            adapter.say("alice", "在吗?");
             await settle();
             expect(adapter.sent).toEqual([]);
         });
@@ -1520,7 +1545,7 @@ describe("senses", () => {
         it("doesn't search unless it's going to say something", async () => {
             const { search, queries } = searcher();
             const { adapter, settle } = await setup({ search, persona: { ...curious, ignoreDirectAsks: 1 }, gate: { lookUp: "x" } });
-            adapter.say("alice", "@小茜 hi");
+            adapter.say("alice", "hi");
             await settle();
             expect(queries).toEqual([]);
         });
@@ -1685,7 +1710,7 @@ describe("senses", () => {
             let reacted = 0;
             for (let seed = 0; seed < 12; seed++) {
                 const { adapter, settle } = await setup({ persona: { ignoreDirectAsks: 1 }, gate: { quickReaction: "👍" }, rngSeed: seed });
-                adapter.say("alice", "@小茜 在吗");
+                adapter.say("alice", "在吗");
                 await settle();
                 expect(adapter.sent).toEqual([]);
                 reacted += adapter.reactions.length;

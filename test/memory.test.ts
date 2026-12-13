@@ -8,7 +8,7 @@ import { dayState } from "../src/body/life.ts";
 import { adjustAffinity, currentRelationship, describeRelationship, updateRelationship } from "../src/body/relationships.ts";
 import { busyPeriod, isAsleep, localTime } from "../src/body/schedule.ts";
 import { People } from "../src/control/people.ts";
-import { decideToSpeak } from "../src/gate/policy.ts";
+import { decideToSpeak, NEUTRAL_CONTEXT } from "../src/gate/policy.ts";
 import { ManualClock } from "../src/lib/clock.ts";
 import { Rng } from "../src/lib/rng.ts";
 import { DecisionTrace } from "../src/lib/trace.ts";
@@ -788,21 +788,10 @@ describe("relationships", () => {
 
 describe("speaking under pressure", () => {
     const rng = () => new Rng(1);
-    const context = (overrides = {}) => ({
-        battery: 1,
-        joinFactor: 1,
-        affinity: 0,
-        staleMs: 0,
-        forceAnswer: false,
-        outOfDepth: false,
-        aimedElsewhere: false,
-        named: false,
-        followUp: false,
-        possibleFollowUp: false,
-        ...overrides,
-    });
-    const join = (overrides = {}) => decideToSpeak(features({ interest: 0.6 }), PERSONA, false, rng(), context(overrides)).probability;
-    const answer = (overrides = {}) => decideToSpeak(features(), PERSONA, true, rng(), context(overrides)).probability;
+    const join = (overrides = {}) =>
+        decideToSpeak(features({ interest: 0.6 }), PERSONA, false, rng(), { ...NEUTRAL_CONTEXT, ...overrides }).probability;
+    const answer = (overrides = {}) =>
+        decideToSpeak(features(), PERSONA, false, rng(), { ...NEUTRAL_CONTEXT, direct: true, ...overrides }).probability;
 
     it("joins in less when tired or the moment has passed", () => {
         expect(join({ battery: 0.1 })).toBeLessThan(join());

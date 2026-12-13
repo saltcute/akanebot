@@ -54,9 +54,10 @@ describe("assessCompetence", () => {
 describe("decideToSpeak", () => {
     const rng = () => new Rng(1);
 
-    it("answers direct asks unless it decides to ignore them", () => {
-        expect(decideToSpeak(features(), { ...PERSONA, ignoreDirectAsks: 0 }, true, rng()).speak).toBe(true);
-        expect(decideToSpeak(features(), { ...PERSONA, ignoreDirectAsks: 1 }, true, rng()).speak).toBe(false);
+    it("still rolls for a direct ask without a ping or name", () => {
+        const context = { ...NEUTRAL_CONTEXT, direct: true };
+        expect(decideToSpeak(features(), { ...PERSONA, ignoreDirectAsks: 0 }, false, rng(), context).speak).toBe(true);
+        expect(decideToSpeak(features(), { ...PERSONA, ignoreDirectAsks: 1 }, false, rng(), context).speak).toBe(false);
     });
 
     it("counts the model's judgment as being addressed too", () => {
@@ -130,12 +131,12 @@ describe("decideToSpeak", () => {
         expect(decideToSpeak(features({ interest: 0.2 }), PERSONA, false, rng()).probability).toBeLessThan(0.05);
     });
 
-    it("answers being named as if asked, whatever the model thought", () => {
-        const decision = decideToSpeak(features({ addressedToMe: "no" }), { ...PERSONA, ignoreDirectAsks: 0 }, false, rng(), {
-            ...NEUTRAL_CONTEXT,
-            named: true,
-        });
-        expect(decision).toMatchObject({ speak: true, addressed: true, followUp: false });
+    it("always takes a ping or her name to the reply model, however tired or late", () => {
+        const persona = { ...PERSONA, ignoreDirectAsks: 1, talkativeness: 0 };
+        const context = { ...NEUTRAL_CONTEXT, battery: 0, staleMs: 86_400_000 };
+        const expected = { speak: true, probability: 1, addressed: true, followUp: false, requiresReplyModel: true };
+        expect(decideToSpeak(features(), persona, true, rng(), context)).toMatchObject(expected);
+        expect(decideToSpeak(features(), persona, false, rng(), { ...context, named: true })).toMatchObject(expected);
     });
 
     it("usually picks up someone answering it, but less surely than a direct ask", () => {

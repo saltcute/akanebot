@@ -11,7 +11,7 @@ schedule:
 
 talkativeness: 0.05 # 0 = lurker，1 = never shuts up
 stubbornness: 0.7 # how rarely it concedes on matters of taste
-ignoreDirectAsks: 0.05 # chance of leaving a direct question on read
+ignoreDirectAsks: 0.05 # chance of leaving a direct question on read. Pings and her name always go to the reply model
 forgetfulness: 0.4 # higher = recalls less
 socialBattery: 550 # messages per day before it gets short with people
 maxCharsRead: 280 # skims anything longer
@@ -32,7 +32,7 @@ skills: # 1 = barely heard of it，3 = passed the course，5 = specialist
 slipRate: 0.25 # chance of a mistake when working something out at the edge of its skill
 maxCodeLines: 12 # never sends a snippet longer than this
 
-lowEffort: 0.05 # chance of just reacting with an emoji instead of writing something
+lowEffort: 0.05 # chance of just reacting with an emoji, unless she was pinged or named
 repeatRate: 0.65 # chance of joining in each time it reads two or more people repeating the same line
 reactions: # the only reactions she uses, listed per platform because QQ's set is much smaller
   discord: ["👍", "😭", "🤔", "👀", "💀", "🫡", "🥀", "🪉"]

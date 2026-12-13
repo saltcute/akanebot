@@ -5,7 +5,15 @@ import type { Persona } from "../persona/schema.ts";
 import { OWN_REACTION_PREFIX } from "../reply/prompt.ts";
 import type { GateFeatures } from "./features.ts";
 
-export type SpeakDecision = { speak: boolean; probability: number; addressed: boolean; followUp: boolean; possibleFollowUp: boolean };
+export type SpeakDecision = {
+    speak: boolean;
+    probability: number;
+    addressed: boolean;
+    followUp: boolean;
+    possibleFollowUp: boolean;
+    /** The reply model must see this read, so a quick reaction can't take its place. */
+    requiresReplyModel: boolean;
+};
 /** A line that came straight after one of hers. `sure` is false when it may well be meant for the room or for someone else. */
 export type FollowUp = { message: ChatMessage; sure: boolean };
 export type RepeatDecision = { repeat: boolean; probability: number };
@@ -25,6 +33,8 @@ export type SpeakContext = {
     outOfDepth: boolean;
     /** Every new message is meant for someone else. */
     aimedElsewhere: boolean;
+    /** The platform says someone addressed her, including a private message or a reply without a ping. */
+    direct: boolean;
     /** A new message calls the persona by name, which a person notices without being @-mentioned. */
     named: boolean;
     /** Someone is answering what the persona just said, without quoting it or @-mentioning her. */
@@ -43,6 +53,7 @@ export const NEUTRAL_CONTEXT: SpeakContext = {
     forceAnswer: false,
     outOfDepth: false,
     aimedElsewhere: false,
+    direct: false,
     named: false,
     followUp: false,
     possibleFollowUp: false,
@@ -156,7 +167,7 @@ export function overruleMisaddress(features: GateFeatures, newMessages: readonly
     return { ...features, addressedToMe: "no", affinityChange: 0 };
 }
 
-/** LLMs are poor at deciding whether to speak, so the model reports features and this rolls the dice. */
+/** Pings and names always get the reply model's judgment. Only an admin request requires it to answer. */
 export function decideToSpeak(
     features: GateFeatures,
     persona: Persona,
@@ -164,16 +175,17 @@ export function decideToSpeak(
     rng: Rng,
     context: SpeakContext = NEUTRAL_CONTEXT,
 ): SpeakDecision {
-    const addressed = context.forced === true || mentioned || features.addressedToMe === "yes" || context.named;
+    if (mentioned || context.named || context.forced) {
+        return { speak: true, probability: 1, addressed: true, followUp: false, possibleFollowUp: false, requiresReplyModel: true };
+    }
+    const addressed = context.direct || features.addressedToMe === "yes";
     const followUp = !addressed && context.followUp;
     const possibleFollowUp = !addressed && !followUp && context.possibleFollowUp;
     const factor = followUp ? FOLLOW_UP_FACTOR : possibleFollowUp ? POSSIBLE_FOLLOW_UP_FACTOR : 0;
-    const probability = context.forced
-        ? 1
-        : addressed
-          ? answerProbability(persona, context)
-          : Math.max(factor * answerProbability(persona, { ...context, forceAnswer: false }), joinProbability(features, persona, context));
-    return { speak: rng.chance(probability), probability, addressed, followUp, possibleFollowUp };
+    const probability = addressed
+        ? answerProbability(persona, context)
+        : Math.max(factor * answerProbability(persona, { ...context, forceAnswer: false }), joinProbability(features, persona, context));
+    return { speak: rng.chance(probability), probability, addressed, followUp, possibleFollowUp, requiresReplyModel: false };
 }
 
 /** Joining a chain needs no interest in the topic, but it still takes being around and having the energy. */

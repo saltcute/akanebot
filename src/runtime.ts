@@ -61,7 +61,6 @@ import type { SearchBackend } from "./llm/search.ts";
 import type { LoggedMessage, LogQuery, MemoryStats, MemoryStore, ReplyCaptureDraft, SavedImageQuery, SavedImageView } from "./memory/store.ts";
 import { type MemorySettings, MemorySystem } from "./memory/system.ts";
 import {
-    ADDRESSED_PRIORITY,
     ChannelPerception,
     forwardedImages,
     forwardHolds,
@@ -1085,10 +1084,11 @@ export class Runtime {
         const followedUp = findFollowUp(window, firstNewIndex, persona);
         // Someone who only might be answering her is treated as anyone else in the room, apart from the better odds.
         const forced = newMessages.findLast((message) => message.forced);
-        const asker = forced ?? newMessages.findLast(isAddressed) ?? namer ?? (followedUp?.sure ? followedUp.message : undefined) ?? newest;
+        const direct = newMessages.findLast(isAddressed);
+        const asker = forced ?? direct ?? namer ?? (followedUp?.sure ? followedUp.message : undefined) ?? newest;
         const askerKey = asker ? userKey(asker) : undefined;
         const store = this.memory.store;
-        const mentioned = lease.candidate.priority >= ADDRESSED_PRIORITY;
+        const mentioned = newMessages.some((message) => message.mentionsSelf);
         const ignoreKey = `${key}|${askerKey}`;
         const day = dayState(persona, now, this.vitals.moodSet());
         const battery = this.vitals.battery();
@@ -1101,6 +1101,7 @@ export class Runtime {
             forceAnswer: this.vitals.wasRecentlyIgnored(ignoreKey),
             outOfDepth: competence.mode === "out_of_depth",
             aimedElsewhere: allAimedElsewhere(newMessages, persona),
+            direct: direct !== undefined,
             named: namer !== undefined,
             followUp: followedUp?.sure === true,
             possibleFollowUp: followedUp?.sure === false,
@@ -1156,7 +1157,7 @@ export class Runtime {
             return;
         }
         this.vitals.noteAnswered(ignoreKey);
-        if (!forced && reaction && this.#reactionRng.chance(persona.lowEffort)) {
+        if (!decision.requiresReplyModel && reaction && this.#reactionRng.chance(persona.lowEffort)) {
             perception.settle(seenSeq);
             trace.record("reply.reaction_only", { channel: key, ...idField, detail: { reaction: reaction.label } });
             await react();
