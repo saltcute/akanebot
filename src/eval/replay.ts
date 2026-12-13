@@ -11,6 +11,13 @@ export const ORIGINAL = "original";
 
 const DAY_MS = 86_400_000;
 
+// Captures made before the reply decision have no instructions for it. Replay those with their original fields.
+const legacyReplySchema = replySchema.omit({ shouldReply: true });
+
+function schemaFor(output: unknown) {
+    return typeof output === "object" && output !== null && "shouldReply" in output ? replySchema : legacyReplySchema;
+}
+
 export type Reply = { messages: string[]; image?: number | undefined };
 
 /** One answer to a capture, from her or from a candidate. */
@@ -99,7 +106,7 @@ export async function runReplay(options: RunOptions): Promise<RunSummary> {
                 stable: capture.stable,
                 transcript: capture.transcript,
                 volatile: capture.volatile,
-                schema: replySchema,
+                schema: schemaFor(capture.output),
                 maxOutput: capture.maxOutput,
                 signal: new AbortController().signal,
             });
@@ -128,8 +135,9 @@ export async function runReplay(options: RunOptions): Promise<RunSummary> {
 }
 
 function toReply(output: unknown): Reply | undefined {
-    const parsed = replySchema.safeParse(output);
-    return parsed.success ? parsed.data : undefined;
+    const parsed = schemaFor(output).safeParse(output);
+    if (!parsed.success) return undefined;
+    return "shouldReply" in parsed.data && !parsed.data.shouldReply ? { messages: [] } : parsed.data;
 }
 
 /** Her own answer first, then each candidate's. */

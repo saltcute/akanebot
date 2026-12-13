@@ -66,9 +66,9 @@ const TALKING_TO_IT: Partial<GateFeatures> = { addressedToMe: "yes" };
 function asMessages(respond: FakeResponder): FakeResponder {
     return (request) => {
         const response = respond(request);
-        return typeof response === "string" && !/^\{"(messages|mood|replyingTo|affinityChange)"/.test(response)
-            ? JSON.stringify({ messages: [response] })
-            : response;
+        if (typeof response !== "string") return response;
+        const reply = response.startsWith("{") ? JSON.parse(response) : { messages: [response] };
+        return JSON.stringify({ shouldReply: true, ...reply });
     };
 }
 
@@ -447,6 +447,33 @@ describe("Runtime", () => {
         expect(trace.ofKind("reply.chose_silence")).toHaveLength(1);
     });
 
+    it("lets the reply model reject a mistaken address and treats the conversation as read", async () => {
+        const answers = [JSON.stringify({ shouldReply: false, messages: [] }), "在"];
+        const { adapter, reply, trace, settle } = await setup({
+            gates: [QUIET, TALKING_TO_IT, QUIET],
+            persona: { talkativeness: 0 },
+            reply: () => answers.shift() ?? "unexpected",
+        });
+        adapter.say("alice", "@bob 你在哪");
+        await settle();
+        adapter.say("bob", "我在图书馆，你呢");
+        await settle();
+        expect(trace.ofKind("gate.decision").at(-1)?.detail).toMatchObject({ speak: true, addressed: true });
+        expect(reply.calls).toHaveLength(1);
+        expect(chatLines(reply.calls[0]?.transcript)).toEqual(["alice (to bob): @bob 你在哪", "--- new ---", "bob: 我在图书馆，你呢"]);
+        expect(reply.calls[0]?.volatile).not.toContain("Someone is talking to you");
+        expect(reply.calls[0]?.volatile).not.toContain("a mention of you");
+        expect(adapter.sent).toEqual([]);
+        expect(trace.ofKind("reply.chose_silence")).toHaveLength(1);
+        expect(trace.ofKind("alert")).toEqual([]);
+
+        adapter.say("alice", "@小茜 在吗");
+        await settle();
+        expect(reply.calls[1]?.volatile).toContain("a mention of you or a reply to you on #1");
+        expect(chatLines(reply.calls[1]?.transcript).slice(-3)).toEqual(["bob: 我在图书馆，你呢", "--- new ---", "alice: @小茜 在吗"]);
+        expect(adapter.sent.map((message) => message.text)).toEqual(["在"]);
+    });
+
     it("does not react to the echo of its own message", async () => {
         const { adapter, gate, settle } = await setup({});
         adapter.say("alice", "hi");
@@ -716,6 +743,14 @@ describe("control plane", () => {
     });
 
     describe("do", () => {
+        it("keeps the admin's request compulsory even if the reply model would sit it out", async () => {
+            const { adapter, reply, settle } = await setup({ reply: () => JSON.stringify({ shouldReply: false, messages: ["喵"] }) });
+            adapter.say("admin", "/akanebot do 说喵");
+            await settle();
+            expect(reply.calls[0]?.volatile).toContain("Set shouldReply to true");
+            expect(sentTexts(adapter)).toEqual(["喵"]);
+        });
+
         it("has her answer the task as a request, whatever her mood, and shows her only the task", async () => {
             const { adapter, reply, trace, settle } = await setup({
                 persona: { ignoreDirectAsks: 1, lowEffort: 1 },
@@ -1182,7 +1217,7 @@ describe("living like a person", () => {
     describe("social battery", () => {
         it("gets short when tired, sending only one message and saying so to the model", async () => {
             const { adapter, reply, settle } = await setup({
-                reply: () => ({ kind: "ok", text: "", data: { messages: ["一", "二", "三"] }, usage: USAGE }),
+                reply: () => JSON.stringify({ messages: ["一", "二", "三"] }),
                 persona: { socialBattery: 8 },
                 startAt: wednesday + 12 * hour,
             });
@@ -1421,7 +1456,7 @@ describe("living like a person", () => {
         it("stops mid-reply if the body is called away", async () => {
             const { adapter, clock, runtime } = await setup({
                 pacing,
-                reply: () => ({ kind: "ok", text: "", data: { messages: ["一", "二"] }, usage: USAGE }),
+                reply: () => JSON.stringify({ messages: ["一", "二"] }),
             });
             adapter.say("alice", "hi");
             await clock.advance(1500);
@@ -2355,6 +2390,22 @@ describe("senses", () => {
             const inMind = { savedImages: { ...PERSONA.savedImages, useRate: 1 } };
             const picksFirst = () => JSON.stringify({ messages: ["草"], image: 1 });
 
+            it("sends neither words nor a picked picture when the reply model decides against joining in", async () => {
+                const memoryStore = new MemoryStore(":memory:");
+                memoryStore.saveImage(saved());
+                const { adapter, reply, trace, settle } = await setup({
+                    memoryStore,
+                    persona: inMind,
+                    reply: () => JSON.stringify({ shouldReply: false, messages: ["草"], image: 1 }),
+                });
+                adapter.say("alice", "我又挂科了");
+                await settle();
+                expect(reply.calls[0]?.transcript).toContain("<saved_images>");
+                expect(adapter.sent).toEqual([]);
+                expect(adapter.sentImages).toEqual([]);
+                expect(trace.ofKind("reply.chose_silence")).toHaveLength(1);
+            });
+
             it("shows what she has and sends the one she picks after her words", async () => {
                 const memoryStore = new MemoryStore(":memory:");
                 const id = memoryStore.saveImage(saved()) ?? 0;
@@ -2466,7 +2517,7 @@ describe("senses", () => {
                     adapter.say("alice", "小茜 发张猫图");
                     await settle();
                     expect(reply.calls[0]?.transcript).toContain("<saved_images>");
-                    expect(reply.calls[0]?.volatile).toContain("You were asked for a picture, and the ones in <saved_images> came to mind.");
+                    expect(reply.calls[0]?.volatile).toContain("If someone wants a picture from you and you decide to reply");
                     expect(adapter.sentImages).toHaveLength(1);
                     expect(trace.ofKind("image.offered").at(-1)?.detail).toMatchObject({ requested: true, chance: 1 });
                 });
@@ -2527,7 +2578,7 @@ describe("senses", () => {
                     await settle();
                     expect(reply.calls).toHaveLength(1);
                     expect(reply.calls[0]?.transcript).not.toContain("<saved_images>");
-                    expect(reply.calls[0]?.volatile).not.toContain("asked for a picture");
+                    expect(reply.calls[0]?.volatile).not.toContain("wants a picture from you");
                 });
             });
 

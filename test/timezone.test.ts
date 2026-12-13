@@ -6,7 +6,7 @@ import { PERSONA } from "./fixtures.ts";
 const TORONTO = { ...PERSONA, timezone: "America/Toronto" };
 
 function localTime(now: number): string {
-    return renderReplyState({ now, persona: TORONTO, competence: { mode: "casual", slip: false }, addressed: false }).split("\n")[0] ?? "";
+    return renderReplyState({ now, persona: TORONTO, competence: { mode: "casual", slip: false } }).split("\n")[0] ?? "";
 }
 
 describe("time zones", () => {

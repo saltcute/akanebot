@@ -107,6 +107,17 @@ describe("reply captures in the store", () => {
 });
 
 describe("runReplay", () => {
+    it("asks for a decision only when the original request did", async () => {
+        const store = new MemoryStore(":memory:");
+        const old = store.captureReply(draft());
+        const current = store.captureReply(draft({ messageId: "m2", output: { shouldReply: true, messages: ["嗯"] } }));
+        const { llm } = candidates({ a: () => JSON.stringify({ messages: ["在"] }) });
+        await runReplay({ store, llm, candidates: ["a"], prices: PRICES, clock: new ManualClock(), rng: new Rng(1), limit: 10, maxUsd: 1 });
+        const results = new Map(store.replayOutputs().map(({ captureId, result }) => [captureId, result]));
+        expect(results.get(old)).toBe("ok");
+        expect(results.get(current)).toBe("error");
+    });
+
     it("sends each capture unchanged to each candidate and keeps the answers", async () => {
         const store = new MemoryStore(":memory:");
         store.captureReply(draft());
@@ -171,6 +182,26 @@ describe("runReplay", () => {
 });
 
 describe("rating and reporting", () => {
+    it("rates a declined draft as silence and still reads answers captured before the decision field", () => {
+        const store = new MemoryStore(":memory:");
+        const captureId = store.captureReply(draft());
+        store.saveReplayOutput({
+            captureId,
+            candidate: "a",
+            model: "small",
+            result: "ok",
+            output: { shouldReply: false, messages: ["草"], image: 1 },
+            usage: USAGE,
+            latencyMs: 500,
+            ranAt: 0,
+        });
+        expect(nextPair({ store, rng: new Rng(1) })).toBeDefined();
+        expect(replayReport({ store, prices: PRICES }).entrants).toMatchObject([
+            { name: ORIGINAL, silent: 0, avgMessages: 1 },
+            { name: "a", silent: 1, avgMessages: 0 },
+        ]);
+    });
+
     function replayed() {
         const store = new MemoryStore(":memory:");
         for (let i = 0; i < 4; i++) {

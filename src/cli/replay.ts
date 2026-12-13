@@ -108,7 +108,7 @@ async function run(): Promise<void> {
     if (missing.length > 0) fail(`${missing.join(", ")} is not set. Put it in .env, pick other candidates with --only, or pass --fake.`);
     const unsupported = useFake ? [] : unsupportedOptions({ backends: config.backends, roles });
     if (unsupported.length > 0) fail(unsupported.join("\n"));
-    const fakeFactory: BackendFactory = () => new FakeBackend(() => JSON.stringify({ messages: ["（假的回复）"] }));
+    const fakeFactory: BackendFactory = () => new FakeBackend(() => JSON.stringify({ shouldReply: true, messages: ["（假的回复）"] }));
     const factories = useFake ? Object.fromEntries(Object.keys(BACKEND_FACTORIES).map((type) => [type, fakeFactory])) : BACKEND_FACTORIES;
     const llm = new LlmRegistry({ backends: config.backends, roles }, factories);
     const limit = numberOption("limit", 50);

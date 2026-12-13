@@ -1179,13 +1179,19 @@ export class Runtime {
         const requested = features.asksForPicture && decision.addressed;
         const offerState = { requested, mood: day.mood, affinity: speakContext.affinity, battery };
         const { offered, declined } = technical ? NO_OFFER : await this.#offerImages(channel, newMessages, now, offerState);
+        // Give her the platform's evidence, never the gate's guess about who is talking to her.
+        const replyNumbers = numberNewMessages(newMessages);
+        const notifications = newMessages
+            .filter((message) => !message.forced && (message.mentionsSelf || message.repliesToSelf))
+            .map((message) => `#${replyNumbers.get(message.messageId)}`);
         const situation = [
             ...day.notes,
             timezoneNote(channel.ref.platform, now),
+            ...(notifications.length ? [`The chat app shows a mention of you or a reply to you on ${notifications.join(", ")}.`] : []),
             ...(lowBattery ? ["You've been chatting all day and are running out of energy for it. Keep it very short."] : []),
             ...lateReplyNote(asker && talkedTo ? now - asker.sentAt : 0),
             ...(lookup ? ["You just looked this up online and only half get it."] : []),
-            ...(searchAsked && !lookup ? ["You were asked to look something up online, but you couldn't just now. Don't pretend you did."] : []),
+            ...(searchAsked && !lookup ? ["If someone wanted you to search online, you couldn't just now. Don't pretend you did."] : []),
             ...(requested && !technical ? [pictureRequestNote(declined)] : []),
             ...(forced ? [forcedNote(persona)] : []),
             ...(explicit ? [EXPLICIT_NOTE] : []),
@@ -1193,10 +1199,9 @@ export class Runtime {
         const role = explicit ? "explicit" : technical ? "technical" : "reply";
         const pictures = llm.canSee(role) ? choosePictures(window, firstNewIndex, features.aboutPicture, this.#options.picturesPerReply ?? 0) : [];
         const context = `${renderPeople(people)}${memories}${lookup}${renderSavedImages(offered)}`;
-        const volatile = renderReplyState({ now, persona, competence, addressed: talkedTo, situation });
+        const volatile = renderReplyState({ now, persona, competence, situation });
         const stable = renderReplyInstructions(persona, chatKind(channel.ref));
         const fetched = await Promise.all(pictures.map(({ image }) => this.#fetched(channel.ref.platform, image)));
-        const replyNumbers = numberNewMessages(newMessages);
         const replyTranscript = renderTranscript(window, persona, firstNewIndex, new Map(), replyNumbers);
         const write = (shown: readonly ShownPicture[]) => {
             const numbers = new Map(shown.map((picture) => [picture.messageId, picture.number]));
@@ -1240,6 +1245,7 @@ export class Runtime {
             const answered = result.data.replyingTo === undefined ? undefined : answeredMessage(result.data.replyingTo, newMessages);
             feeling.reply = { change: result.data.affinityChange, user: answered ? userKey(answered) : askerKey };
         }
+        const shouldReply = forced !== undefined || result.data.shouldReply;
         if (this.#options.captureReplies) {
             this.#captureReply(key, messageId, window, {
                 role,
@@ -1248,15 +1254,15 @@ export class Runtime {
                 volatile,
                 maxOutput: technical ? TECHNICAL_MAX_OUTPUT : REPLY_MAX_OUTPUT,
                 sawPictures,
-                output: result.data,
+                output: { ...result.data, shouldReply },
                 usage: result.usage,
                 memories: recalled.map(({ memory }) => memory.id),
                 images: offered.map(({ id }) => id),
             });
         }
 
-        const bursts = toBursts(result.data.messages, lowBattery ? 1 : undefined);
-        const picked = offered.find(({ number }) => number === result.data?.image);
+        const bursts = shouldReply ? toBursts(result.data.messages, lowBattery ? 1 : undefined) : [];
+        const picked = shouldReply ? offered.find(({ number }) => number === result.data?.image) : undefined;
         if (bursts.length === 0 && !picked) {
             perception.settle(seenSeq);
             trace.record("reply.chose_silence", { channel: key, ...idField });
@@ -1770,12 +1776,12 @@ function lateReplyNote(ageMs: number): string[] {
 /** She has to be told when none are coming, or she'd promise a picture she has no way to post. */
 function pictureRequestNote(declined: Declined | undefined): string {
     if (declined === "unwilling") {
-        return "You were asked for a picture, but you can't be bothered to dig one up right now. You aren't sending one, so don't act as if you did.";
+        return "If someone wants a picture from you, you can't be bothered to dig one up right now. You aren't sending one, so don't act as if you did.";
     }
     if (declined === "nothing") {
-        return "You were asked for a picture, but you have nothing saved that you could post here right now. You aren't sending one, so don't act as if you did.";
+        return "If someone wants a picture from you, you have nothing saved that you could post here right now. You aren't sending one, so don't act as if you did.";
     }
-    return "You were asked for a picture, and the ones in <saved_images> came to mind. Send one if it's close to what they asked for.";
+    return "If someone wants a picture from you and you decide to reply, send one from <saved_images> if it's close to what they asked for.";
 }
 
 function describeFailure(result: { kind: string; detail?: string; category?: string; explanation?: string }): Record<string, unknown> {

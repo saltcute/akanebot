@@ -16,7 +16,7 @@ import type { Usage } from "../src/llm/backend.ts";
 import { MemoryStore } from "../src/memory/store.ts";
 import { loadPersona, parsePersona } from "../src/persona/loader.ts";
 import { exceedsCodeLimit, toBursts } from "../src/reply/bursts.ts";
-import { renderReplyInstructions, renderTranscript } from "../src/reply/prompt.ts";
+import { renderReplyInstructions, renderTranscript, replySchema } from "../src/reply/prompt.ts";
 import { features, PERSONA } from "./fixtures.ts";
 
 describe("assessCompetence", () => {
@@ -393,6 +393,17 @@ describe("private chats in config", () => {
 });
 
 describe("renderReplyInstructions", () => {
+    it("requires the reply decision before any text or picture", () => {
+        const schema = z.toJSONSchema(replySchema);
+        expect(Object.keys(schema.properties ?? {})[0]).toBe("shouldReply");
+        expect(replySchema.safeParse({ messages: ["hi"] }).success).toBe(false);
+        expect(replySchema.safeParse({ shouldReply: false, messages: [] }).success).toBe(true);
+        const instructions = renderReplyInstructions(PERSONA);
+        expect(instructions).toContain("read the whole <chat> and set shouldReply first");
+        expect(instructions).toContain("Stay out of exchanges between other people");
+        expect(renderReplyInstructions(PERSONA, "private")).not.toContain("Stay out of exchanges between other people");
+    });
+
     it("restricts the relationship to online friends, whatever the persona file says", () => {
         const instructions = renderReplyInstructions({ ...PERSONA, prose: "We all live together and hang out every day." });
         expect(instructions).toContain("only online");

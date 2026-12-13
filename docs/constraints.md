@@ -2,6 +2,8 @@
 
 Every setting in the persona file, and whether code acts on it yet. "Validated" means the value is checked when the file loads but nothing uses it so far.
 
+`talkativeness` and `ignoreDirectAsks` affect the gate's first decision. When the gate lets a message through for a written reply, the reply model reads the conversation and decides whether to speak before drafting anything. It can stay silent even if the gate thinks someone addressed it. An admin's `/akanebot do` request still requires an answer.
+
 | Knob | Controls | Status |
 |---|---|---|
 | `name`, `aliases` | Who counts as being addressed | Active |

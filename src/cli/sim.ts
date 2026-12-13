@@ -79,7 +79,7 @@ const fakeFactory: BackendFactory = (_config, model) =>
             return JSON.stringify({ description: "(a picture)", reactionImage: false, sensitive: false, explicit: false, appeal: 0, useFor: "" });
         if (model === "scripted-extract") return JSON.stringify({ summary: "", importance: 0, emotion: 0, memories: [] });
         if (model === "scripted-consolidate") return JSON.stringify({ replaced: [] });
-        if (model !== "scripted-gate") return JSON.stringify({ messages: [rng.pick(CANNED_REPLIES)] });
+        if (model !== "scripted-gate") return JSON.stringify({ shouldReply: true, messages: [rng.pick(CANNED_REPLIES)] });
         return CANNED_GATE;
     });
 const llm = useFake
