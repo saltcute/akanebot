@@ -1219,7 +1219,14 @@ export class Runtime {
             receiveContext && asker && number && !forced && !features.isExplicit && !features.highStakes
                 ? this.#recent.select(asker, number, clock.now(), persona.maxCharsRead)
                 : undefined;
-        if (recent) trace.record("reply.context", { channel: key, ...idField, detail: { groups: recent.groups, lines: recent.sources.length } });
+        if (recent) {
+            const { groups, privateChats, sources } = recent;
+            trace.record("reply.context", {
+                channel: key,
+                ...idField,
+                detail: { groups, ...(privateChats ? { privateChats } : {}), lines: sources.length },
+            });
+        }
         const context = `${renderPeople(people)}${memories}${lookup}${renderSavedImages(offered)}${recent?.block ?? ""}`;
         // A source can disappear while the request is in flight or while she types.
         const lostContext = () => {

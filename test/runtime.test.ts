@@ -3151,6 +3151,59 @@ describe("opening links", () => {
     });
 });
 
+describe("recent conversation between linked private chats", () => {
+    const people = new People([{ name: "alice", ids: ["cli:alice", "cli:alt"] }]);
+    const control = {
+        groups: ["private:alice", "private:alt"].map((channelId) => ({ platform: "cli" as const, channelId, disclosed: true, shareMemory: false })),
+    };
+    const options = { control, people, captureReplies: true, gate: { speakerLines: [1] } };
+
+    it("continues a private conversation on another account without pools and keeps the excerpt out of the gate and local log", async () => {
+        const { adapter, gate, reply, trace, memoryStore, settle } = await setup(options);
+        const id = adapter.say("alice", "我在学钢琴", "private:alice");
+        await settle();
+        adapter.say("alt", "已经会弹一首了", "private:alt");
+        await settle();
+        expect(gate.calls[0]?.stable).toContain("another private chat with this same person");
+        expect(gate.calls[0]?.transcript).toContain("#1 alice");
+        expect(gate.calls[1]?.transcript).not.toContain("钢琴");
+        expect(reply.calls[1]?.transcript).toContain("Another private chat with A\n(0 min ago) A: 我在学钢琴");
+        expect(chatLines(reply.calls[1]?.transcript)).toEqual(["alt: 已经会弹一首了"]);
+        expect(trace.ofKind("reply.context")[0]?.detail).toEqual({ groups: 0, privateChats: 1, lines: 1 });
+        expect(memoryStore.openSegment("cli:private:alt").map((message) => message.text)).toEqual(["已经会弹一首了", "哈哈"]);
+        expect(memoryStore.replyCaptures()).toHaveLength(2);
+        adapter.remove([id], "private:alice");
+        expect(memoryStore.replyCaptures()).toEqual([]);
+        adapter.say("alice", "还在练", "private:alice");
+        await settle();
+        expect(reply.calls[2]?.transcript).toContain("A: 已经会弹一首了");
+        expect(reply.calls[2]?.transcript).not.toContain("钢琴");
+    });
+
+    it.each(["edit", "opt-out"] as const)("drops a linked draft and its capture on source %s", async (action) => {
+        let change = () => {};
+        const { adapter, reply, memoryStore, runtime, trace, settle } = await setup({
+            ...options,
+            reply: () => {
+                change();
+                return "是吗";
+            },
+        });
+        const id = adapter.say("alt", "在学吉他", "private:alt");
+        await settle();
+        change = () => {
+            if (action === "edit") adapter.revise(id, "改过了");
+            else runtime.optOutPerson("cli:alice");
+        };
+        adapter.say("alice", "好难啊", "private:alice");
+        await settle();
+        expect(reply.calls[1]?.transcript).toContain("A: 在学吉他");
+        expect(trace.ofKind("reply.abandoned")[0]?.detail).toMatchObject({ contextChanged: true });
+        expect(adapter.sent.map((sent) => sent.channelId)).toEqual(["private:alt"]);
+        expect(memoryStore.replyCaptures()).toEqual([]);
+    });
+});
+
 describe("recent conversation from connected groups", () => {
     const group = (channelId: string, contextPool: string | string[] = "friends") => ({
         platform: "cli" as const,

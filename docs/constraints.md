@@ -33,13 +33,31 @@ For other messages, `talkativeness` and `ignoreDirectAsks` affect the gate's fir
 | `savedImages.maxKept` | How many it holds at most. Past this, what it has never sent and likes least is deleted | Active |
 | `reactions` | The only reactions it uses, per platform. `discord` lists emoji; `qq` maps each name to a QQ `emoji_id`, either a face ID or a decimal code point | Active |
 
+## Recent context between linked private chats
+
+When one person switches accounts, Akane can follow what they were saying in private. List each account in `control.privateChats` with `disclosed: true` and put their account IDs together in one `people` entry. After a restart, this works automatically across platforms and between accounts on the same platform. Matching display names or aliases never link accounts.
+
+```yaml
+control:
+  privateChats:
+    - { platform: discord, userId: "123", disclosed: true }
+    - { platform: qq, userId: "456", disclosed: true }
+people:
+  - name: Example
+    ids: ["discord:123", "qq:456"]
+```
+
+For each of the person's other private chats, Akane considers the last 20 messages she attended within the past hour. Only the person's own eligible lines can appear as background in a private reply. Akane's replies, unread lines, sensitive content and requests for secrecy stay out. Only live messages approved by the gate qualify. Restarting clears those approvals.
+
+This works with `shareMemory: false` and no `contextPool`. Private excerpts never go to groups or other people. Each private chat keeps its own group pool settings, so giving one account access to a group leaves the others unchanged.
+
 ## Recent group context
 
 Set `contextPool` under each participating group in `control.groups` in `config.yaml` and restart. Use a single label such as `contextPool: friends` or a list such as `contextPool: [friends, university]`. The latter group can share recent context with both circles. A friends-only group and a university-only group still cannot see each other's excerpts. Each source counts once even if several labels match.
 
-Omitting `contextPool` keeps this off. Every participating chat must have `disclosed: true`. A group with `shareMemory: false` can neither supply nor receive excerpts.
+Omitting `contextPool` keeps group context off. Every participating chat must have `disclosed: true`. A group with `shareMemory: false` can neither supply nor receive excerpts.
 
-To let Akane follow a group conversation into a private chat, set `contextPool` on that person's entry in `control.privateChats`. The same labels and per-person rules apply. **Private chats only receive excerpts.** Their messages never supply recent context to groups or other private chats, even across linked accounts. You can leave the private chat's `shareMemory` at its default of `false`. Adding a pool leaves long-term memory and picture sharing unchanged.
+To let Akane follow a group conversation into a private chat, set `contextPool` on that account's entry in `control.privateChats`. The same labels and per-person rules apply. You can leave the private chat's `shareMemory` at its default of `false`. Adding a pool leaves long-term memory and picture sharing unchanged.
 
 **Only connect groups whose members are comfortable with this.** The reply model sees actual chat text. Filtering and a check for copied phrases reduce the risk of disclosure, but the models can misclassify a line or paraphrase something from another group. To keep other people's comments out of a private reply, use a dedicated pool with `speakerOnly` as in the example below.
 
@@ -84,4 +102,6 @@ If the model explicitly chooses a different person after seeing recent context, 
 
 Each qualifying group must contain an eligible line from the person Akane is answering. All modes keep the same privacy checks. Personal remarks are eligible only for the matching speaker. In `filtered` and `full`, other participants can contribute anonymous, impersonal comments. These controls govern what Akane sees when answering someone. Everyone in the current group can still read a posted reply. There is no extra model call.
 
-Pictures, forwards, quotes, links, commands and requests for secrecy stay out. No recent context goes into an explicit or high-stakes reply or an admin task. Only the current chat can supply reply targets and pings. The `reply.context` trace reports the number of groups and lines used. With `replay.capture` on, the saved request includes the excerpt and is deleted with any source message or participant, including on edits and opt-outs.
+## Safeguards for all recent context
+
+Pictures, forwards, quotes, links, commands and requests for secrecy stay out. No recent context goes into an explicit or high-stakes reply or an admin task. Only the current chat can supply reply targets and pings. The `reply.context` trace reports the number of groups, linked private chats and lines used. With `replay.capture` on, the saved request includes the excerpt and is deleted with any source message or participant, including on edits and opt-outs.

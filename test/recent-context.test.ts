@@ -41,6 +41,8 @@ function setup(people = new People(), fallback: ContextPoolDefault = "filtered")
         group("overlap", ["school", "friends", "friends"]),
         { ...group("private:alice"), shareMemory: false },
         { ...group("private:alt", ["friends", "school"]), shareMemory: true },
+        { ...group("private:desktop"), platform: "discord" as const, contextPool: undefined, shareMemory: false },
+        group("private:bob"),
         { ...group("private:unlisted"), disclosed: false },
         { ...group("private:ordinary"), contextPool: undefined, shareMemory: true },
         { ...group("walled"), shareMemory: false },
@@ -151,18 +153,60 @@ describe("private chats receiving group context", () => {
         expect(select(line("private:alice", "music", "alt"))).toBeUndefined();
     });
 
-    it("never takes excerpts from private chats, even with shared memory and a matching speaker", () => {
+    it("keeps private lines out of groups and other people's chats despite matching pools and display names", () => {
         const { add, select } = setup(people);
         add([line("private:alice", "piano")]);
-        add([line("private:alt", "guitar", "alt")]);
+        const guitar = line("private:alt", "guitar", "alt");
+        add([guitar], { publicLines: [1] });
         expect(select()).toBeUndefined();
-        expect(select(line("private:alice", "music"))).toBeUndefined();
+        expect(select(line("private:bob", "music", "bob"))).toBeUndefined();
+        expect(select(line("private:alice", "music"))?.sources).toEqual([guitar]);
     });
 
     it.each(["unlisted", "ordinary"])("requires disclosure and an explicit pool for private:%s", (id) => {
         const { add, select } = setup();
         add([line("one", "piano", id)]);
         expect(select(line(`private:${id}`, "music", id))).toBeUndefined();
+    });
+});
+
+describe("private chats linked by person", () => {
+    const people = new People([{ name: "alice", ids: ["qq:alice", "qq:alt", "discord:desktop", "qq:unlisted"] }]);
+    const desktop = (text: string): ChatMessage => ({ ...line("private:desktop", text, "desktop"), platform: "discord" });
+
+    it("shares eligible lines both ways across platforms without inheriting another account's group pools", () => {
+        const { add, select, recent } = setup(people);
+        expect(recent.isSource("discord:private:desktop")).toBe(true);
+        expect(recent.canReceive("discord:private:desktop")).toBe(true);
+        expect(recent.isSource("qq:private:bob")).toBe(false);
+        const piano = line("private:alice", "I play piano");
+        const drums = line("private:alt", "drums", "alt");
+        const theory = line("one", "music theory");
+        add([piano]);
+        add([drums]);
+        add([theory]);
+        add([line("private:unlisted", "undisclosed", "unlisted")]);
+        const first = select(desktop("music"));
+        expect(first).toMatchObject({ groups: 0, privateChats: 2, sources: [piano, drums] });
+        expect(first?.block).toContain("Another private chat with A");
+        expect(first?.block).not.toMatch(/Another group|Other:|discord|desktop|qq|alice|alt|same name/);
+        const jazz = desktop("I like jazz");
+        add([jazz]);
+        expect(select(line("private:alice", "music"))).toMatchObject({ groups: 1, privateChats: 2, sources: [theory, drums, jazz] });
+        expect(select(line("private:unlisted", "music", "unlisted"))).toBeUndefined();
+    });
+
+    it("ignores group pool defaults and rejects mismatched senders, stale lines and unsafe or unapproved text", () => {
+        const { add, select } = setup(people, "none");
+        const own = (text: string) => line("private:alice", text);
+        const music = own("I play piano");
+        add([music, own("my password"), own("unapproved"), line("private:alice", "yesterday", "alice", 61)], { speakerLines: [1, 2, 4] });
+        add([line("private:alice", "wrong account", "alt"), line("private:alice", "stranger", "bob")], { publicLines: [1, 2] });
+        add([own("explicit")], { speakerLines: [1], isExplicit: true });
+        add([own("high stakes")], { speakerLines: [1], highStakes: true });
+        expect(select(desktop("music"))?.sources).toEqual([music]);
+        add([own("keep it secret")]);
+        expect(select(desktop("music"))).toBeUndefined();
     });
 });
 

@@ -60,7 +60,7 @@ const SHOWN_KEYS: Readonly<Record<string, readonly string[]>> = {
     "message.revised": ["edited"],
     "reaction.seen": ["noted", "removed"],
     "reply.abandoned": ["overtakenBy", "repeat", "contextChanged"],
-    "reply.context": ["groups", "lines"],
+    "reply.context": ["groups", "privateChats", "lines"],
     "reply.pictures": ["shown", "result"],
     "reply.silent": ["result", "category"],
     "routine.change": ["activity", "present"],

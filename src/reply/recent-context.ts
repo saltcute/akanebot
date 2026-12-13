@@ -1,4 +1,4 @@
-import { type ChannelRef, type ChatMessage, channelKey, chatKind, privatePartnerKey } from "../adapters/types.ts";
+import { type ChannelRef, type ChatMessage, channelKey, privatePartnerKey } from "../adapters/types.ts";
 import type { ContextPoolDefault, ContextPoolDefaults, People } from "../control/people.ts";
 import { userKey } from "../control/state.ts";
 import type { GateFeatures } from "../gate/features.ts";
@@ -21,6 +21,7 @@ export type RecentContext = {
     block: string;
     sources: ChatMessage[];
     groups: number;
+    privateChats: number;
     samePerson: (message: ChatMessage) => boolean;
     valid: () => boolean;
 };
@@ -68,8 +69,9 @@ export function copiesExcerpt(recent: RecentContext, bursts: readonly string[], 
 /** The gate only nominates numbered lines. An approval belongs to that version of a message in its live window.
  * No copies of chat text, no restored approvals after restart, and no way to discover a message from the raw log. */
 export class RecentConversations {
-    #sources = new Map<string, readonly string[]>();
-    #destinations = new Map<string, readonly string[]>();
+    #groupSources = new Map<string, readonly string[]>();
+    #pools = new Map<string, readonly string[]>();
+    #linkedChats = new Map<string, ReadonlySet<string>>();
     #read = new WeakMap<ChatMessage, Scope>();
     #people: People;
     #window: (key: string) => readonly ChatMessage[];
@@ -87,27 +89,35 @@ export class RecentConversations {
         this.#window = window;
         this.#fallback = fallback;
         this.#defaults = defaults;
+        const privateByPerson = new Map<string, Set<string>>();
         for (const chat of groups) {
-            if (!chat.disclosed || !chat.contextPool) continue;
+            if (!chat.disclosed) continue;
+            const key = channelKey(chat);
+            const partner = privatePartnerKey(key);
+            if (partner !== undefined) {
+                const person = people.personOf(partner);
+                privateByPerson.set(person, (privateByPerson.get(person) ?? new Set()).add(key));
+            } else if (chat.shareMemory === false) continue;
+            if (!chat.contextPool) continue;
             const labels = typeof chat.contextPool === "string" ? [chat.contextPool] : chat.contextPool;
             const pools = labels.map((label) => label.trim()).filter(Boolean);
             if (!pools.length) continue;
-            const key = channelKey(chat);
-            // Private chats can opt in to receiving excerpts while keeping their memory wall intact.
-            if (chatKind(chat) === "group") {
-                if (chat.shareMemory === false) continue;
-                this.#sources.set(key, pools);
-            }
-            this.#destinations.set(key, pools);
+            if (partner === undefined) this.#groupSources.set(key, pools);
+            this.#pools.set(key, pools);
+        }
+        // Private messages follow the person only between their disclosed chats. Pools never grant access to them.
+        for (const chats of privateByPerson.values()) {
+            if (chats.size < 2) continue;
+            for (const key of chats) this.#linkedChats.set(key, chats);
         }
     }
 
     isSource(key: string): boolean {
-        return this.#sources.has(key);
+        return this.#groupSources.has(key) || this.#linkedChats.has(key);
     }
 
     canReceive(key: string): boolean {
-        return this.#destinations.has(key);
+        return this.#pools.has(key) || this.#linkedChats.has(key);
     }
 
     record(window: readonly ChatMessage[], numbered: readonly ChatMessage[], features: GateFeatures, maxChars: number): void {
@@ -172,33 +182,45 @@ export class RecentConversations {
 
     select(asker: ChatMessage, number: number, now: number, maxChars: number): RecentContext | undefined {
         const here = channelKey(asker);
-        const pools = this.#destinations.get(here);
-        if (!pools || asker.sender.isBot || !this.#window(here).includes(asker)) return undefined;
+        const pools = this.#pools.get(here);
+        const linked = this.#linkedChats.get(here);
+        if ((!pools && !linked) || asker.sender.isBot || !this.#window(here).includes(asker)) return undefined;
         const account = userKey(asker);
         const partner = privatePartnerKey(here);
         if (partner !== undefined && partner !== account) return undefined;
         const person = this.#people.personOf(account);
         const samePerson = (line: ChatMessage) => this.#people.personOf(userKey(line)) === person;
-        const query = tokens(asker.text.slice(0, maxChars));
         const candidates: Excerpt[] = [];
-        const windows: ChatMessage[][] = [];
-        // Compare each source group directly with this chat, once even if several labels match.
-        for (const [key, otherPools] of this.#sources) {
-            if (key === here) continue;
-            const shared = pools.filter((pool) => otherPools.includes(pool));
-            const mode = this.#people.contextMode(account, shared, this.#fallback, this.#defaults);
-            if (mode === "none") continue;
-            const recent = this.#eligibleWindow(key, samePerson, now);
-            if (mode === "full" || mode === "speakerOnly") {
-                const lines = recent.filter((line) => line !== undefined);
-                const own = lines.filter(samePerson);
-                if (own.length) windows.push(mode === "speakerOnly" ? own : lines);
-                continue;
+        const windows: { privateChat: boolean; lines: ChatMessage[] }[] = [];
+        if (pools) {
+            const query = tokens(asker.text.slice(0, maxChars));
+            // Compare each source group directly with this chat, once even if several labels match.
+            for (const [key, otherPools] of this.#groupSources) {
+                if (key === here) continue;
+                const shared = pools.filter((pool) => otherPools.includes(pool));
+                const mode = this.#people.contextMode(account, shared, this.#fallback, this.#defaults);
+                if (mode === "none") continue;
+                const recent = this.#eligibleWindow(key, samePerson, now);
+                if (mode === "filtered") {
+                    const best = this.#best(recent, samePerson, query, now);
+                    if (best) candidates.push(best);
+                } else {
+                    const lines = recent.filter((line) => line !== undefined);
+                    const own = lines.filter(samePerson);
+                    if (own.length) windows.push({ privateChat: false, lines: mode === "speakerOnly" ? own : lines });
+                }
             }
-            const best = this.#best(recent, samePerson, query, now);
-            if (best) candidates.push(best);
+            candidates.sort((a, b) => b.score - a.score);
         }
-        candidates.sort((a, b) => b.score - a.score);
+        // Even an impersonal line must have been written by the account that owns the other private chat.
+        for (const key of linked ?? []) {
+            if (key === here) continue;
+            const otherAccount = privatePartnerKey(key);
+            const lines = this.#eligibleWindow(key, samePerson, now).filter(
+                (line): line is ChatMessage => line !== undefined && userKey(line) === otherAccount && samePerson(line),
+            );
+            if (lines.length) windows.push({ privateChat: true, lines });
+        }
 
         const open = `<elsewhere>\nA wrote new message ${number} here.\n`;
         const close = "</elsewhere>\n";
@@ -224,14 +246,16 @@ export class RecentConversations {
             if (groups === MAX_FILTERED_GROUPS) break;
         }
         // Full and speaker-only windows can span the hour. Date each line outside the filtered excerpt budget.
-        for (const lines of windows) {
-            block += "Another group\n";
+        let privateChats = 0;
+        for (const { privateChat, lines } of windows) {
+            block += privateChat ? "Another private chat with A\n" : "Another group\n";
             for (const line of lines) block += `(${age(line)}) ${renderLine(line)}`;
             sources.push(...lines);
-            groups++;
+            if (privateChat) privateChats++;
+            else groups++;
         }
         if (sources.length === 0) return undefined;
         const valid = () => [asker, ...sources].every((line) => this.#window(channelKey(line)).includes(line));
-        return { block: block + close, sources, groups, samePerson, valid };
+        return { block: block + close, sources, groups, privateChats, samePerson, valid };
     }
 }

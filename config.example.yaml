@@ -79,18 +79,21 @@ control:
   #  - { platform: qq, channelId: "444444444", disclosed: true, contextPool: [university, personal] }
   # shadow on a group overrides the top-level setting, so she can talk in one group while only watching another.
   #  - { platform: discord, channelId: "555555555", disclosed: true, shadow: false }
-  # Private chats she answers, one per person, by their account ID. Anyone not listed is ignored in private.
+  # Private chats she answers, one per account. Anyone not listed is ignored in private.
   # disclosed: true means they know she's an AI persona. She knows it's a private chat, and treats everything there as said to her.
   # shareMemory is false by default, keeping private memories separate from general group memories.
   # Whatever she remembers about the person themselves comes up regardless, from any group, even a walled one.
-  # Set contextPool to receive recent excerpts from matching groups, even with shareMemory off.
-  # Private chats never supply excerpts to groups or other private chats. Omit contextPool to keep this off.
+  # Accounts linked under people automatically share that person's eligible recent messages between their
+  # disclosed private chats, even across platforms. No pool or shared memory is needed.
+  # Set contextPool to also receive recent excerpts from matching groups. Each account chooses its own pools.
+  # Private messages never supply excerpts to groups or to another person's private chat.
   # QQ needs the bot account to be friends with them. Discord needs them to share a server with the bot.
   privateChats: []
   #  - { platform: qq, userId: "123456789", disclosed: true }
   #  - { platform: discord, userId: "123456789", disclosed: true, shadow: false }
-  # With the pool defaults and Example below, this private chat can use only Example's own eligible group lines.
+  # With Example below, these chats share private context. Only QQ receives group context from personal.
   #  - { platform: qq, userId: "987654321", disclosed: true, contextPool: personal }
+  #  - { platform: discord, userId: "987654321", disclosed: true }
 
 # Links one person's accounts, and says how she knows them. Keep real IDs in your own config.yaml, which git ignores.
 # The same account in two groups is already one person, so list someone only to link platforms or add a note.
@@ -100,7 +103,7 @@ control:
 # explicit: true marks an adult who wants explicit chat with her. Explicit chat goes to the explicit role only while everyone talking is marked,
 # and nobody else ever reaches it. Leave it off for anyone you aren't sure of.
 # Opting out or being forgotten covers all of a person's accounts. Admin rights stay per account.
-# contextPools overrides the defaults when she replies to this person. Only labels shared by the source group and current chat count.
+# contextPools overrides group context defaults for this person. Only labels shared by the source group and current chat count.
 # none skips recent context. filtered selects short excerpts. full includes all eligible lines from the last 20
 # messages within an hour per matching group. speakerOnly includes only eligible lines by this person's accounts.
 # With the example above, Example gets full context inside each circle and only their own lines across circles.
