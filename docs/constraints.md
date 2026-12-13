@@ -39,10 +39,35 @@ Set `contextPool` under each participating group in `control.groups` in `config.
 
 Omitting `contextPool` keeps this off. Both groups must be disclosed and allow memory sharing. A private chat can never take part. This setting leaves the existing rules for long-term memories and pictures unchanged.
 
-**Only connect groups whose members are comfortable with this.** The reply model sees short excerpts of actual chat. Filtering and a check for copied phrases reduce the risk of disclosure, but the models can misclassify a line or paraphrase something from another group.
+**Only connect groups whose members are comfortable with this.** The reply model sees actual chat text. Filtering and a check for copied phrases reduce the risk of disclosure, but the models can misclassify a line or paraphrase something from another group.
 
 When someone speaks, Akane looks for the same person among the last 20 messages she attended in each connected group, within the past hour. Accounts match through `people`, never by nickname. Only messages still in the live window can qualify. Restarting clears eligibility. The gate marks potentially suitable lines during its usual call. A missing judgment leaves the line in its group.
 
-The reply model gets at most two exchanges ranked by topic overlap and recency. Each can include up to two adjacent lines on either side of the speaker, within five minutes. Personal remarks are eligible only for the matching speaker. Other participants can contribute anonymous, impersonal comments. The whole block is capped at 500 UTF-8 bytes to stay conservatively within 500 tokens across byte-based tokenizers. There is no extra model call.
+### Per-person settings
+
+Set `control.contextPoolDefault` to `filtered` (the default) or `none`. A person's `contextPools` rules apply across their linked accounts when Akane is responding to them. To give just one person access to recent context, set the default to `none` and add a rule for that person.
+
+```yaml
+control:
+  contextPoolDefault: none
+  groups:
+    - { platform: discord, channelId: "111", disclosed: true, contextPool: friends }
+    - { platform: qq, channelId: "222", disclosed: true, contextPool: [friends, university] }
+    - { platform: qq, channelId: "333", disclosed: true, contextPool: university }
+people:
+  - name: Example
+    ids: ["discord:123", "qq:456"]
+    contextPools: { friends: full, university: filtered }
+```
+
+| Mode | Recent context in the reply request |
+|---|---|
+| `none` | No recent conversation from that pool. |
+| `filtered` | Up to two exchanges ranked by topic overlap and recency. Each can include up to two adjacent lines on either side of the speaker within five minutes. The filtered excerpts share a 500 UTF-8 byte budget. |
+| `full` | All eligible lines in chronological order from the last 20 attended messages within one hour in each matching group. Only available as a personal rule. Full windows skip ranking and the filtered group and byte limits, so input costs grow with each qualifying group. |
+
+Akane compares each source group with the current group. If they share multiple labels, only explicit rules on shared labels compete. The strictest wins, in order of `none`, `filtered`, then `full`. The default applies if no rule matches. If the model explicitly chooses a different person after seeing recent context, Akane drops the draft.
+
+Each qualifying group must contain an eligible line from the person Akane is answering. Both sharing modes keep the same privacy checks. Personal remarks are eligible only for the matching speaker. Other participants can contribute anonymous, impersonal comments. These controls govern what Akane sees when answering someone. Everyone in the current group can still read a posted reply. There is no extra model call.
 
 Pictures, forwards, quotes, links, commands and requests for secrecy stay out. No recent context goes into an explicit or high-stakes reply or an admin task. Only the current chat can supply reply targets and pings. The `reply.context` trace reports the number of groups and lines used. With `replay.capture` on, the saved request includes the excerpt and is deleted with any source message or participant, including on edits and opt-outs.

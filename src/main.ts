@@ -94,7 +94,7 @@ const runtime = new Runtime({
     adapters,
     timing: config.timing,
     limits: config.limits,
-    control: { commandPrefix: config.control.commandPrefix, admins, groups },
+    control: { commandPrefix: config.control.commandPrefix, admins, groups, contextPoolDefault: config.control.contextPoolDefault },
     controlStore: new JsonFileControlStore(config.control.statePath),
     memoryStore,
     embedder: createEmbedder(config.embedder, (message) => trace.record("alert", { detail: { reason: "embedder_failed", message } })),

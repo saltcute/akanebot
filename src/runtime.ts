@@ -28,7 +28,7 @@ import { Routine } from "./body/routine.ts";
 import { busyPeriod, isAsleep } from "./body/schedule.ts";
 import { Vitals } from "./body/vitals.ts";
 import { MAX_MUTE_MINUTES, runCommand } from "./control/admin.ts";
-import { NO_LINKS, type People } from "./control/people.ts";
+import { type ContextPoolDefault, NO_LINKS, type People } from "./control/people.ts";
 import { ControlState, type ControlStore, userKey } from "./control/state.ts";
 import { assessCompetence } from "./gate/competence.ts";
 import { contextGateSchema, type GateFeatures, gateFeaturesSchema, renderGateInstructions } from "./gate/features.ts";
@@ -97,6 +97,7 @@ export type ControlOptions = {
     commandPrefix: string;
     /** `platform:userId` of each person allowed to run admin commands. */
     admins: readonly string[];
+    contextPoolDefault?: ContextPoolDefault;
     /** A group with `shadow` reads and decides, but never posts anything. */
     groups: readonly (ContextGroup & { shadow?: boolean })[];
 };
@@ -336,8 +337,11 @@ export class Runtime {
         this.#allowedChannels = new Set(options.control.groups.filter((group) => group.disclosed).map(channelKey));
         const sharing = new Set(options.control.groups.filter((group) => group.disclosed && group.shareMemory !== false).map(channelKey));
         this.#sharing = sharing;
-        this.#recent = new RecentConversations(options.control.groups, this.#people, (key) =>
-            this.#state.isMuted(key) ? [] : (this.#channels.get(key)?.perception.window() ?? []),
+        this.#recent = new RecentConversations(
+            options.control.groups,
+            this.#people,
+            (key) => (this.#state.isMuted(key) ? [] : (this.#channels.get(key)?.perception.window() ?? [])),
+            options.control.contextPoolDefault,
         );
         if (this.#state.killed) this.body.goAway(KILL_REASON);
         this.#pacingRng = options.rng.fork("pacing");
@@ -1260,10 +1264,18 @@ export class Runtime {
             if (!lease.signal.aborted) this.#alert("reply_failed", { channel: key, ...describeFailure(result) });
             return;
         }
+        const { replyingTo } = result.data;
+        const chosen = replyingTo !== undefined;
+        const answered = chosen ? answeredMessage(replyingTo, newMessages) : undefined;
+        // The speaker's context was selected before the model picked a target. It cannot follow a reply to someone else.
+        if (recent && result.data.shouldReply && answered && !recent.samePerson(answered)) {
+            perception.settle(seenSeq);
+            trace.record("reply.context_mismatch", { channel: key, ...idField });
+            return;
+        }
         if (result.data.mood) trace.record("reply.mood", { channel: key, ...idField, detail: { mood: result.data.mood } });
         if (result.data.affinityChange !== null) {
             // She knows whose message she answered better than the gate did. Anyone else is no change.
-            const answered = result.data.replyingTo === undefined ? undefined : answeredMessage(result.data.replyingTo, newMessages);
             feeling.reply = { change: result.data.affinityChange, user: answered ? userKey(answered) : askerKey };
         }
         const shouldReply = forced !== undefined || result.data.shouldReply;
@@ -1310,9 +1322,7 @@ export class Runtime {
         }
 
         // The model says which message it answered. Without that, only someone who spoke to her is a safe guess.
-        const { replyingTo } = result.data;
-        const chosen = replyingTo !== undefined;
-        const answering = chosen ? answeredMessage(replyingTo, newMessages) : decision.addressed ? asker : undefined;
+        const answering = chosen ? answered : decision.addressed ? asker : undefined;
         lease.setState("sending");
         for (const [index, { text, mention }] of resolveMentions(bursts, mentionablePeople(window)).entries()) {
             if (pacing && !(await this.#type(channel, typingDelay(pacing, text, this.#pacingRng, index === 0), lease.signal))) return;

@@ -351,6 +351,20 @@ describe("persona files", () => {
 });
 
 describe("example config", () => {
+    it("defaults to filtered context and reserves full windows for per-person overrides", () => {
+        const example = parse(readFileSync("config.example.yaml", "utf8"));
+        const person = { name: "Alice", ids: ["qq:1"] };
+        const parseModes = (contextPools: unknown, contextPoolDefault?: string) =>
+            appConfigSchema.parse({ ...example, control: { contextPoolDefault }, people: [{ ...person, contextPools }] });
+        expect(parseModes({}).control.contextPoolDefault).toBe("filtered");
+        const config = parseModes({ " friends ": "full", campus: "filtered", work: "none" }, "none");
+        expect(config.control.contextPoolDefault).toBe("none");
+        expect(config.people[0]?.contextPools).toEqual({ friends: "full", campus: "filtered", work: "none" });
+        expect(() => parseModes({}, "full")).toThrow();
+        expect(() => parseModes({ "  ": "none" })).toThrow();
+        expect(() => parseModes({ friends: "all" })).toThrow();
+    });
+
     it("only connects groups with an explicit nonblank context pool", () => {
         const example = parse(readFileSync("config.example.yaml", "utf8"));
         const group = { platform: "qq", channelId: "1", disclosed: true };

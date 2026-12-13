@@ -113,6 +113,7 @@ const runtime = new Runtime({
     // The simulated group is always allowed, and "admin" can run admin commands. Nothing here touches the real control state.
     control: {
         commandPrefix: config.control.commandPrefix,
+        contextPoolDefault: config.control.contextPoolDefault,
         admins: [...config.control.admins, "cli:admin"],
         groups: [...resolveGroups(config), { platform: "cli", channelId: "group", disclosed: true }],
     },

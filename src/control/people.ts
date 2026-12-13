@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { isTimeZone } from "../persona/schema.ts";
 
+export const contextPoolLabel = z.string().trim().min(1).max(64);
+export const contextModeSchema = z.enum(["none", "filtered", "full"]);
+type ContextMode = z.infer<typeof contextModeSchema>;
+export type ContextPoolDefault = Exclude<ContextMode, "full">;
+
 const personSchema = z.strictObject({
     /** What she knows them as, whatever their display name is today. */
     name: z.string().min(1),
@@ -14,6 +19,8 @@ const personSchema = z.strictObject({
     timezone: z.string().refine(isTimeZone, "Unknown time zone").optional(),
     /** An adult who wants explicit chat with her. Only a conversation where everyone talking has this goes to the `explicit` role. */
     explicit: z.boolean().optional(),
+    /** Recent group context when replying to this person, by shared pool label. */
+    contextPools: z.record(contextPoolLabel, contextModeSchema).optional(),
 });
 
 export type PersonEntry = z.infer<typeof personSchema>;
@@ -81,6 +88,17 @@ export class People {
     /** Whether the operator said this person may get explicit chat. Anyone unlisted may not. */
     allowsExplicit(user: string): boolean {
         return this.#byAccount.get(user)?.explicit === true;
+    }
+
+    /** Only direct overlaps count. The strictest explicit choice wins, then the default if no rule applies. */
+    contextMode(user: string, sharedPools: readonly string[], fallback: ContextPoolDefault): ContextMode {
+        if (sharedPools.length === 0) return "none";
+        const rules = this.#byAccount.get(user)?.contextPools;
+        if (!rules) return fallback;
+        const modes = new Set(sharedPools.map((label) => rules[label]));
+        if (modes.has("none")) return "none";
+        if (modes.has("filtered")) return "filtered";
+        return modes.has("full") ? "full" : fallback;
     }
 
     aliasesOf(user: string): readonly string[] {

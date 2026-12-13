@@ -59,6 +59,8 @@ control:
   commandPrefix: /akanebot
   # platform:userId of each admin. These can run mute, unmute, kill, resume and status.
   admins: []
+  # Recent context when the person has no matching rule under people. Set to none to opt people in individually.
+  contextPoolDefault: filtered
   # The bot acts ONLY in groups listed here with disclosed: true, meaning members have been told it's an AI persona.
   groups: []
   #  - { platform: discord, channelId: "123456789", disclosed: true }
@@ -66,7 +68,7 @@ control:
   # Memories marked general can come up in other listed groups. shareMemory: false walls a group off in both directions.
   #  - { platform: qq, channelId: "987654321", disclosed: true, shareMemory: false }
   # Optional recent context. contextPool takes one label or a list. Groups with a label in common can share
-  # short excerpts when the same person speaks in both. This shares actual words and can reveal details.
+  # recent conversation when the same person speaks in both. This shares actual words and can reveal details.
   # Off when omitted. Private chats and groups with shareMemory: false never participate.
   #  - { platform: discord, channelId: "111111111", disclosed: true, contextPool: friends }
   #  - { platform: qq, channelId: "222222222", disclosed: true, contextPool: [friends, university] }
@@ -91,8 +93,14 @@ control:
 # explicit: true marks an adult who wants explicit chat with her. Explicit chat goes to the explicit role only while everyone talking is marked,
 # and nobody else ever reaches it. Leave it off for anyone you aren't sure of.
 # Opting out or being forgotten covers all of a person's accounts. Admin rights stay per account.
+# contextPools overrides control.contextPoolDefault when she replies to this person. Only shared pool labels count.
+# none skips recent context. filtered selects short excerpts. full includes all eligible lines from the last 20
+# messages within an hour per matching group and can cost more. If several rules apply, the strictest wins.
 people: []
 #  - { name: 土豆, ids: ["discord:123456789", "qq:123456789"], note: 关系很好的网友，经常一起聊音游, aliases: [薯仔, potato], timezone: America/Toronto }
+#  - name: Example
+#    ids: ["discord:987654321", "qq:987654321"]
+#    contextPools: { friends: full, university: filtered, work: none }
 
 # NapCat or another OneBot 11 server, needed for any group with platform: qq.
 # qq:

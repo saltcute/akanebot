@@ -3157,6 +3157,53 @@ describe("recent conversation across connected groups", () => {
     const source = { ...QUIET, speakerLines: [1], publicLines: [2] };
     const options = { control, persona: { talkativeness: 0 }, gates: [source, TALKING_TO_IT], captureReplies: true };
 
+    it("uses the addressed person's pool rule and the configured default for everyone else", async () => {
+        const people = new People([{ name: "alice", ids: ["cli:alice", "cli:alt"], contextPools: { friends: "full" } }]);
+        const { adapter, reply, trace, memoryStore, settle } = await setup({
+            ...options,
+            control: { ...control, contextPoolDefault: "none" },
+            gates: [{ ...QUIET, speakerLines: [1, 2, 3, 4, 5, 6, 7] }, TALKING_TO_IT, TALKING_TO_IT],
+            people,
+        });
+        const first = adapter.say("alt", "练琴", "away");
+        for (let i = 0; i < 5; i++) adapter.say("alt", `音阶练习 ${i}`, "away");
+        adapter.say("bob", "踢球", "away");
+        await settle();
+        adapter.say("alice", "@小茜 好难啊");
+        adapter.say("bob", "在吗");
+        await settle();
+        expect(reply.calls[0]?.transcript).toContain("练琴");
+        expect(reply.calls[0]?.transcript).not.toContain("踢球");
+        expect(trace.ofKind("reply.context")[0]?.detail).toEqual({ groups: 1, lines: 6 });
+        adapter.say("bob", "@小茜 你呢");
+        adapter.say("alice", "哈哈");
+        await settle();
+        expect(reply.calls[1]?.transcript).not.toContain("<elsewhere>");
+        expect(memoryStore.replyCaptures()).toHaveLength(2);
+        adapter.remove([first], "away");
+        expect(memoryStore.replyCaptures().map((capture) => capture.transcript)).toEqual([reply.calls[1]?.transcript]);
+    });
+
+    it("withholds a draft that switches from the approved person to a different speaker", async () => {
+        const people = new People([
+            { name: "alice", ids: ["cli:alice"], contextPools: { friends: "full" } },
+            { name: "bob", ids: ["cli:bob"], contextPools: { friends: "none" } },
+        ]);
+        const { adapter, reply, trace, settle } = await setup({
+            ...options,
+            people,
+            reply: () => JSON.stringify({ replyingTo: 2, messages: ["嗯"] }),
+        });
+        adapter.say("alice", "练琴", "away");
+        await settle();
+        adapter.say("alice", "@小茜 今天好难");
+        adapter.say("bob", "怎么了");
+        await settle();
+        expect(reply.calls[0]?.transcript).toContain("<elsewhere>");
+        expect(adapter.sent).toEqual([]);
+        expect(trace.ofKind("reply.context_mismatch")).toHaveLength(1);
+    });
+
     it("matches the actual asker across linked accounts, even when the last person to speak was someone else", async () => {
         const people = new People([{ name: "alice", ids: ["cli:alice", "cli:elsewhere-name"] }]);
         const { adapter, gate, reply, memoryStore, trace, settle } = await setup({ ...options, people });

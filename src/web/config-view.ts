@@ -16,7 +16,7 @@ function describeUrl(url: string): string {
 
 /** Written out field by field, so something new in the config stays hidden until someone decides it's safe to show. */
 function describeConfig(config: AppConfig) {
-    const { commandPrefix, admins, groups, statePath } = config.control;
+    const { commandPrefix, admins, groups, contextPoolDefault, statePath } = config.control;
     return {
         persona: config.persona,
         shadow: config.shadow,
@@ -31,7 +31,7 @@ function describeConfig(config: AppConfig) {
         pictures: config.pictures,
         limits: config.limits,
         memory: config.memory,
-        control: { commandPrefix, admins, groups, statePath },
+        control: { commandPrefix, admins, groups, contextPoolDefault, statePath },
         people: { linked: config.people.length },
         qq: config.qq ? { url: describeUrl(config.qq.url) } : undefined,
         web: config.web,

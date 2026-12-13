@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ChatMessage, channelKey } from "../src/adapters/types.ts";
-import { People } from "../src/control/people.ts";
+import { type ContextPoolDefault, People } from "../src/control/people.ts";
 import type { GateFeatures } from "../src/gate/features.ts";
 import { RecentConversations } from "../src/reply/recent-context.ts";
 import { features, PERSONA } from "./fixtures.ts";
@@ -29,7 +29,7 @@ function line(channelId: string, text: string, id = "alice", age = 1): ChatMessa
     };
 }
 
-function setup() {
+function setup(people = new People(), fallback: ContextPoolDefault = "filtered") {
     const windows = new Map<string, ChatMessage[]>();
     const groups = [
         group("here"),
@@ -44,7 +44,7 @@ function setup() {
         { ...group("unknown"), disclosed: false },
         { ...group("ordinary"), contextPool: undefined },
     ];
-    const recent = new RecentConversations(groups, new People(), (key) => windows.get(key) ?? []);
+    const recent = new RecentConversations(groups, people, (key) => windows.get(key) ?? [], fallback);
     const add = (messages: ChatMessage[], reports: Partial<GateFeatures> = { speakerLines: [1] }) => {
         const first = messages[0];
         if (!first) return;
@@ -59,6 +59,80 @@ function setup() {
     };
     return { add, select, recent, windows };
 }
+
+describe("per-person context modes", () => {
+    const people = new People([
+        { name: "alice", ids: ["qq:alice", "qq:alt"], contextPools: { friends: "full", school: "filtered" } },
+        { name: "bob", ids: ["qq:bob"], contextPools: { friends: "none", school: "full" } },
+    ]);
+
+    it("uses every matching full group and keeps the last twenty eligible lines within the hour in order", () => {
+        const { add, select } = setup(people);
+        const long = Array.from({ length: 21 }, (_, i) => line("one", `a long and otherwise unrelated message ${i}`, "alt", 45 - i));
+        add(long, { speakerLines: long.map((_, i) => i + 1) });
+        const two = line("two", "piano");
+        const three = line("three", "guitar");
+        add([two]);
+        add([three]);
+        add([line("both", "too late", "alice", 61)]);
+        add([line("separate", "unconnected")]);
+        const result = select();
+        expect(result?.groups).toBe(3);
+        expect(result?.sources).toEqual([...long.slice(1), two, three]);
+        expect(Buffer.byteLength(result?.block ?? "")).toBeGreaterThan(500);
+        expect(result?.block).not.toMatch(/qq:|friends|school|unconnected|too late/);
+    });
+
+    it("mixes full and filtered sources without letting the full window use the filtered budget", () => {
+        const { add, select } = setup(people, "none");
+        const friends = Array.from({ length: 8 }, (_, i) => line("one", "字".repeat(40) + i));
+        const school = Array.from({ length: 8 }, (_, i) => line("separate", i === 3 ? "maimai" : String(i), i === 3 ? "alice" : "bob"));
+        const publicLines = friends.map((_, i) => i + 1);
+        add(friends, { publicLines });
+        add(school, { publicLines });
+        const selected = select(line("both", "maimai"));
+        expect(selected?.groups).toBe(2);
+        expect(selected?.sources.filter((m) => m.channelId === "one")).toEqual(friends);
+        expect(selected?.sources.filter((m) => m.channelId === "separate")).toEqual(school.slice(1, 6));
+    });
+
+    it("resolves overlapping rules once, preferring none over filtered over full", () => {
+        const { add, select } = setup(people);
+        const lines = Array.from({ length: 9 }, (_, i) => line("overlap", String(i), i === 4 ? "alice" : "bob"));
+        add(lines, { publicLines: lines.map((_, i) => i + 1) });
+        expect(select(line("both", "hi", "bob"))).toBeUndefined();
+        const result = select(line("both", "hi", "alt"));
+        expect(result?.groups).toBe(1);
+        expect(result?.sources).toEqual(lines.slice(2, 7));
+    });
+
+    it("only matches accounts and uses the default for people without a matching override", () => {
+        for (const fallback of ["filtered", "none"] as const) {
+            const { add, select } = setup(people, fallback);
+            const other = line("one", "math", "unlisted");
+            add([other]);
+            expect(select()).toBeUndefined();
+            const result = select(line("here", "math", "unlisted"));
+            expect(result?.sources).toEqual(fallback === "filtered" ? [other] : undefined);
+        }
+    });
+
+    it("keeps the same privacy checks, walls and participant requirement even for full context", () => {
+        const { add, select } = setup(people);
+        const own = line("one", "I like jazz");
+        const publicLine = line("one", "piano music", "bob");
+        add([own, line("one", "my hobby", "bob"), line("one", "my password"), line("one", "no approval"), publicLine], {
+            speakerLines: [1, 2],
+            publicLines: [3, 5],
+        });
+        add([line("two", "without alice", "bob")], { publicLines: [1] });
+        add([line("three", "unsafe")], { speakerLines: [1], isExplicit: true });
+        for (const channel of ["private:alice", "walled", "unknown", "ordinary"]) add([line(channel, "do not share")]);
+        expect(select()?.sources).toEqual([own, publicLine]);
+        add([line("one", "别告诉别人", "bob")]);
+        expect(select()).toBeUndefined();
+    });
+});
 
 describe("selecting background from live group windows", () => {
     it("shares directly with each pool without connecting the two pools through a common group", () => {
