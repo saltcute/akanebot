@@ -31,7 +31,7 @@ import { MAX_MUTE_MINUTES, runCommand } from "./control/admin.ts";
 import { NO_LINKS, type People } from "./control/people.ts";
 import { ControlState, type ControlStore, userKey } from "./control/state.ts";
 import { assessCompetence } from "./gate/competence.ts";
-import { type GateFeatures, gateFeaturesSchema, renderGateInstructions } from "./gate/features.ts";
+import { contextGateSchema, type GateFeatures, gateFeaturesSchema, renderGateInstructions } from "./gate/features.ts";
 import { allAimedElsewhere, decideToRepeat, decideToSpeak, findFollowUp, findNamer, overruleMisaddress } from "./gate/policy.ts";
 import { findRepeatChain } from "./gate/repeat.ts";
 import { type DownloadResult, downloadImage, type ImageFetcher, linkedImage } from "./images/download.ts";
@@ -90,6 +90,7 @@ import {
     replySchema,
     timezoneNote,
 } from "./reply/prompt.ts";
+import { copiesExcerpt, RecentConversations } from "./reply/recent-context.ts";
 import { type Pacing, readingDelay, thinkingDelay, typingDelay } from "./reply/timing.ts";
 
 export type ControlOptions = {
@@ -97,7 +98,7 @@ export type ControlOptions = {
     /** `platform:userId` of each person allowed to run admin commands. */
     admins: readonly string[];
     /** A group with `shadow` reads and decides, but never posts anything. */
-    groups: readonly (ChannelRef & { disclosed: boolean; shareMemory?: boolean; shadow?: boolean })[];
+    groups: readonly (ChannelRef & { disclosed: boolean; shareMemory?: boolean; contextPool?: string | undefined; shadow?: boolean })[];
 };
 
 export type RuntimeOptions = {
@@ -306,6 +307,7 @@ export class Runtime {
     #fetchedImages = new WeakMap<ChatImage, Promise<FetchedImage>>();
     #lastImageSentAt = new Map<string, number>();
     #sharing: ReadonlySet<string>;
+    #recent: RecentConversations;
     #options: RuntimeOptions;
     #adapters: ReadonlyMap<Platform, Adapter>;
     #channels = new Map<string, Channel>();
@@ -334,6 +336,9 @@ export class Runtime {
         this.#allowedChannels = new Set(options.control.groups.filter((group) => group.disclosed).map(channelKey));
         const sharing = new Set(options.control.groups.filter((group) => group.disclosed && group.shareMemory !== false).map(channelKey));
         this.#sharing = sharing;
+        this.#recent = new RecentConversations(options.control.groups, this.#people, (key) =>
+            this.#state.isMuted(key) ? [] : (this.#channels.get(key)?.perception.window() ?? []),
+        );
         if (this.#state.killed) this.body.goAway(KILL_REASON);
         this.#pacingRng = options.rng.fork("pacing");
         this.#reactionRng = options.rng.fork("reaction");
@@ -944,6 +949,7 @@ export class Runtime {
         const key = channelKey(message);
         const perception = this.#channels.get(key)?.perception;
         const current = perception?.window().find((candidate) => candidate.messageId === message.messageId);
+        if (edited && !current && this.#allowedChannels.has(key)) this.memory.store.dropCapturesOfMessage(key, message.messageId);
         if (!perception || !current || current.isSelf || current.groupEvent || current.text === message.text) return;
         // What she saw in a picture is written into the text, and the new version would lose it.
         if (current.images?.length || message.text.includes(IMAGE_PLACEHOLDER)) return;
@@ -1054,16 +1060,16 @@ export class Runtime {
         const window = perception.window();
         const messageId = window.findLast(isSpoken)?.messageId;
         const idField = messageId ? { messageId } : {};
-        const transcript = renderTranscript(window, persona, firstNewIndex);
-        const writers = this.#peopleIn(
-            window.slice(firstNewIndex).filter((message) => isSpoken(message) && !message.isSelf),
-            clock.now(),
-        );
-        const gate = await llm.generate("gate", {
-            stable: renderGateInstructions(persona, channel.ref),
+        const newMessages = window.slice(firstNewIndex).filter((message) => isSpoken(message) && !message.isSelf);
+        const shareContext = this.#recent.enabled(key);
+        const replyNumbers = numberNewMessages(newMessages);
+        const transcript = renderTranscript(window, persona, firstNewIndex, undefined, shareContext ? replyNumbers : undefined);
+        const writers = this.#peopleIn(newMessages, clock.now());
+        const gate = await llm.generate<GateFeatures>("gate", {
+            stable: renderGateInstructions(persona, channel.ref, shareContext),
             transcript: `${renderPeople(writers)}${transcript}`,
             volatile: "",
-            schema: gateFeaturesSchema,
+            schema: shareContext ? contextGateSchema : gateFeaturesSchema,
             maxOutput: GATE_MAX_OUTPUT,
             signal: lease.signal,
         });
@@ -1073,9 +1079,9 @@ export class Runtime {
             return;
         }
 
-        const newMessages = window.slice(firstNewIndex).filter((message) => isSpoken(message) && !message.isSelf);
         // What went by while she was muted sits above the new messages, so she has now read that too.
         this.memory.markAttended(key, [...perception.takeOverheard(window), ...newMessages]);
+        if (shareContext) this.#recent.record(window, newMessages, gate.data, persona.maxCharsRead);
         this.#considerKeeping(key, looked);
         const features: GateFeatures = overruleMisaddress(gate.data, newMessages, persona);
         const now = clock.now();
@@ -1181,7 +1187,6 @@ export class Runtime {
         const offerState = { requested, mood: day.mood, affinity: speakContext.affinity, battery };
         const { offered, declined } = technical ? NO_OFFER : await this.#offerImages(channel, newMessages, now, offerState);
         // Give her the platform's evidence, never the gate's guess about who is talking to her.
-        const replyNumbers = numberNewMessages(newMessages);
         const notifications = newMessages
             .filter((message) => !message.forced && (message.mentionsSelf || message.repliesToSelf))
             .map((message) => `#${replyNumbers.get(message.messageId)}`);
@@ -1199,10 +1204,23 @@ export class Runtime {
         ];
         const role = explicit ? "explicit" : technical ? "technical" : "reply";
         const pictures = llm.canSee(role) ? choosePictures(window, firstNewIndex, features.aboutPicture, this.#options.picturesPerReply ?? 0) : [];
-        const context = `${renderPeople(people)}${memories}${lookup}${renderSavedImages(offered)}`;
         const volatile = renderReplyState({ now, persona, competence, situation });
-        const stable = renderReplyInstructions(persona, chatKind(channel.ref));
+        const stable = renderReplyInstructions(persona, chatKind(channel.ref), shareContext);
         const fetched = await Promise.all(pictures.map(({ image }) => this.#fetched(channel.ref.platform, image)));
+        const number = asker && replyNumbers.get(asker.messageId);
+        const recent =
+            shareContext && asker && number && !forced && !features.isExplicit && !features.highStakes
+                ? this.#recent.select(asker, number, clock.now(), persona.maxCharsRead)
+                : undefined;
+        if (recent) trace.record("reply.context", { channel: key, ...idField, detail: { groups: recent.groups, lines: recent.sources.length } });
+        const context = `${renderPeople(people)}${memories}${lookup}${renderSavedImages(offered)}${recent?.block ?? ""}`;
+        // A source can disappear while the request is in flight or while she types.
+        const lostContext = () => {
+            if (!recent || recent.valid()) return false;
+            perception.settle(seenSeq);
+            trace.record("reply.abandoned", { channel: key, ...idField, detail: { contextChanged: true } });
+            return true;
+        };
         const replyTranscript = renderTranscript(window, persona, firstNewIndex, new Map(), replyNumbers);
         const write = (shown: readonly ShownPicture[]) => {
             const numbers = new Map(shown.map((picture) => [picture.messageId, picture.number]));
@@ -1223,6 +1241,7 @@ export class Runtime {
             });
         };
         let result = await write(pictures);
+        if (lostContext()) return;
         let sawPictures = pictures.length > 0;
         if (pictures.length > 0) {
             trace.record("reply.pictures", { channel: key, ...idField, detail: { shown: pictures.length, result: result.kind } });
@@ -1231,6 +1250,7 @@ export class Runtime {
                 // A picture may be what it choked on, such as a link that has expired. She answers from the descriptions and doesn't try those again.
                 perception.forgetSeenImages(pictures.map((picture) => picture.messageId));
                 result = await write([]);
+                if (lostContext()) return;
                 sawPictures = false;
             }
         }
@@ -1259,6 +1279,7 @@ export class Runtime {
                 usage: result.usage,
                 memories: recalled.map(({ memory }) => memory.id),
                 images: offered.map(({ id }) => id),
+                sources: recent?.sources ?? [],
             });
         }
 
@@ -1268,6 +1289,11 @@ export class Runtime {
             perception.settle(seenSeq);
             trace.record("reply.chose_silence", { channel: key, ...idField });
             if (forced) this.#alert("forced_reply_empty", { channel: key, ...idField });
+            return;
+        }
+        if (recent && copiesExcerpt(recent, bursts, window)) {
+            perception.settle(seenSeq);
+            trace.record("reply.copied_context", { channel: key, ...idField });
             return;
         }
         if (exceedsCodeLimit(bursts, persona.maxCodeLines)) {
@@ -1290,6 +1316,7 @@ export class Runtime {
         lease.setState("sending");
         for (const [index, { text, mention }] of resolveMentions(bursts, mentionablePeople(window)).entries()) {
             if (pacing && !(await this.#type(channel, typingDelay(pacing, text, this.#pacingRng, index === 0), lease.signal))) return;
+            if (lostContext()) return;
             const overtakenBy = perception.newSince(seenSeq);
             if (overtakenBy.length >= ABANDON_AFTER_NEW_MESSAGES && !decision.addressed) {
                 // It was only joining in, and the conversation has left without it.
@@ -1322,7 +1349,7 @@ export class Runtime {
         if (picked) {
             const skipShare = forced !== undefined || bursts.length > 0;
             const quoted = bursts.length === 0 ? answering : undefined;
-            await this.#sendSavedImage(channel, picked, seenSeq, decision.addressed, lease, skipShare, quoted, chosen);
+            await this.#sendSavedImage(channel, picked, seenSeq, decision.addressed, lease, skipShare, lostContext, quoted, chosen);
         }
     }
 
@@ -1338,10 +1365,11 @@ export class Runtime {
         request: Omit<ReplyCaptureDraft, "channel" | "messageId" | "capturedAt" | "model" | "refs"> & {
             memories: readonly number[];
             images: readonly number[];
+            sources: readonly ChatMessage[];
         },
     ): void {
         if (window.some((message) => message.forwarded)) return;
-        const { memories, images, ...captured } = request;
+        const { memories, images, sources, ...captured } = request;
         const messages = window.flatMap((message) => [
             message.messageId,
             ...(message.replyTo ? [message.replyTo.messageId] : []),
@@ -1352,13 +1380,15 @@ export class Runtime {
             ...(message.replyTo ? [message.replyTo.byUser] : []),
             ...(message.reactions ?? []).map((reaction) => reaction.byUser),
         ]);
+        users.push(...sources.map(userKey));
+        const foreignMessages = sources.map((message) => ({ channel: channelKey(message), messageId: message.messageId }));
         this.memory.store.captureReply({
             ...captured,
             channel: key,
             messageId,
             capturedAt: this.#options.clock.now(),
             model: this.#options.llm.modelOf(request.role) ?? "",
-            refs: { messages, users, memories, images },
+            refs: { messages, foreignMessages, users, memories, images },
         });
     }
 
@@ -1395,6 +1425,7 @@ export class Runtime {
         addressed: boolean,
         lease: Lease,
         skipShare: boolean,
+        lostContext: () => boolean,
         answering?: ChatMessage,
         chosen = false,
     ): Promise<void> {
@@ -1405,6 +1436,7 @@ export class Runtime {
         const content = this.memory.store.savedImageContent(picked.id);
         if (!content) return;
         if (pacing && !(await this.#type(channel, typingDelay(pacing, "", this.#pacingRng, false), lease.signal))) return;
+        if (lostContext()) return;
         const overtakenBy = perception.newSince(seenSeq);
         if (overtakenBy.length >= ABANDON_AFTER_NEW_MESSAGES && !addressed) {
             perception.settle(seenSeq);

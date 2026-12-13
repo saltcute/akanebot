@@ -67,6 +67,8 @@ export const appConfigSchema = z.strictObject({
                     disclosed: z.boolean(),
                     /** False walls the group off, so it neither adds to the memories groups share nor recalls them. */
                     shareMemory: z.boolean().default(true),
+                    /** Only groups with the same explicit label can share recent conversation. */
+                    contextPool: z.string().trim().min(1).max(64).optional(),
                     /** Overrides the top-level `shadow` for this group. */
                     shadow: z.boolean().optional(),
                 }),

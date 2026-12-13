@@ -1,0 +1,173 @@
+import { type ChannelRef, type ChatMessage, channelKey, chatKind } from "../adapters/types.ts";
+import type { People } from "../control/people.ts";
+import { userKey } from "../control/state.ts";
+import type { GateFeatures } from "../gate/features.ts";
+import { looksLikeInstruction } from "../memory/poison-guards.ts";
+import { requestsSecrecy } from "../memory/reach.ts";
+import { tokens } from "../memory/recall.ts";
+
+const WINDOW = 20;
+const HOUR = 3_600_000;
+const NEIGHBOR_MS = 5 * 60_000;
+const MAX_GROUPS = 2;
+const RADIUS = 2;
+// A conservative budget for byte-based tokenizers, including the wrapper. Keep complete lines only.
+const MAX_BYTES = 500;
+
+type Group = ChannelRef & { disclosed: boolean; shareMemory?: boolean; contextPool?: string | undefined };
+type Scope = "local" | "speaker" | "public";
+type Excerpt = { anchor: ChatMessage; lines: ChatMessage[]; score: number };
+export type RecentContext = { block: string; sources: ChatMessage[]; groups: number; valid: () => boolean };
+
+// Drop contact details, links, app annotations, commands, prompt delimiters and obvious sensitive topics even if misclassified.
+const UNSAFE_TEXT = /[<>[\]@#\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|^\s*[/!]|https?:|www\.|\w\.[a-z]{2,}\b|\d{5}|--- new ---/iu;
+const SENSITIVE =
+    /密码|验证码|住址|身份证|手机号|银行卡|工资|医院|诊断|分手|私聊|秘密|裸照|\b(password|passcode|address|salary|diagnosis|secret|private|nsfw|nudes?)\b/i;
+const PERSONAL = /[我咱俺]|\b(i|my|mine|me|we|our|ours|us)\b/i;
+// 他 is also part of 吉他 (guitar) and 其他 (other).
+const ABOUT_OTHERS = /[你您她]|(?<![吉其])他|\b(you|your|he|him|his|she|her|they|them|their)\b/i;
+
+function eligible(message: ChatMessage, maxChars: number, names: ReadonlySet<string>): boolean {
+    if (message.isSelf || message.sender.isBot || message.isBacklog || message.groupEvent || message.forced || message.edited) return false;
+    if (message.forwarded || message.images?.length || message.seenImage || message.cardLink || message.readLink) return false;
+    if (message.replyToMessageId || message.replyTo || message.repliesToSelf || message.mentionsSelf || message.mentions?.length) return false;
+    if (message.text.length > maxChars) return false;
+    const text = message.text.normalize("NFKC").toLowerCase();
+    if (!text.trim() || UNSAFE_TEXT.test(text) || SENSITIVE.test(text) || looksLikeInstruction(text) || ABOUT_OTHERS.test(text)) return false;
+    for (const name of names) if (text.includes(name)) return false;
+    return true;
+}
+
+/** Don't post a distinctive run of words copied from elsewhere, even across bursts. Short stock phrases often coincide. */
+export function copiesExcerpt(recent: RecentContext, bursts: readonly string[], local: readonly ChatMessage[]): boolean {
+    const normalize = (text: string) =>
+        text
+            .normalize("NFKC")
+            .toLowerCase()
+            .replace(/[^\p{L}\p{N}]/gu, "");
+    const answer = normalize(bursts.join(""));
+    const here = local.map((line) => normalize(line.text));
+    for (const source of recent.sources) {
+        const chars = [...normalize(source.text)];
+        if (chars.length < 8) continue;
+        const length = Math.min(12, chars.length);
+        for (let i = 0; i <= chars.length - length; i++) {
+            const phrase = chars.slice(i, i + length).join("");
+            if (answer.includes(phrase) && !here.some((line) => line.includes(phrase))) return true;
+        }
+    }
+    return false;
+}
+
+/** The gate only nominates numbered lines. An approval belongs to that version of a message in its live window.
+ * No copies of chat text, no restored approvals after restart, and no way to discover a message from the raw log. */
+export class RecentConversations {
+    #pools = new Map<string, string>();
+    #read = new WeakMap<ChatMessage, Scope>();
+    #people: People;
+    #window: (key: string) => readonly ChatMessage[];
+
+    constructor(groups: readonly Group[], people: People, window: (key: string) => readonly ChatMessage[]) {
+        this.#people = people;
+        this.#window = window;
+        for (const group of groups) {
+            const pool = group.contextPool?.trim();
+            if (pool && group.disclosed && group.shareMemory !== false && chatKind(group) === "group") this.#pools.set(channelKey(group), pool);
+        }
+    }
+
+    enabled(key: string): boolean {
+        return this.#pools.has(key);
+    }
+
+    record(window: readonly ChatMessage[], numbered: readonly ChatMessage[], features: GateFeatures, maxChars: number): void {
+        const confidential = window.some((message) => requestsSecrecy(message.text.normalize("NFKC")));
+        const names = new Set<string>();
+        // A request for discretion can come after the lines it covers.
+        for (const line of window) {
+            if (line.groupEvent) continue;
+            if (confidential || !this.#read.has(line)) this.#read.set(line, "local");
+            for (const name of [line.sender.displayName, line.sender.accountName, this.#people.nameOf(userKey(line))]) {
+                if (name && name.length >= 2) names.add(name.normalize("NFKC").toLowerCase());
+            }
+        }
+        for (const [index, message] of numbered.entries()) {
+            let scope: Scope = "local";
+            if (!confidential && !features.isExplicit && !features.highStakes && eligible(message, maxChars, names)) {
+                if (features.speakerLines?.includes(index + 1)) scope = "speaker";
+                else if (features.publicLines?.includes(index + 1)) scope = PERSONAL.test(message.text.normalize("NFKC")) ? "speaker" : "public";
+            }
+            this.#read.set(message, scope);
+        }
+    }
+
+    /** Find one small exchange around this person per group. Someone else's personal remarks never come with it. */
+    #best(key: string, samePerson: (message: ChatMessage) => boolean, query: Set<string>, now: number): Excerpt | undefined {
+        const recent = this.#window(key)
+            .filter((line) => line.isSelf || this.#read.has(line))
+            .slice(-WINDOW);
+        const allowed = (line: ChatMessage) => {
+            const scope = this.#read.get(line);
+            return now >= line.sentAt && now - line.sentAt <= HOUR && (scope === "public" || (scope === "speaker" && samePerson(line)));
+        };
+        let best: Excerpt | undefined;
+        for (const [index, anchor] of recent.entries()) {
+            if (!allowed(anchor) || !samePerson(anchor)) continue;
+            const lines = [anchor];
+            for (const direction of [-1, 1]) {
+                for (let distance = 1; distance <= RADIUS; distance++) {
+                    const line = recent[index + distance * direction];
+                    if (!line || !allowed(line) || Math.abs(line.sentAt - anchor.sentAt) > NEIGHBOR_MS) break;
+                    if (direction < 0) lines.unshift(line);
+                    else lines.push(line);
+                }
+            }
+            const words = tokens(lines.map((line) => line.text).join(" "));
+            const matches = [...query].filter((word) => words.has(word)).length;
+            const score = matches / Math.max(1, query.size) + 1 - (now - anchor.sentAt) / HOUR;
+            if (!best || score >= best.score) best = { anchor, lines, score };
+        }
+        return best;
+    }
+
+    select(asker: ChatMessage, number: number, now: number, maxChars: number): RecentContext | undefined {
+        const here = channelKey(asker);
+        const pool = this.#pools.get(here);
+        if (!pool || asker.sender.isBot || !this.#window(here).includes(asker)) return undefined;
+        const person = this.#people.personOf(userKey(asker));
+        const samePerson = (line: ChatMessage) => this.#people.personOf(userKey(line)) === person;
+        const query = tokens(asker.text.slice(0, maxChars));
+        const candidates: Excerpt[] = [];
+        for (const [key, otherPool] of this.#pools) {
+            if (key === here || pool !== otherPool) continue;
+            const best = this.#best(key, samePerson, query, now);
+            if (best) candidates.push(best);
+        }
+        candidates.sort((a, b) => b.score - a.score);
+
+        const open = `<elsewhere>\nA wrote new message ${number} here.\n`;
+        const close = "</elsewhere>\n";
+        const sources: ChatMessage[] = [];
+        let block = open;
+        let groups = 0;
+        for (const { anchor, lines } of candidates) {
+            const heading = `Another group, ${Math.floor((now - anchor.sentAt) / 60_000)} min ago\n`;
+            // Drop the farthest neighbors first. Never include other people's lines without the matched speaker.
+            while (lines.length) {
+                const excerpt = heading + lines.map((line) => `${samePerson(line) ? "A" : "Other"}: ${line.text.trim()}\n`).join("");
+                if (Buffer.byteLength(block + excerpt + close) <= MAX_BYTES) {
+                    block += excerpt;
+                    sources.push(...lines);
+                    groups++;
+                    break;
+                }
+                if (lines.indexOf(anchor) > (lines.length - 1) / 2) lines.shift();
+                else lines.pop();
+            }
+            if (groups === MAX_GROUPS) break;
+        }
+        if (sources.length === 0) return undefined;
+        const valid = () => [asker, ...sources].every((line) => this.#window(channelKey(line)).includes(line));
+        return { block: block + close, sources, groups, valid };
+    }
+}

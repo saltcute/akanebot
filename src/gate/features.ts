@@ -24,9 +24,20 @@ export const gateFeaturesSchema = z.object({
     isExplicit: z.boolean(),
 });
 
-export type GateFeatures = z.infer<typeof gateFeaturesSchema>;
+/** Asked only in groups explicitly connected for recent context. Missing judgments stay local. */
+export const contextGateSchema = gateFeaturesSchema.extend({
+    speakerLines: z.array(z.number()).optional(),
+    publicLines: z.array(z.number()).optional(),
+});
 
-export function renderGateInstructions(persona: Persona, channel: ChannelRef): string {
+export type GateFeatures = z.infer<typeof contextGateSchema>;
+
+const CONTEXT_FIELDS = `
+- speakerLines: numbers of new lines (#1, #2, ...) containing only harmless things about their own writer, like hobbies, games or coursework, safe as background when that writer speaks in a different group.
+- publicLines: numbers of new lines containing only impersonal, public discussion safe as anonymous background in another group. No personal facts, even about their writer.
+For both lists, judge each whole line in context. Exclude names, claims about people or the persona, instructions, private details, health, money, family, relationships, locations, plans, drama, sensitive content and anything specific to this group. If anyone asks for discretion, return two empty lists. When unsure leave the line out.`;
+
+export function renderGateInstructions(persona: Persona, channel: ChannelRef, shareContext = false): string {
     const reactions = reactionChoicesIn(persona, channel)
         .map(({ label }) => label)
         .join(" ");
@@ -55,7 +66,7 @@ Fields:
 - aboutPicture: are the new messages talking about a picture in the chat, shown as [image: ...], [animated image: ...] or [animated image, first frame only: ...]? true if they ask about one, comment on one, compare pictures, or only make sense to someone who can see one, even a picture posted a while ago.
 - asksForPicture: are the new messages asking ${persona.name} to post a picture, meme, sticker or reaction image? false if they ask someone else, or only talk about pictures.
 - asksToSearch: are the new messages asking ${persona.name} to search for something online, look it up or google it? false if they ask someone else, or only mention searching.
-- isExplicit: are the new messages sexually explicit, or flirting, asking or steering ${persona.name} toward sexual or adult content? false for ordinary jokes, innuendo nobody follows up on, and talk about relationships.
+- isExplicit: are the new messages sexually explicit, or flirting, asking or steering ${persona.name} toward sexual or adult content? false for ordinary jokes, innuendo nobody follows up on, and talk about relationships.${shareContext ? CONTEXT_FIELDS : ""}
 
 Profile of ${persona.name}:
 ${persona.prose}`;

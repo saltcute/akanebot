@@ -3151,6 +3151,133 @@ describe("opening links", () => {
     });
 });
 
+describe("recent conversation across connected groups", () => {
+    const group = (channelId: string, contextPool = "friends") => ({ platform: "cli" as const, channelId, disclosed: true, contextPool });
+    const control = { groups: [group("group"), group("away")] };
+    const source = { ...QUIET, speakerLines: [1], publicLines: [2] };
+    const options = { control, persona: { talkativeness: 0 }, gates: [source, TALKING_TO_IT], captureReplies: true };
+
+    it("matches the actual asker across linked accounts, even when the last person to speak was someone else", async () => {
+        const people = new People([{ name: "alice", ids: ["cli:alice", "cli:elsewhere-name"] }]);
+        const { adapter, gate, reply, memoryStore, trace, settle } = await setup({ ...options, people });
+        adapter.say("elsewhere-name", "我正在学 TypeScript", "away");
+        adapter.say("outsider", "类型推导很方便", "away");
+        await settle();
+        adapter.say("alice", "@小茜 你也学过吗");
+        adapter.say("bob", "今晚吃什么");
+        await settle();
+        expect(gate.calls).toHaveLength(2);
+        expect(gate.calls[0]?.transcript).toContain("#1 elsewhere-name");
+        expect(gate.calls[1]?.transcript).not.toContain("TypeScript");
+        expect(reply.calls).toHaveLength(1);
+        const call = reply.calls[0];
+        expect(call?.stable).toContain("Decide shouldReply and replyingTo from <chat> alone");
+        expect(call?.transcript).toContain("<elsewhere>\nA wrote new message 1 here.");
+        expect(call?.transcript).toContain("A: 我正在学 TypeScript\nOther: 类型推导很方便");
+        expect(call?.transcript).not.toMatch(/outsider|elsewhere-name|cli:away|friends/);
+        expect(chatLines(call?.transcript)).toEqual(["alice: @小茜 你也学过吗", "bob: 今晚吃什么"]);
+        expect(call?.volatile).not.toContain("TypeScript");
+        expect(trace.ofKind("reply.context")[0]?.detail).toEqual({ groups: 1, lines: 2 });
+        expect(memoryStore.replyCaptures().map((capture) => capture.transcript)).toEqual([call?.transcript]);
+        expect(memoryStore.openSegment("cli:group").map((line) => line.text)).not.toContain("我正在学 TypeScript");
+    });
+
+    it.each(["edit", "edit after clearing", "remove", "opt-out"] as const)(
+        "invalidates a capture and the live excerpt on source %s",
+        async (action) => {
+            const { adapter, reply, memoryStore, runtime, settle } = await setup(options);
+            const id = adapter.say("alice", "最近在学 Java", "away");
+            adapter.say("outsider", "类型很有趣", "away");
+            await settle();
+            adapter.say("alice", "你呢");
+            await settle();
+            expect(memoryStore.replyCaptures()[0]?.transcript).toContain("类型很有趣");
+            if (action === "edit after clearing") runtime.clearConversation("cli:away");
+            if (action.startsWith("edit")) adapter.revise(id, "改成保密的内容");
+            if (action === "remove") adapter.remove([id], "away");
+            if (action === "opt-out") runtime.optOutPerson("cli:outsider");
+            expect(memoryStore.replyCaptures()).toEqual([]);
+            adapter.say("alice", "还在吗");
+            await settle();
+            expect(reply.calls[1]?.transcript).not.toMatch(/类型很有趣|改成保密的内容/);
+            if (action !== "opt-out") expect(reply.calls[1]?.transcript).not.toContain("<elsewhere>");
+        },
+    );
+
+    it("withholds the whole reply if it copies an excerpt, even across bursts", async () => {
+        const { adapter, trace, settle } = await setup({ ...options, reply: () => "你说你刚学了\n钢琴和吉他" });
+        adapter.say("alice", "刚学了钢琴和吉他", "away");
+        await settle();
+        adapter.say("alice", "你呢");
+        await settle();
+        expect(adapter.sent).toEqual([]);
+        expect(trace.ofKind("reply.copied_context")).toHaveLength(1);
+    });
+
+    it("keeps foreign context out of explicit chats even when both groups share", async () => {
+        const { adapter, explicit, settle } = await setup({
+            ...options,
+            gates: [source, { isExplicit: true }],
+            people: new People([{ name: "alice", ids: ["cli:alice"], explicit: true }]),
+            explicitRole: true,
+        });
+        adapter.say("alice", "我想学 Java", "away");
+        await settle();
+        adapter.say("alice", "你呢");
+        await settle();
+        expect(explicit.calls).toHaveLength(1);
+        expect(explicit.calls[0]?.transcript).not.toContain("<elsewhere>");
+    });
+
+    it("drops an in-flight reply and its capture if a source disappears", async () => {
+        let remove = () => {};
+        const { adapter, memoryStore, trace, settle } = await setup({
+            ...options,
+            reply: () => {
+                remove();
+                return "我也想学";
+            },
+        });
+        const id = adapter.say("alice", "最近在学 Java", "away");
+        await settle();
+        remove = () => adapter.remove([id], "away");
+        adapter.say("alice", "你呢");
+        await settle();
+        expect(trace.ofKind("reply.abandoned")[0]?.detail).toMatchObject({ contextChanged: true });
+        expect(adapter.sent).toEqual([]);
+        expect(memoryStore.replyCaptures()).toEqual([]);
+    });
+
+    it("never uses unread or operator-cleared context", async () => {
+        const { adapter, runtime, reply, settle } = await setup({ ...options, gates: [TALKING_TO_IT, source, TALKING_TO_IT] });
+        adapter.say("alice", "被跳过的消息", "away");
+        runtime.markConversationRead("cli:away");
+        adapter.say("alice", "在吗");
+        await settle();
+        adapter.say("alice", "最近在学 Java", "away");
+        await settle();
+        runtime.clearConversation("cli:away");
+        adapter.say("alice", "你呢");
+        await settle();
+        expect(reply.calls).toHaveLength(2);
+        for (const call of reply.calls) expect(call.transcript).not.toContain("<elsewhere>");
+    });
+
+    it("leaves ordinary groups on the original gate and reply prompts", async () => {
+        const { adapter, gate, reply, settle } = await setup({
+            ...options,
+            control: { groups: [group("away"), { ...group("group"), contextPool: undefined }] },
+        });
+        adapter.say("alice", "最近在学 Java", "away");
+        await settle();
+        adapter.say("alice", "你呢");
+        await settle();
+        expect(gate.calls[1]?.stable).not.toContain("speakerLines");
+        expect(reply.calls[0]?.stable).not.toContain("<elsewhere>");
+        expect(reply.calls[0]?.transcript).not.toContain("Java");
+    });
+});
+
 describe("capturing replies for replay", () => {
     it("keeps the request and answer exactly as the model had them", async () => {
         const memoryStore = new MemoryStore(":memory:");

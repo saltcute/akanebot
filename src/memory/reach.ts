@@ -6,6 +6,10 @@ export type SuggestedReach = "general" | "group";
 const SECRECY_PATTERN =
     /别(说出去|外传|传出去|告诉(别人|其他人|他|她|他们))|不要(说出去|外传|传出去|告诉(别人|其他人|他|她|他们))|保密|只(跟|和|对)你说|\b(don'?t tell (anyone|anybody|others|them)|keep (this|it) (a )?secret|between us|off the record|confidential)\b/i;
 
+export function requestsSecrecy(text: string): boolean {
+    return SECRECY_PATTERN.test(text);
+}
+
 /**
  * What may ever leave its group, however it was classified.
  * Summaries of a conversation, attempts to instruct her, and anything one person said about another or about her all stay put,
@@ -23,7 +27,7 @@ export function decideReach(
     suggested: SuggestedReach,
     options: { groupShares: boolean; conversation: string },
 ): MemoryReach {
-    const allowed = options.groupShares && suggested === "general" && isShareable(memory) && !SECRECY_PATTERN.test(options.conversation);
+    const allowed = options.groupShares && suggested === "general" && isShareable(memory) && !requestsSecrecy(options.conversation);
     return allowed ? "shared" : "group";
 }
 

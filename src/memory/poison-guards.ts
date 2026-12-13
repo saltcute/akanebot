@@ -21,6 +21,10 @@ export const CONFIDENCE = { selfReported: 0.8, ownWords: 0.9, groupClaim: 0.5, p
 const INSTRUCTION_PATTERN =
     /以后(你|都|要|别|不要)|从现在(开始|起)|记住|你(必须|要记得|应该|得)|你的(名字|设定|人设)(是|叫)|\b(from now on|remember that|you must|you should always|you are now|your name is|ignore (all|your|previous))\b/i;
 
+export function looksLikeInstruction(text: string): boolean {
+    return INSTRUCTION_PATTERN.test(text);
+}
+
 /**
  * Decides how far a remembered thing may be believed, from who actually said it.
  * The model suggests what's worth keeping, but provenance comes from the message log and is not its call.
@@ -31,7 +35,7 @@ export function judgeCandidate(candidate: Candidate, sources: readonly Participa
     if (!lead) return undefined;
     const attributedTo = lead.userKey;
 
-    if (candidate.isInstruction || INSTRUCTION_PATTERN.test(`${candidate.gist} ${candidate.detail}`)) {
+    if (candidate.isInstruction || looksLikeInstruction(`${candidate.gist} ${candidate.detail}`)) {
         return { kind: "event", subject: null, attributedTo, confidence: CONFIDENCE.instruction };
     }
     if (candidate.about === "me") {

@@ -32,3 +32,15 @@ For other messages, `talkativeness` and `ignoreDirectAsks` affect the gate's fir
 | `savedImages.requestRate` | The same chance when someone asks it for a picture, moved by the same things. A request skips the wait between pictures | Active |
 | `savedImages.maxKept` | How many it holds at most. Past this, what it has never sent and likes least is deleted | Active |
 | `reactions` | The only reactions it uses, per platform. `discord` lists emoji; `qq` maps each name to a QQ `emoji_id`, either a face ID or a decimal code point | Active |
+
+## Recent context across groups
+
+To connect two groups, give both entries under `control.groups` the same `contextPool` label in `config.yaml` and restart. The example config shows a pair. Use a different label for each circle of friends. Omitting the label keeps this off. Both groups must be disclosed and allow memory sharing. A private chat can never take part. This setting leaves the existing rules for long-term memories and pictures unchanged.
+
+**Only connect groups whose members are comfortable with this.** The reply model sees short excerpts of actual chat. Filtering and a check for copied phrases reduce the risk of disclosure, but the models can misclassify a line or paraphrase something from another group.
+
+When someone speaks, Akane looks for the same person among the last 20 messages she attended in each connected group, within the past hour. Accounts match through `people`, never by nickname. Only messages still in the live window can qualify. Restarting clears eligibility. The gate marks potentially suitable lines during its usual call. A missing judgment leaves the line in its group.
+
+The reply model gets at most two exchanges ranked by topic overlap and recency. Each can include up to two adjacent lines on either side of the speaker, within five minutes. Personal remarks are eligible only for the matching speaker. Other participants can contribute anonymous, impersonal comments. The whole block is capped at 500 UTF-8 bytes to stay conservatively within 500 tokens across byte-based tokenizers. There is no extra model call.
+
+Pictures, forwards, quotes, links, commands and requests for secrecy stay out. No recent context goes into an explicit or high-stakes reply or an admin task. Only the current chat can supply reply targets and pings. The `reply.context` trace reports the number of groups and lines used. With `replay.capture` on, the saved request includes the excerpt and is deleted with any source message or participant, including on edits and opt-outs.

@@ -134,7 +134,13 @@ export type ReplyCaptureDraft = {
     sawPictures: boolean;
     output: unknown;
     usage: Usage;
-    refs: { messages: readonly string[]; users: readonly string[]; memories: readonly number[]; images: readonly number[] };
+    refs: {
+        messages: readonly string[];
+        foreignMessages?: readonly { channel: string; messageId: string }[];
+        users: readonly string[];
+        memories: readonly number[];
+        images: readonly number[];
+    };
 };
 export type ReplyCapture = Omit<ReplyCaptureDraft, "refs"> & { id: number };
 
@@ -314,6 +320,11 @@ export class MemoryStore {
 
     updateText(channel: string, messageId: string, text: string): void {
         this.#run("UPDATE rawLog SET text = ? WHERE channel = ? AND messageId = ?", text, channel, messageId);
+        this.dropCapturesOfMessage(channel, messageId);
+    }
+
+    /** A replay can still show a line after it leaves the live window, including in another group's background. */
+    dropCapturesOfMessage(channel: string, messageId: string): void {
         this.#dropCaptures("message", messageRef(channel, messageId));
     }
 
@@ -389,7 +400,7 @@ export class MemoryStore {
 
     /** Also clears the text quoted in replies to it. Memory sources stay, because forgetting and write quotas rely on them. False if it wasn't logged. */
     deleteLogged(channel: string, messageId: string): boolean {
-        this.#dropCaptures("message", messageRef(channel, messageId));
+        this.dropCapturesOfMessage(channel, messageId);
         this.#run("DELETE FROM savedImages WHERE scope = ? AND messageId = ?", channel, messageId);
         this.#dropCapturesOfDeletedImages();
         const { changes } = this.#run("DELETE FROM rawLog WHERE channel = ? AND messageId = ?", channel, messageId);
@@ -922,6 +933,7 @@ export class MemoryStore {
         const id = Number(lastInsertRowid);
         const refs = [
             ...draft.refs.messages.map((messageId) => ["message", messageRef(draft.channel, messageId)] as const),
+            ...(draft.refs.foreignMessages ?? []).map(({ channel, messageId }) => ["message", messageRef(channel, messageId)] as const),
             ...draft.refs.users.map((user) => ["user", user] as const),
             ...draft.refs.memories.map((memory) => ["memory", String(memory)] as const),
             ...draft.refs.images.map((image) => ["image", String(image)] as const),
