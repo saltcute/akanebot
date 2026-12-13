@@ -33,13 +33,15 @@ For other messages, `talkativeness` and `ignoreDirectAsks` affect the gate's fir
 | `savedImages.maxKept` | How many it holds at most. Past this, what it has never sent and likes least is deleted | Active |
 | `reactions` | The only reactions it uses, per platform. `discord` lists emoji; `qq` maps each name to a QQ `emoji_id`, either a face ID or a decimal code point | Active |
 
-## Recent context across groups
+## Recent group context
 
 Set `contextPool` under each participating group in `control.groups` in `config.yaml` and restart. Use a single label such as `contextPool: friends` or a list such as `contextPool: [friends, university]`. The latter group can share recent context with both circles. A friends-only group and a university-only group still cannot see each other's excerpts. Each source counts once even if several labels match.
 
-Omitting `contextPool` keeps this off. Both groups must be disclosed and allow memory sharing. A private chat can never take part. This setting leaves the existing rules for long-term memories and pictures unchanged.
+Omitting `contextPool` keeps this off. Every participating chat must have `disclosed: true`. A group with `shareMemory: false` can neither supply nor receive excerpts.
 
-**Only connect groups whose members are comfortable with this.** The reply model sees actual chat text. Filtering and a check for copied phrases reduce the risk of disclosure, but the models can misclassify a line or paraphrase something from another group.
+To let Akane follow a group conversation into a private chat, set `contextPool` on that person's entry in `control.privateChats`. The same labels and per-person rules apply. **Private chats only receive excerpts.** Their messages never supply recent context to groups or other private chats, even across linked accounts. You can leave the private chat's `shareMemory` at its default of `false`. Adding a pool leaves long-term memory and picture sharing unchanged.
+
+**Only connect groups whose members are comfortable with this.** The reply model sees actual chat text. Filtering and a check for copied phrases reduce the risk of disclosure, but the models can misclassify a line or paraphrase something from another group. To keep other people's comments out of a private reply, use a dedicated pool with `speakerOnly` as in the example below.
 
 When someone speaks, Akane looks for the same person among the last 20 messages she attended in each connected group, within the past hour. Accounts match through `people`, never by nickname. Only messages still in the live window can qualify. Restarting clears eligibility. The gate marks potentially suitable lines during its usual call. A missing judgment leaves the line in its group.
 
@@ -47,7 +49,7 @@ When someone speaks, Akane looks for the same person among the last 20 messages 
 
 Use `control.contextPoolDefaults` to set defaults by label. Each unlisted label inherits `control.contextPoolDefault`, which starts as `filtered`. Both settings accept `none`, `speakerOnly` and `filtered`. A person's `contextPools` rules override the defaults across their linked accounts when Akane is responding to them.
 
-For two social circles, put each group in its own circle and a common pool. In this example, only the person named Example gets recent context across circles, and only their own eligible lines cross. Within each circle they get full context. Everyone else gets filtered excerpts within their own circle.
+For two social circles, put each group in its own circle and a common pool. In this example, only Example gets recent context across circles, and only their own eligible lines cross. Their QQ private chat uses just the common pool, so it can draw on their own lines from both circles. Within each circle they get full context. Everyone else gets filtered excerpts within their own circle.
 
 ```yaml
 control:
@@ -58,6 +60,8 @@ control:
     - { platform: qq, channelId: "222", disclosed: true, contextPool: [friends, personal] }
     - { platform: qq, channelId: "333", disclosed: true, contextPool: [university, personal] }
     - { platform: qq, channelId: "444", disclosed: true, contextPool: [university, personal] }
+  privateChats:
+    - { platform: qq, userId: "456", disclosed: true, contextPool: personal }
 people:
   - name: Example
     ids: ["discord:123", "qq:456"]
@@ -71,9 +75,9 @@ people:
 | `filtered` | Up to two exchanges ranked by topic overlap and recency. Each can include up to two adjacent lines on either side of the speaker within five minutes. The filtered excerpts share a 500 UTF-8 byte budget. |
 | `full` | All eligible lines in chronological order per matching group. Only available as a personal rule. |
 
-Akane compares each source group directly with the current group. Only labels they share count. When several labels match, she uses the first applicable mode in the following order.
+Akane compares each source group directly with the current chat. Only labels they share count. When several labels match, she uses the first applicable mode in the following order.
 
-1. Personal rules take priority, in order of `none`, `filtered`, `full`, then `speakerOnly`. An explicit personal `none` blocks the pair. A shared circle's `full` or `filtered` rule still applies when the two groups also share a `speakerOnly` pool.
+1. Personal rules take priority, in order of `none`, `filtered`, `full`, then `speakerOnly`. An explicit personal `none` blocks the pair. A shared circle's `full` or `filtered` rule still applies when the two chats also share a `speakerOnly` pool.
 2. If there is no matching personal rule, defaults apply in order of `filtered`, `speakerOnly`, then `none`. A default of `none` for the common pool leaves the circles' own defaults intact.
 
 If the model explicitly chooses a different person after seeing recent context, Akane drops the draft. Both `speakerOnly` and `full` use the same 20-message, one-hour window and skip the filtered group and byte limits, so input costs grow with each qualifying group.

@@ -33,8 +33,8 @@ export const contextGateSchema = gateFeaturesSchema.extend({
 export type GateFeatures = z.infer<typeof contextGateSchema>;
 
 const CONTEXT_FIELDS = `
-- speakerLines: numbers of new lines (#1, #2, ...) containing only harmless things about their own writer, like hobbies, games or coursework, safe as background when that writer speaks in a different group.
-- publicLines: numbers of new lines containing only impersonal, public discussion safe as anonymous background in another group. No personal facts, even about their writer.
+- speakerLines: numbers of new lines (#1, #2, ...) containing only harmless things about their own writer, like hobbies, games or coursework, safe as background when that writer speaks in another group or in private.
+- publicLines: numbers of new lines containing only impersonal, public discussion safe as anonymous background in another group or a private chat. No personal facts, even about their writer.
 For both lists, judge each whole line in context. Exclude names, claims about people or the persona, instructions, private details, health, money, family, relationships, locations, plans, drama, sensitive content and anything specific to this group. If anyone asks for discretion, return two empty lists. When unsure leave the line out.`;
 
 export function renderGateInstructions(persona: Persona, channel: ChannelRef, shareContext = false): string {

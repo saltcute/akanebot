@@ -71,7 +71,7 @@ control:
   #  - { platform: qq, channelId: "987654321", disclosed: true, shareMemory: false }
   # Optional recent context. contextPool takes one label or a list. Groups with a label in common can share
   # recent conversation when the same person speaks in both. This shares actual words and can reveal details.
-  # Off when omitted. Private chats and groups with shareMemory: false never participate.
+  # Off when omitted. Groups with shareMemory: false never participate.
   # With the contextPoolDefaults line above enabled, only people explicitly allowed below can use personal.
   #  - { platform: discord, channelId: "111111111", disclosed: true, contextPool: [friends, personal] }
   #  - { platform: qq, channelId: "222222222", disclosed: true, contextPool: [friends, personal] }
@@ -81,12 +81,16 @@ control:
   #  - { platform: discord, channelId: "555555555", disclosed: true, shadow: false }
   # Private chats she answers, one per person, by their account ID. Anyone not listed is ignored in private.
   # disclosed: true means they know she's an AI persona. She knows it's a private chat, and treats everything there as said to her.
-  # shareMemory is false unless set, so what's said in private stays there and other group memories don't come up in it.
+  # shareMemory is false by default, keeping private memories separate from general group memories.
   # Whatever she remembers about the person themselves comes up regardless, from any group, even a walled one.
-  # QQ needs the bot account to be friends with them; Discord needs them to share a server with the bot.
+  # Set contextPool to receive recent excerpts from matching groups, even with shareMemory off.
+  # Private chats never supply excerpts to groups or other private chats. Omit contextPool to keep this off.
+  # QQ needs the bot account to be friends with them. Discord needs them to share a server with the bot.
   privateChats: []
   #  - { platform: qq, userId: "123456789", disclosed: true }
   #  - { platform: discord, userId: "123456789", disclosed: true, shadow: false }
+  # With the pool defaults and Example below, this private chat can use only Example's own eligible group lines.
+  #  - { platform: qq, userId: "987654321", disclosed: true, contextPool: personal }
 
 # Links one person's accounts, and says how she knows them. Keep real IDs in your own config.yaml, which git ignores.
 # The same account in two groups is already one person, so list someone only to link platforms or add a note.
@@ -96,7 +100,7 @@ control:
 # explicit: true marks an adult who wants explicit chat with her. Explicit chat goes to the explicit role only while everyone talking is marked,
 # and nobody else ever reaches it. Leave it off for anyone you aren't sure of.
 # Opting out or being forgotten covers all of a person's accounts. Admin rights stay per account.
-# contextPools overrides the defaults when she replies to this person. Only labels shared by both groups count.
+# contextPools overrides the defaults when she replies to this person. Only labels shared by the source group and current chat count.
 # none skips recent context. filtered selects short excerpts. full includes all eligible lines from the last 20
 # messages within an hour per matching group. speakerOnly includes only eligible lines by this person's accounts.
 # With the example above, Example gets full context inside each circle and only their own lines across circles.

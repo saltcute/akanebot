@@ -1,4 +1,4 @@
-import { type ChannelRef, type ChatMessage, channelKey, chatKind } from "../adapters/types.ts";
+import { type ChannelRef, type ChatMessage, channelKey, chatKind, privatePartnerKey } from "../adapters/types.ts";
 import type { ContextPoolDefault, ContextPoolDefaults, People } from "../control/people.ts";
 import { userKey } from "../control/state.ts";
 import type { GateFeatures } from "../gate/features.ts";
@@ -68,7 +68,8 @@ export function copiesExcerpt(recent: RecentContext, bursts: readonly string[], 
 /** The gate only nominates numbered lines. An approval belongs to that version of a message in its live window.
  * No copies of chat text, no restored approvals after restart, and no way to discover a message from the raw log. */
 export class RecentConversations {
-    #pools = new Map<string, readonly string[]>();
+    #sources = new Map<string, readonly string[]>();
+    #destinations = new Map<string, readonly string[]>();
     #read = new WeakMap<ChatMessage, Scope>();
     #people: People;
     #window: (key: string) => readonly ChatMessage[];
@@ -86,16 +87,27 @@ export class RecentConversations {
         this.#window = window;
         this.#fallback = fallback;
         this.#defaults = defaults;
-        for (const group of groups) {
-            if (!group.disclosed || group.shareMemory === false || chatKind(group) !== "group" || !group.contextPool) continue;
-            const labels = typeof group.contextPool === "string" ? [group.contextPool] : group.contextPool;
+        for (const chat of groups) {
+            if (!chat.disclosed || !chat.contextPool) continue;
+            const labels = typeof chat.contextPool === "string" ? [chat.contextPool] : chat.contextPool;
             const pools = labels.map((label) => label.trim()).filter(Boolean);
-            if (pools.length) this.#pools.set(channelKey(group), pools);
+            if (!pools.length) continue;
+            const key = channelKey(chat);
+            // Private chats can opt in to receiving excerpts while keeping their memory wall intact.
+            if (chatKind(chat) === "group") {
+                if (chat.shareMemory === false) continue;
+                this.#sources.set(key, pools);
+            }
+            this.#destinations.set(key, pools);
         }
     }
 
-    enabled(key: string): boolean {
-        return this.#pools.has(key);
+    isSource(key: string): boolean {
+        return this.#sources.has(key);
+    }
+
+    canReceive(key: string): boolean {
+        return this.#destinations.has(key);
     }
 
     record(window: readonly ChatMessage[], numbered: readonly ChatMessage[], features: GateFeatures, maxChars: number): void {
@@ -160,16 +172,18 @@ export class RecentConversations {
 
     select(asker: ChatMessage, number: number, now: number, maxChars: number): RecentContext | undefined {
         const here = channelKey(asker);
-        const pools = this.#pools.get(here);
+        const pools = this.#destinations.get(here);
         if (!pools || asker.sender.isBot || !this.#window(here).includes(asker)) return undefined;
         const account = userKey(asker);
+        const partner = privatePartnerKey(here);
+        if (partner !== undefined && partner !== account) return undefined;
         const person = this.#people.personOf(account);
         const samePerson = (line: ChatMessage) => this.#people.personOf(userKey(line)) === person;
         const query = tokens(asker.text.slice(0, maxChars));
         const candidates: Excerpt[] = [];
         const windows: ChatMessage[][] = [];
-        // Compare each source directly with this group, once even if several labels match.
-        for (const [key, otherPools] of this.#pools) {
+        // Compare each source group directly with this chat, once even if several labels match.
+        for (const [key, otherPools] of this.#sources) {
             if (key === here) continue;
             const shared = pools.filter((pool) => otherPools.includes(pool));
             const mode = this.#people.contextMode(account, shared, this.#fallback, this.#defaults);

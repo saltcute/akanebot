@@ -400,8 +400,6 @@ describe("example config", () => {
         expect(() => parseGroups([{ ...group, contextPool: " " }])).toThrow();
         expect(() => parseGroups([{ ...group, contextPool: [] }])).toThrow();
         expect(() => parseGroups([{ ...group, contextPool: ["friends", " "] }])).toThrow();
-        const dm = { platform: "qq", userId: "1", disclosed: true, contextPool: "friends" };
-        expect(appConfigSchema.safeParse({ ...example, control: { privateChats: [dm] } }).success).toBe(false);
     });
 
     it("is valid, and every role's model has a price", () => {
@@ -432,6 +430,17 @@ describe("example config", () => {
 });
 
 describe("private chats in config", () => {
+    it("accepts the same pool labels as groups without opting private chats into memory sharing", () => {
+        const example = parse(readFileSync("config.example.yaml", "utf8"));
+        const parseChat = (contextPool: unknown) => {
+            const privateChats = [{ platform: "qq", userId: "7", disclosed: true, contextPool }];
+            return resolveGroups(appConfigSchema.parse({ ...example, control: { privateChats } }))[0];
+        };
+        expect(parseChat(" friends ")).toMatchObject({ channelId: "private:7", contextPool: "friends", shareMemory: false });
+        expect(parseChat(["friends", " school "])?.contextPool).toEqual(["friends", "school"]);
+        for (const invalid of [" ", [], ["friends", " "], "x".repeat(65)]) expect(() => parseChat(invalid)).toThrow();
+    });
+
     it("names each by the person, keeps it in shadow unless told, and walls it off by default", () => {
         const { shadow: _example, ...example } = parse(readFileSync("config.example.yaml", "utf8"));
         const privateChats = [

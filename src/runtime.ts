@@ -1067,7 +1067,7 @@ export class Runtime {
         const messageId = window.findLast(isSpoken)?.messageId;
         const idField = messageId ? { messageId } : {};
         const newMessages = window.slice(firstNewIndex).filter((message) => isSpoken(message) && !message.isSelf);
-        const shareContext = this.#recent.enabled(key);
+        const shareContext = this.#recent.isSource(key);
         const replyNumbers = numberNewMessages(newMessages);
         const transcript = renderTranscript(window, persona, firstNewIndex, undefined, shareContext ? replyNumbers : undefined);
         const writers = this.#peopleIn(newMessages, clock.now());
@@ -1211,11 +1211,12 @@ export class Runtime {
         const role = explicit ? "explicit" : technical ? "technical" : "reply";
         const pictures = llm.canSee(role) ? choosePictures(window, firstNewIndex, features.aboutPicture, this.#options.picturesPerReply ?? 0) : [];
         const volatile = renderReplyState({ now, persona, competence, situation });
-        const stable = renderReplyInstructions(persona, chatKind(channel.ref), shareContext);
+        const receiveContext = this.#recent.canReceive(key);
+        const stable = renderReplyInstructions(persona, chatKind(channel.ref), receiveContext);
         const fetched = await Promise.all(pictures.map(({ image }) => this.#fetched(channel.ref.platform, image)));
         const number = asker && replyNumbers.get(asker.messageId);
         const recent =
-            shareContext && asker && number && !forced && !features.isExplicit && !features.highStakes
+            receiveContext && asker && number && !forced && !features.isExplicit && !features.highStakes
                 ? this.#recent.select(asker, number, clock.now(), persona.maxCharsRead)
                 : undefined;
         if (recent) trace.record("reply.context", { channel: key, ...idField, detail: { groups: recent.groups, lines: recent.sources.length } });

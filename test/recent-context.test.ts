@@ -39,7 +39,10 @@ function setup(people = new People(), fallback: ContextPoolDefault = "filtered")
         group("separate", "school"),
         group("both", ["friends", "school"]),
         group("overlap", ["school", "friends", "friends"]),
-        group("private:alice"),
+        { ...group("private:alice"), shareMemory: false },
+        { ...group("private:alt", ["friends", "school"]), shareMemory: true },
+        { ...group("private:unlisted"), disclosed: false },
+        { ...group("private:ordinary"), contextPool: undefined, shareMemory: true },
         { ...group("walled"), shareMemory: false },
         { ...group("unknown"), disclosed: false },
         { ...group("ordinary"), contextPool: undefined },
@@ -134,6 +137,35 @@ describe("per-person context modes", () => {
     });
 });
 
+describe("private chats receiving group context", () => {
+    const people = new People([{ name: "alice", ids: ["qq:alice", "qq:alt"], contextPools: { friends: "speakerOnly", school: "none" } }]);
+
+    it("applies the partner's rules to matching groups across linked accounts", () => {
+        const { add, select } = setup(people);
+        const own = line("one", "I play piano", "alt");
+        add([own, line("one", "music theory", "bob")], { speakerLines: [1], publicLines: [2] });
+        add([line("two", "guitar", "bob")], { publicLines: [1] });
+        for (const channel of ["separate", "walled", "unknown", "ordinary"]) add([line(channel, "drums")]);
+        expect(select(line("private:alice", "music"))?.sources).toEqual([own]);
+        expect(select(line("private:alt", "music", "alt"))?.sources).toEqual([own]);
+        expect(select(line("private:alice", "music", "alt"))).toBeUndefined();
+    });
+
+    it("never takes excerpts from private chats, even with shared memory and a matching speaker", () => {
+        const { add, select } = setup(people);
+        add([line("private:alice", "piano")]);
+        add([line("private:alt", "guitar", "alt")]);
+        expect(select()).toBeUndefined();
+        expect(select(line("private:alice", "music"))).toBeUndefined();
+    });
+
+    it.each(["unlisted", "ordinary"])("requires disclosure and an explicit pool for private:%s", (id) => {
+        const { add, select } = setup();
+        add([line("one", "piano", id)]);
+        expect(select(line(`private:${id}`, "music", id))).toBeUndefined();
+    });
+});
+
 describe("selecting background from live group windows", () => {
     it("shares directly with each pool without connecting the two pools through a common group", () => {
         const { add, select } = setup();
@@ -155,7 +187,7 @@ describe("selecting background from live group windows", () => {
         expect(select(line("both", "music"))).toMatchObject({ groups: 1, sources: [source] });
     });
 
-    it.each(["private:alice", "unknown", "walled", "separate", "ordinary"])("never crosses the boundary in either direction for %s", (channel) => {
+    it.each(["unknown", "walled", "separate", "ordinary"])("never crosses the boundary in either direction for %s", (channel) => {
         const { add, select } = setup();
         add([line(channel, "maimai")]);
         expect(select()).toBeUndefined();

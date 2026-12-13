@@ -3151,7 +3151,7 @@ describe("opening links", () => {
     });
 });
 
-describe("recent conversation across connected groups", () => {
+describe("recent conversation from connected groups", () => {
     const group = (channelId: string, contextPool: string | string[] = "friends") => ({
         platform: "cli" as const,
         channelId,
@@ -3161,6 +3161,36 @@ describe("recent conversation across connected groups", () => {
     const control = { groups: [group("group"), group("away")] };
     const source = { ...QUIET, speakerLines: [1], publicLines: [2] };
     const options = { control, persona: { talkativeness: 0 }, gates: [source, TALKING_TO_IT], captureReplies: true };
+
+    it("uses group excerpts only in the private reply, leaving the private gate and memory segment local", async () => {
+        const { adapter, gate, reply, trace, memoryStore, settle } = await setup({
+            ...options,
+            control: { groups: [group("away"), { ...group("private:alice"), shareMemory: false }] },
+        });
+        const id = adapter.say("alice", "我在学钢琴", "away");
+        adapter.say("bob", "练习曲很难", "away");
+        await settle();
+        adapter.say("alice", "你觉得呢", "private:alice");
+        await settle();
+        expect(gate.calls[0]?.stable).toContain("speakerLines");
+        expect(gate.calls[1]?.stable).toContain("private one-on-one chat");
+        expect(gate.calls[1]?.stable).not.toContain("speakerLines");
+        expect(gate.calls[1]?.transcript).not.toMatch(/钢琴|练习曲/);
+        const call = reply.calls[0];
+        expect(call?.stable).toContain("in a private chat with one person");
+        expect(call?.stable).toContain("<elsewhere>");
+        expect(call?.transcript).toContain("A: 我在学钢琴\nOther: 练习曲很难");
+        expect(call?.transcript).not.toMatch(/bob|away|friends/);
+        expect(chatLines(call?.transcript)).toEqual(["alice: 你觉得呢"]);
+        expect(trace.ofKind("reply.context")[0]?.detail).toEqual({ groups: 1, lines: 2 });
+        expect(memoryStore.openSegment("cli:private:alice").map((line) => line.text)).toEqual(["你觉得呢", "哈哈"]);
+        expect(memoryStore.replyCaptures()[0]?.transcript).toBe(call?.transcript);
+        adapter.remove([id], "away");
+        expect(memoryStore.replyCaptures()).toEqual([]);
+        adapter.say("alice", "嗯嗯", "private:alice");
+        await settle();
+        expect(reply.calls[1]?.transcript).not.toContain("<elsewhere>");
+    });
 
     it("keeps each circle's context while carrying only the selected speaker's lines across circles", async () => {
         const people = new People([
