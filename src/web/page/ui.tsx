@@ -610,7 +610,7 @@ export function Slider({
 }
 
 export function Loading() {
-    return <span class="loading loading-dots loading-sm" role="status" aria-label="Loading" />;
+    return <span class="spinner" role="status" aria-label="Loading" />;
 }
 
 export function Search({ value, onInput, label }: { value: string; onInput: (value: string) => void; label: string }) {

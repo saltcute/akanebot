@@ -107,6 +107,11 @@
         @apply max-md:border-t;
     }
 
+    /* daisyUI's loading indicators are data: images, which the page's CSP blocks, so this one is a bordered circle. */
+    .spinner {
+        @apply inline-block size-4 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent align-middle motion-reduce:animate-none;
+    }
+
     .toolbar {
         @apply flex flex-wrap items-center gap-2 border-b border-base-300 bg-base-100 px-4 py-2.5;
     }
