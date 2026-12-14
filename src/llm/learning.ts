@@ -197,6 +197,42 @@ const MAX_WARM_MS = 15 * 60_000;
 let warm: { pair: Pair; cancel: () => void } | undefined;
 let pooling = false;
 
+/**
+ * Removes containers and networks that a worker process which no longer exists left behind, such as a warm pair when the
+ * worker was killed. Anything belonging to a running process, like a one-off command's job, is left alone.
+ */
+export async function sweepOrphans() {
+    const alive = (pid: number) => {
+        try {
+            process.kill(pid, 0);
+            return true;
+        } catch (error) {
+            return (error as NodeJS.ErrnoException).code === "EPERM";
+        }
+    };
+    const owner = (name: string) => Number(/^akanebot-(?:job|learning-executor)-(\d+)-\d+/.exec(name)?.[1] ?? Number.NaN);
+    const orphaned = (name: string) => {
+        const pid = owner(name);
+        return Number.isInteger(pid) && pid !== process.pid && !alive(pid);
+    };
+    const executors = (await docker("docker", ["ps", "-a", "--filter", "name=akanebot-learning-executor-", "--format", "{{.Names}}"])).stdout
+        .split("\n")
+        .filter((name) => name && orphaned(name));
+    for (const name of executors) await docker("docker", ["rm", "--force", "--volumes", name]).catch(() => {});
+    const networks = (await docker("docker", ["network", "ls", "--filter", "name=akanebot-job-", "--format", "{{.Name}}"])).stdout
+        .split("\n")
+        .filter((name) => /^akanebot-job-\d+-\d+(?:-out)?$/.test(name) && orphaned(name));
+    for (const name of networks) {
+        const attached = await docker("docker", ["network", "inspect", "--format", "{{range $id, $c := .Containers}}{{$id}} {{end}}", name]).catch(
+            () => ({ stdout: "" }),
+        );
+        for (const id of attached.stdout.trim().split(/\s+/).filter(Boolean))
+            await docker("docker", ["rm", "--force", "--volumes", id]).catch(() => {});
+        await docker("docker", ["network", "rm", name]).catch(() => {});
+    }
+    return { executors: executors.length, networks: networks.length };
+}
+
 /** Keeps one pair warm from now on. Only the long-running worker does this, never a one-off command. */
 export function warmSkillRunner(clock: Clock) {
     pooling = true;

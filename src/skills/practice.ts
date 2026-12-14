@@ -1,5 +1,6 @@
-import { chmodSync } from "node:fs";
+import { chmodSync, unlinkSync } from "node:fs";
 import { createServer, request } from "node:http";
+import { connect } from "node:net";
 import { z } from "zod";
 import type { Clock } from "../lib/clock.ts";
 import type { Catalog } from "./catalog.ts";
@@ -304,6 +305,20 @@ export function serveLearning(
             current = null;
             finished.resolve();
         }
+    });
+    // A worker that was killed before it could close leaves its socket file behind. If nothing answers on it, it's that
+    // leftover, so it goes. If something does, another worker is running, and this one doesn't start.
+    server.once("error", (error: NodeJS.ErrnoException) => {
+        if (error.code !== "EADDRINUSE") return server.emit("fatal", error);
+        const probe = connect(socketPath);
+        probe.once("connect", () => {
+            probe.destroy();
+            server.emit("fatal", error);
+        });
+        probe.once("error", () => {
+            unlinkSync(socketPath);
+            server.listen(socketPath, () => chmodSync(socketPath, 0o600));
+        });
     });
     server.listen(socketPath, () => chmodSync(socketPath, 0o600));
     return server;

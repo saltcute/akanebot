@@ -1,5 +1,5 @@
 import { EventEmitter, once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { RequestOptions, request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -182,6 +182,28 @@ describe("learning jobs", () => {
             learning.resolve(reportFixture);
             server.close();
             server.closeAllConnections();
+            catalog.close();
+            rmSync(root, { recursive: true });
+        }
+    });
+    it("clears a socket file a killed worker left behind, but never starts beside a live one", async () => {
+        const root = mkdtempSync(join(tmpdir(), "akane-stale-"));
+        const path = join(root, "worker.sock");
+        const clock = new ManualClock();
+        const catalog = new Catalog(":memory:", clock);
+        writeFileSync(path, "");
+        const first = serveLearning(path, catalog, clock, async () => proposal);
+        await new Promise((resolve) => first.once("listening", resolve));
+        try {
+            expect((await workerStatus(clock, path))?.queued).toBe(0);
+            const second = serveLearning(path, catalog, clock, async () => proposal);
+            // The worker handles the listen error itself and reports a live rival as fatal.
+            const error = await new Promise<NodeJS.ErrnoException>((resolve) => second.once("fatal", resolve));
+            expect(error.code).toBe("EADDRINUSE");
+            expect((await workerStatus(clock, path))?.queued).toBe(0);
+        } finally {
+            first.close();
+            first.closeAllConnections();
             catalog.close();
             rmSync(root, { recursive: true });
         }

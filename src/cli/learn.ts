@@ -12,6 +12,7 @@ import {
     sandboxTask,
     skillRunnerWarm,
     stopSkillRunner,
+    sweepOrphans,
     warmSkillRunner,
 } from "../llm/learning.ts";
 import { Catalog, evaluate, SKILL_PATH } from "../skills/catalog.ts";
@@ -92,17 +93,19 @@ async function main() {
                     skillRunnerWarm,
                 );
                 await new Promise<void>((resolve, reject) => {
-                    server.once("error", reject);
+                    server.once("fatal", reject);
                     server.once("listening", () => {
-                        // A skill run starts from a pair of containers already set up, and the next one warms behind it.
-                        warmSkillRunner(clock);
+                        // Clear up after a worker that was killed, then start a pair of containers set up ahead for skill runs.
+                        void sweepOrphans()
+                            .catch(() => console.error("Couldn't clear up after an earlier worker"))
+                            .finally(() => warmSkillRunner(clock));
                         console.log("Ready for operator requests and one self-initiated job per UTC day.");
                     });
+                    // Close the socket first, which removes its file, so a worker killed partway through stopping can't block
+                    // the next one. The warm pair goes after.
                     const finish = () => {
-                        void stopSkillRunner().finally(() => {
-                            server.close(() => resolve());
-                            server.closeAllConnections();
-                        });
+                        server.close(() => void stopSkillRunner().finally(resolve));
+                        server.closeAllConnections();
                     };
                     process.once("SIGINT", finish);
                     process.once("SIGTERM", finish);
