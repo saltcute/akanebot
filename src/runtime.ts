@@ -2070,7 +2070,12 @@ export class Runtime {
             if (!image) continue;
             const fetched = await this.#fetched(message.platform, image);
             const look = await this.#lookAt(image, fetched, persona, signal, message.sourceRequest);
-            if (!look) continue;
+            if (!look) {
+                // It stays an unread picture. Said here so a picture that never loads isn't a mystery.
+                if (!signal.aborted)
+                    this.#options.trace.record("image.skipped", { channel: key, messageId: message.messageId, detail: { reason: "unreadable" } });
+                continue;
+            }
             const text = message.text.replace(IMAGE_PLACEHOLDER, () => renderCaption(look.description, motionOf(fetched)));
             // An explicit one is never looked at again. She keeps only the description, which says nothing.
             perception.annotate(message.messageId, text, look.explicit ? undefined : image);
@@ -2342,8 +2347,8 @@ export class Runtime {
         const target = skills.length ? await opener.inputsFor(link.url, signal) : undefined;
         const match =
             target && skills.flatMap((skill) => target.inputs.filter((input) => acceptsInput(skill, input)).map((input) => ({ skill, input })))[0];
-        // Sent to her, a link one of her skills reads is as good as being asked to look.
-        const asked = !!match && isAddressed(message);
+        // An operator's link that one of her skills reads is always opened: that's what they taught her the skill for.
+        const asked = !!match;
         const chance = openChance(curiosity, { addressed: isAddressed(message), lowBattery: this.vitals.battery() < LOW_BATTERY });
         if (!asked && !this.#linkRng.chance(chance)) {
             trace.record("link.skipped", { ...idFields, detail: { reason: "not_curious" } });

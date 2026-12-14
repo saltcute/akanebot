@@ -9,7 +9,8 @@ const LINK_MIME = "text/uri-list";
 /** Links come from the platform, but the bot itself fetches them, so they may only point at where that platform keeps pictures. The simulator's are typed by the operator. */
 const IMAGE_HOSTS: Readonly<Record<Platform, readonly string[] | undefined>> = {
     discord: ["cdn.discordapp.com", "media.discordapp.net"],
-    qq: ["qq.com", "qq.com.cn", "qpic.cn", "qlogo.cn"],
+    // ugcimg.cn is Tencent's too: QQ keeps the pictures of mini-program cards, like a Bilibili video's, there.
+    qq: ["qq.com", "qq.com.cn", "qpic.cn", "qlogo.cn", "ugcimg.cn"],
     cli: undefined,
 };
 

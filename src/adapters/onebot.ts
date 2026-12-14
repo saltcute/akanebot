@@ -1,5 +1,6 @@
 // biome-ignore-all lint/style/useNamingConvention: these names are OneBot's wire format
 import { z } from "zod";
+import { isImageSource } from "../images/download.ts";
 import type { CancelTimer, Clock } from "../lib/clock.ts";
 import type {
     Adapter,
@@ -179,11 +180,9 @@ function describeSegment({ type, data }: Segment, selfId: string, { selfName, na
         case "forward":
             return "[forwarded messages]";
         case "json":
-        case "xml": {
+        case "xml":
             // A card's picture, such as a video's cover, follows it as a picture of its own.
-            const card = readCard({ type, data });
-            return `${shareCard(card?.parts ?? [])}${card?.preview ? "[image]" : ""}`;
-        }
+            return `${shareCard(readCard({ type, data })?.parts ?? [])}${cardPicture({ type, data }) ? "[image]" : ""}`;
         default:
             return "";
     }
@@ -243,6 +242,12 @@ function xmlCard(raw: string): Card {
     const url = (/\burl="([^"]*)"/.exec(raw)?.[1] ?? "").replaceAll("&amp;", "&");
     const cover = (/<picture[^>]*\bcover="([^"]*)"/.exec(raw)?.[1] ?? /\bcover="([^"]*)"/.exec(raw)?.[1] ?? "").replaceAll("&amp;", "&");
     return withLink([title, summary, title || summary ? undefined : xmlField(raw, /\bbrief="([^"]*)"/)], url, cover);
+}
+
+/** A card's own picture, only from where QQ keeps pictures. Anyone can write a card's JSON, so it mustn't send her anywhere else. */
+function cardPicture(segment: Segment): string | undefined {
+    const preview = readCard(segment)?.preview;
+    return preview && isImageSource("qq", preview) ? preview : undefined;
 }
 
 function readCard({ type, data }: Segment): Card | undefined {
@@ -349,7 +354,7 @@ export function toChatMessage(
     // In the order their placeholders appear: pictures sent as such, and the pictures cards show.
     const images = event.message.flatMap((segment): ChatImage[] => {
         if (isDescribableImage(segment)) return [{ url: asText(segment.data.url) }];
-        const preview = readCard(segment)?.preview;
+        const preview = cardPicture(segment);
         return preview ? [{ url: preview, preview: true }] : [];
     });
     const replyTo = asText(event.message.find((segment) => segment.type === "reply")?.data.id);

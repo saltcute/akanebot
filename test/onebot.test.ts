@@ -213,6 +213,14 @@ describe("OneBot message mapping", () => {
         expect(both?.images?.map((image) => image.preview ?? false)).toEqual([false, true]);
         const unsafe = { meta: { x: { title: "T", preview: "javascript:alert(1)" } } };
         expect(map([{ type: "json", data: { data: JSON.stringify(unsafe) } }])).not.toHaveProperty("images");
+        // Anyone can write a card, so its picture is only taken from where QQ keeps pictures.
+        const elsewhere = { meta: { x: { title: "T", preview: "https://tracker.example/pixel.jpg" } } };
+        expect(map([{ type: "json", data: { data: JSON.stringify(elsewhere) } }])).toMatchObject({ text: "[card: T]" });
+        expect(map([{ type: "json", data: { data: JSON.stringify(elsewhere) } }])).not.toHaveProperty("images");
+        const miniProgram = { meta: { detail_1: { title: "哔哩哔哩", desc: "x", preview: "https://pic.ugcimg.cn/abc/jpg1" } } };
+        expect(map([{ type: "json", data: { data: JSON.stringify(miniProgram) } }])?.images).toEqual([
+            { url: "https://pic.ugcimg.cn/abc/jpg1", preview: true },
+        ]);
     });
 
     it("keeps a card's address on the message for her to open, never in the text, a quote or a forward", () => {

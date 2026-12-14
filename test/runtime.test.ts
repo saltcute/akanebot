@@ -348,6 +348,13 @@ describe("Runtime", () => {
             expect(answer?.images?.map((image) => image.label)).toContain("[picture 1 from the link you opened]");
             expect(trace.ofKind("link.read").map((event) => event.detail)).toEqual([{ site: "bilibili", layer: "skill", skill: id }]);
             expect(JSON.stringify(trace.ofKind("link.read"))).not.toContain("BV1xx411c7mD");
+            // Not even sent to her: one of her skills reads it, so she opens it.
+            adapter.say("admin", "https://www.bilibili.com/video/BV1yy411c7mD");
+            await settle();
+            expect(calls).toEqual([
+                [id, "BV1xx411c7mD"],
+                [id, "BV1yy411c7mD"],
+            ]);
             catalog.close();
         });
         it("follows a card's b23.tv link to the video for a skill, and falls back to the built-in reader when the skill fails", async () => {
@@ -415,6 +422,13 @@ describe("Runtime", () => {
                 }
                 catalog.close();
             }
+        });
+        it("says when a picture couldn't be looked at", async () => {
+            const { adapter, settle, trace, catalog } = await skilled({ gate: {}, vision: () => "{broken" });
+            const id = adapter.say("admin", "@akane [img:https://cdn.example/a.png]");
+            await settle();
+            expect(trace.ofKind("image.skipped").map((event) => [event.messageId, event.detail])).toEqual([[id, { reason: "unreadable" }]]);
+            catalog.close();
         });
         it("never posts a program's picture for a guest", async () => {
             const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
