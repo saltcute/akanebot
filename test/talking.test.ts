@@ -420,6 +420,14 @@ describe("example config", () => {
         expect(appConfigSchema.safeParse({ ...example, roles: optional }).success).toBe(true);
     });
 
+    it("treats a role left empty, with everything under it commented out, as not configured", () => {
+        const example = parse(readFileSync("config.example.yaml", "utf8"));
+        const config = appConfigSchema.parse({ ...example, roles: { ...example.roles, audit: null } });
+        expect(config.roles).not.toHaveProperty("audit");
+        const empty = appConfigSchema.safeParse({ ...example, roles: { ...example.roles, gate: null } });
+        expect(empty.error?.issues.map((issue) => issue.path.join("."))).toEqual(["roles.gate"]);
+    });
+
     it("keeps a group in shadow unless the config says otherwise", () => {
         const example = parse(readFileSync("config.example.yaml", "utf8"));
         const group = (channelId: string, shadow?: boolean) => ({

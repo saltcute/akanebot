@@ -14,7 +14,10 @@ const roleSchema = roleTargetSchema.extend({
 
 export const llmConfigSchema = z.strictObject({
     backends: z.record(z.string(), z.looseObject({ type: z.string().min(1) })),
-    roles: z.record(z.string(), roleSchema),
+    /** A role left empty, like `audit:` with everything under it commented out, isn't configured. */
+    roles: z
+        .record(z.string(), roleSchema.nullable())
+        .transform((roles) => Object.fromEntries(Object.entries(roles).flatMap(([name, role]) => (role ? [[name, role] as const] : [])))),
 });
 
 export type LlmConfig = z.infer<typeof llmConfigSchema>;
