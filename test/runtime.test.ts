@@ -381,6 +381,66 @@ describe("Runtime", () => {
             expect(chatLines(reply.calls.at(-1)?.transcript).at(-1)).toContain("内置简介");
             catalog.close();
         });
+        it("posts a picture her program brought back only when an operator asked for one, re-encoded, and never an explicit one", async () => {
+            const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
+                // biome-ignore lint/style/useNamingConvention: EXIF tag names
+                .withMetadata({ exif: { IFD0: { Artist: "private-metadata" } } })
+                .jpeg()
+                .toBuffer();
+            const output: SkillOutput = { text: "fragile — Hiten", images: [{ data: png.toString("base64"), mediaType: "image/jpeg" }] };
+            const cases = [
+                { who: "admin", asks: true, explicit: false, posted: true },
+                { who: "admin", asks: false, explicit: false, posted: false },
+                { who: "admin", asks: true, explicit: true, posted: false },
+            ];
+            for (const { who, asks, explicit, posted } of cases) {
+                const { adapter, settle, reply, trace, catalog } = await skilled(
+                    {
+                        gate: { useSkill: "Video info", skillInput: "BV1xx411c7mD", asksForPicture: asks },
+                        vision: () => JSON.stringify(look({ description: "一张插画", explicit })),
+                        reply: () => JSON.stringify({ messages: ["给"], postPicture: 1 }),
+                        pictureMaxEdge: 64,
+                    },
+                    output,
+                );
+                adapter.say(who, "@akane 给我发张图 BV1xx411c7mD");
+                await settle();
+                expect(adapter.sentImages).toHaveLength(posted ? 1 : 0);
+                if (posted) {
+                    const sent = adapter.sentImages[0]?.image;
+                    expect(sent?.mime).toBe("image/jpeg");
+                    expect(Buffer.from(sent?.bytes ?? []).includes(Buffer.from("private-metadata"))).toBe(false);
+                    expect(reply.calls.at(-1)?.volatile).toContain("you may post one your program brought back");
+                    expect(trace.ofKind("learning.posted")).toHaveLength(1);
+                }
+                catalog.close();
+            }
+        });
+        it("never posts a program's picture for a guest", async () => {
+            const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
+                .png()
+                .toBuffer();
+            // A guest's link is read the built-in way, so there's no program picture to post.
+            const links = new LinkOpener({
+                clock: new ManualClock(),
+                sites: { fetcher: { json: async () => ({ code: 0, data: { title: "t" } }), redirect: async () => undefined }, options: {} },
+            });
+            const { adapter, settle, catalog, calls } = await skilled(
+                {
+                    gate: { asksForPicture: true },
+                    reply: () => JSON.stringify({ messages: ["给"], postPicture: 1 }),
+                    links,
+                    persona: { links: { curiosity: 1, dailyCap: 10 } },
+                    pictureMaxEdge: 64,
+                },
+                { text: "t", images: [{ data: png.toString("base64"), mediaType: "image/png" }] },
+            );
+            adapter.say("guest", "@akane 发张图 https://www.bilibili.com/video/BV1xx411c7mD");
+            await settle();
+            expect(calls).toEqual([]);
+            expect(adapter.sentImages).toHaveLength(0);
+            catalog.close();
+        });
         it("learns a missing ability, puts it in use, answers the original request with it and then just uses it", async () => {
             const catalog = new Catalog(":memory:", new ManualClock());
             const tasks: SkillTask[] = [];

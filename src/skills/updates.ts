@@ -32,7 +32,8 @@ export type Updates = { clock: Clock; offer: (update: ResearchUpdate) => void };
 export const updateSchema = z.strictObject({ message: z.string().trim().min(1).max(500) });
 
 /** A picture from a skill, already checked and described. */
-export type SkillPicture = { inline: InlineImage; description: string; caption: string };
+/** `post` is a clean copy to send, re-encoded so nothing from the file but its pixels goes out. */
+export type SkillPicture = { inline: InlineImage; description: string; caption: string; post?: { bytes: Uint8Array; mime: string } };
 
 export async function composeUpdate(
     llm: LlmRegistry,

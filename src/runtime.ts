@@ -49,7 +49,7 @@ import {
     renderVisionInstructions,
 } from "./images/look.ts";
 import { canUseHere, chooseOffers, type OfferedImage, type OfferState, offerChance } from "./images/offer.ts";
-import { type InlineImage, isAnimated, shrinkImage } from "./images/shrink.ts";
+import { type InlineImage, isAnimated, postableCopy, shrinkImage } from "./images/shrink.ts";
 import { type Clock, sleep } from "./lib/clock.ts";
 import type { CostMeter } from "./lib/cost.ts";
 import type { Rng } from "./lib/rng.ts";
@@ -1581,6 +1581,16 @@ export class Runtime {
         const notifications = newMessages
             .filter((message) => !message.forced && (message.mentionsSelf || message.repliesToSelf))
             .map((message) => `#${replyNumbers.get(message.messageId)}`);
+        // Pictures her programs brought back, numbered as she sees them. She may post one only when an operator asked her for a picture.
+        const ownPictures = [...(skillRun?.pictures ?? []), ...linkPictures];
+        const programCount = skillRun?.pictures.length ?? 0;
+        const canPost =
+            ownPictures.some((picture) => picture.post) &&
+            !!channel.adapter.sendImage &&
+            features.asksForPicture &&
+            decision.addressed &&
+            !!askerKey &&
+            this.#isOperator(askerKey);
         const { search, links, learning, workerStatus, control } = this.#options;
         const access = await capabilities({
             search,
@@ -1634,7 +1644,13 @@ export class Runtime {
                           : "A web search was attempted but returned no usable result. This says nothing about general internet access.",
                   ]
                 : []),
-            ...(requested && !technical ? [pictureRequestNote(declined)] : []),
+            ...(canPost
+                ? [
+                      "They asked you for a picture, and you may post one your program brought back: put its number in postPicture. Only post one that fits what they asked for.",
+                  ]
+                : requested && !technical
+                  ? [pictureRequestNote(declined)]
+                  : []),
             ...(forced ? [forcedNote(persona)] : []),
             ...(explicit ? [EXPLICIT_NOTE] : []),
         ];
@@ -1683,12 +1699,13 @@ export class Runtime {
                 return { url: image.url, label, ...(inline ? { inline } : {}) };
             });
             // What her own program brought back. She only sees them on a model that takes pictures, and has the captions either way.
-            if (llm.canSee(role)) {
-                for (const [index, picture] of (skillRun?.pictures ?? []).entries())
-                    images.push({ url: "", label: `[picture ${index + 1} from your program]`, inline: picture.inline });
-                for (const [index, picture] of linkPictures.entries())
-                    images.push({ url: "", label: `[picture ${index + 1} from the link you opened]`, inline: picture.inline });
-            }
+            if (llm.canSee(role))
+                for (const [index, picture] of ownPictures.entries())
+                    images.push({
+                        url: "",
+                        label: `[picture ${index + 1} from ${index < programCount ? "your program" : "the link you opened"}]`,
+                        inline: picture.inline,
+                    });
             return llm.generate(role, {
                 stable,
                 transcript: `${context}${shown.length > 0 ? renderTranscript(window, persona, firstNewIndex, numbers, replyNumbers) : replyTranscript}`,
@@ -1751,8 +1768,10 @@ export class Runtime {
         }
 
         const bursts = shouldReply ? toBursts(result.data.messages, lowBattery ? 1 : undefined) : [];
-        const picked = shouldReply && !source ? offered.find(({ number }) => number === result.data?.image) : undefined;
-        if (bursts.length === 0 && !picked) {
+        const chosenPicture = shouldReply && canPost && result.data.postPicture !== undefined ? ownPictures[result.data.postPicture - 1] : undefined;
+        const posting = chosenPicture?.post ? { ...chosenPicture.post, description: chosenPicture.description } : undefined;
+        const picked = shouldReply && !source && !posting ? offered.find(({ number }) => number === result.data?.image) : undefined;
+        if (bursts.length === 0 && !picked && !posting) {
             perception.settle(seenSeq);
             trace.record("reply.chose_silence", { channel: key, ...idField });
             if (forced) this.#alert("forced_reply_empty", { channel: key, ...idField });
@@ -1818,6 +1837,23 @@ export class Runtime {
             const skipShare = forced !== undefined || bursts.length > 0;
             const quoted = bursts.length === 0 ? answering : undefined;
             await this.#sendSavedImage(channel, picked, seenSeq, decision.addressed, lease, skipShare, lostContext, quoted, chosen);
+        }
+        if (posting) {
+            const skipShare = forced !== undefined || bursts.length > 0;
+            const quoted = bursts.length === 0 ? answering : undefined;
+            const sent = await this.#sendPicture(
+                channel,
+                posting,
+                posting.description,
+                seenSeq,
+                decision.addressed,
+                lease,
+                skipShare,
+                lostContext,
+                quoted,
+                chosen,
+            );
+            if (sent) trace.record("learning.posted", { channel: key, ...idField, detail: { pictures: 1 } });
         }
     }
 
@@ -1897,46 +1933,77 @@ export class Runtime {
         answering?: ChatMessage,
         chosen = false,
     ): Promise<void> {
-        const { clock, pacing, trace } = this.#options;
-        const { perception } = channel;
         const key = channelKey(channel.ref);
+        const { clock } = this.#options;
         // It may have been forgotten while the reply was being written.
         const content = this.memory.store.savedImageContent(picked.id);
         if (!content) return;
-        if (pacing && !(await this.#type(channel, typingDelay(pacing, "", this.#pacingRng, false), lease.signal))) return;
-        if (lostContext()) return;
+        const sent = await this.#sendPicture(
+            channel,
+            content,
+            picked.description,
+            seenSeq,
+            addressed,
+            lease,
+            skipShare,
+            lostContext,
+            answering,
+            chosen,
+        );
+        if (!sent) return;
+        this.#lastImageSentAt.set(key, clock.now());
+        this.memory.store.noteImageSent(picked.id, clock.now());
+    }
+
+    /** Posts one picture after the words, or on its own. True once it's out. */
+    async #sendPicture(
+        channel: Channel,
+        content: { bytes: Uint8Array; mime: string; link?: string | null | undefined },
+        description: string,
+        seenSeq: number,
+        addressed: boolean,
+        lease: Lease,
+        skipShare: boolean,
+        lostContext: () => boolean,
+        answering?: ChatMessage,
+        chosen = false,
+    ): Promise<boolean> {
+        const { clock, pacing, trace } = this.#options;
+        const { perception } = channel;
+        const key = channelKey(channel.ref);
+        if (pacing && !(await this.#type(channel, typingDelay(pacing, "", this.#pacingRng, false), lease.signal))) return false;
+        if (lostContext()) return false;
         const overtakenBy = perception.newSince(seenSeq);
         if (overtakenBy.length >= ABANDON_AFTER_NEW_MESSAGES && !addressed) {
             perception.settle(seenSeq);
             trace.record("reply.abandoned", { channel: key, detail: { overtakenBy: overtakenBy.length } });
-            return;
+            return false;
         }
         const quote = answering && interruptedSince(answering, perception.window(), chosen) ? answering : undefined;
         const options = { signal: lease.signal, skipShare, ...(quote ? { replyToMessageId: quote.messageId } : {}) };
         const outcome = content.link
             ? await this.guard.send(channel.adapter, channel.ref, content.link, options)
-            : await this.guard.sendImage(channel.adapter, channel.ref, content, picked.description, options);
+            : await this.guard.sendImage(channel.adapter, channel.ref, { bytes: content.bytes, mime: content.mime }, description, options);
         if (outcome.kind === "blocked" && outcome.reason === "shadow") {
             perception.settle(seenSeq);
             this.vitals.spend(1);
-            return;
+            return false;
         }
-        if (outcome.kind !== "sent") return;
+        if (outcome.kind !== "sent") return false;
         perception.settle(seenSeq);
         this.vitals.spend(1);
-        this.#lastImageSentAt.set(key, clock.now());
-        this.memory.store.noteImageSent(picked.id, clock.now());
         // Written into its own view of the chat, or it would have no idea what it had posted.
         const own = ownMessage(
             channel.ref,
             outcome.messageId,
-            renderOwnImage(picked.description),
+            renderOwnImage(description),
             clock.now(),
             this.#persona.name,
             quote ? quoteOf(quote) : undefined,
         );
         perception.recordOwn(own);
         this.memory.recordOwn(own);
+        return true;
     }
 
     /** Goes by account through people in config, so a nickname never gets anyone in. A window with no humans in it doesn't qualify. */
@@ -2124,7 +2191,13 @@ export class Runtime {
             const fetched: FetchedImage = frames ? { animated: true, frames, inline } : { animated: false, inline };
             const look = await this.#lookAt({ url: "" }, fetched, this.#persona, signal, true);
             if (!look || look.explicit || look.sensitive) continue;
-            shown.push({ inline, description: look.description, caption: renderCaption(look.description, motionOf(fetched)) });
+            const post = await postableCopy(bytes, !!frames);
+            shown.push({
+                inline,
+                description: look.description,
+                caption: renderCaption(look.description, motionOf(fetched)),
+                ...(post ? { post } : {}),
+            });
         }
         return shown;
     }

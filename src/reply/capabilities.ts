@@ -79,7 +79,7 @@ export async function capabilities(access: Access) {
         if (skills.length) {
             blocks.push(`<learned_abilities>\n${skills.map((s) => `- ${s.name}: ${s.summary}`).join("\n")}\n</learned_abilities>`);
             state.push(
-                "<learned_abilities> lists programs you wrote and tested. It's current, and overrides any older memory of not being able to do these things. Code runs one when it fits and gives you the result in <lookup>.",
+                "<learned_abilities> lists programs you wrote and tested. It's current, and overrides any older memory of not being able to do these things. Code runs one when it fits and gives you the result in <lookup>. When the operator asks for a picture and one of your programs brings one back, you can post it.",
             );
         }
         const work = (access.sessions ?? []).slice(0, 4).map((s) => sessionLine(s, learning));
