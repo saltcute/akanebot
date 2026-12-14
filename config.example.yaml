@@ -181,6 +181,14 @@ roles:
   # explicit:
   #   backend: other
   #   model: some-uncensored-model
+  # Decides what may go out, so the reply roles above only write. Before she writes, it picks the picture, if any, she posts.
+  # After she writes, it reports on the draft (butting in, meeting offline, joining calls or games, hostility, exposing someone,
+  # sexual content) and code holds what breaks a rule. It runs on every reply, and when it fails the reply stays unsent.
+  # Its model must be willing to read the explicit chat you allow, or add a fallback that is.
+  audit:
+    backend: anthropic
+    model: claude-sonnet-5-5
+    options: { effort: low }
 
   vision:
     backend: anthropic

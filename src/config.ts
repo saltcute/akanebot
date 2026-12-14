@@ -30,7 +30,10 @@ const learningPermissions = z.strictObject({
     useSkills: z.enum(["operators", "everyone"]).default("operators"),
 });
 
-export const appConfigSchema = z.strictObject({
+/** Roles every message she reads can reach, so a missing one is caught at startup rather than mid-reply. `explicit` is optional. */
+const REQUIRED_ROLES = ["gate", "reply", "technical", "audit", "vision", "extract", "consolidate"];
+
+const appConfigFields = z.strictObject({
     ...llmConfigSchema.shape,
     prices: pricesSchema,
     persona: z.string().min(1),
@@ -149,6 +152,12 @@ export const appConfigSchema = z.strictObject({
             port: z.number().int().min(0).max(65_535).default(8787),
         })
         .prefault({}),
+});
+
+export const appConfigSchema = appConfigFields.superRefine((config, context) => {
+    for (const role of REQUIRED_ROLES) {
+        if (!(role in config.roles)) context.addIssue({ code: "custom", path: ["roles", role], message: `Every reply needs a "${role}" role` });
+    }
 });
 
 export type AppConfig = z.infer<typeof appConfigSchema>;

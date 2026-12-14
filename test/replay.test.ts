@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { nextPair, ORIGINAL, pendingCaptures, replayReport, runReplay } from "../src/eval/replay.ts";
 import { ManualClock } from "../src/lib/clock.ts";
 import { Rng } from "../src/lib/rng.ts";
@@ -116,6 +117,18 @@ describe("runReplay", () => {
         const results = new Map(store.replayOutputs().map(({ captureId, result }) => [captureId, result]));
         expect(results.get(old)).toBe("ok");
         expect(results.get(current)).toBe("error");
+    });
+
+    it("asks for a picture only when the original instructions offered some, since the audit picks them now", async () => {
+        const store = new MemoryStore(":memory:");
+        store.captureReply(draft({ stable: "... <saved_images>, when present, is a few pictures you saved ..." }));
+        store.captureReply(draft({ messageId: "m2", output: { mood: "", affinityChange: null, messages: ["在"] } }));
+        const { llm, backends } = candidates({ a: () => JSON.stringify({ messages: ["在"] }) });
+        await runReplay({ store, llm, candidates: ["a"], prices: PRICES, clock: new ManualClock(), rng: new Rng(1), limit: 10, maxUsd: 1 });
+        const fields = (backends.a?.calls ?? []).map((call) => Object.keys(z.toJSONSchema(call.schema ?? z.never()).properties ?? {}));
+        expect(fields).toHaveLength(2);
+        expect(fields).toContainEqual(expect.arrayContaining(["messages", "image", "postPicture"]));
+        expect(fields).toContainEqual(["mood", "affinityChange", "replyingTo", "messages"]);
     });
 
     it("sends each capture unchanged to each candidate and keeps the answers", async () => {

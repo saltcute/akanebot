@@ -24,6 +24,7 @@ import { printTraceEvent } from "./print-trace.ts";
 
 const SIM_DATABASE = "data/sim-memory.db";
 const CANNED_REPLIES = ["哈哈", "真的假的", "不知道诶", "lol", "等下 我看看"];
+const PASSING_AUDIT = { intrudes: false, offline: false, joinsElsewhere: false, hostile: false, exposes: false, sexual: false };
 const CANNED_GATE = JSON.stringify({
     addressedToMe: "yes",
     topic: "whatever",
@@ -74,12 +75,13 @@ const adapter = new CliAdapter({
 });
 
 const fakeFactory: BackendFactory = (_config, model) =>
-    new FakeBackend(() => {
+    new FakeBackend((request) => {
         if (model === "scripted-vision")
             return JSON.stringify({ description: "(a picture)", reactionImage: false, sensitive: false, explicit: false, appeal: 0, useFor: "" });
         if (model === "scripted-extract") return JSON.stringify({ summary: "", importance: 0, emotion: 0, memories: [] });
         if (model === "scripted-consolidate") return JSON.stringify({ replaced: [] });
-        if (model !== "scripted-gate") return JSON.stringify({ shouldReply: true, messages: [rng.pick(CANNED_REPLIES)] });
+        if (model === "scripted-audit") return JSON.stringify(request.volatile.includes("<pictures>") ? { picture: 0 } : PASSING_AUDIT);
+        if (model !== "scripted-gate") return JSON.stringify({ messages: [rng.pick(CANNED_REPLIES)] });
         return CANNED_GATE;
     });
 const llm = useFake
@@ -90,6 +92,7 @@ const llm = useFake
                   gate: { backend: "fake", model: "scripted-gate" },
                   reply: { backend: "fake", model: "scripted" },
                   technical: { backend: "fake", model: "scripted" },
+                  audit: { backend: "fake", model: "scripted-audit" },
                   vision: { backend: "fake", model: "scripted-vision" },
                   extract: { backend: "fake", model: "scripted-extract" },
                   consolidate: { backend: "fake", model: "scripted-consolidate" },

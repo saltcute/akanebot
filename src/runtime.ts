@@ -2,6 +2,7 @@ import type {
     Adapter,
     ChannelRef,
     ChatImage,
+    ChatKind,
     ChatMessage,
     ForwardedLine,
     GroupEvent,
@@ -74,6 +75,17 @@ import {
 } from "./perception/channel.ts";
 import { type Persona, reactionChoicesIn } from "./persona/schema.ts";
 import { explainAliases, explainClocks, timeThere } from "./reply/aliases.ts";
+import {
+    type AuditContext,
+    auditSchema,
+    holdReasons,
+    type PictureCandidate,
+    pictureChoiceSchema,
+    renderAuditInstructions,
+    renderDraft,
+    renderPictureCandidates,
+    renderPictureInstructions,
+} from "./reply/audit.ts";
 import { exceedsCodeLimit, toBursts } from "./reply/bursts.ts";
 import { capabilities, linkAbility } from "./reply/capabilities.ts";
 import { type GuardLimits, SendGuard } from "./reply/guards.ts";
@@ -88,7 +100,7 @@ import {
     renderPeople,
     renderReplyInstructions,
     renderReplyState,
-    renderSavedImages,
+    renderSending,
     renderSkillResult,
     renderTranscript,
     replySchema,
@@ -370,11 +382,15 @@ function motionOf({ animated, frames }: FetchedImage): Motion {
 type Declined = "unwilling" | "nothing";
 type ImageOffer = { offered: OfferedImage[]; declined?: Declined };
 const NO_OFFER: ImageOffer = { offered: [] };
+/** A picture the audit can pick for a reply: one her program brought back, numbered as she sees them, or one she saved. */
+type Candidate = PictureCandidate & ({ program: true; picture: SkillPicture; index: number } | { program: false; image: OfferedImage });
 
 const GATE_MAX_OUTPUT = 600;
 // Thinking counts against these, so they leave room for high effort. The answer itself is short.
 const REPLY_MAX_OUTPUT = 6000;
 const TECHNICAL_MAX_OUTPUT = 12000;
+/** The audit only reports, but leaves room in case its role thinks first. */
+const AUDIT_MAX_OUTPUT = 2000;
 const EXPLICIT_NOTE =
     "Everyone talking here is an adult who has chosen to have explicit chat with you. You can go along with sexual or adult talk if you feel like it, in your own voice and mood, or turn it down the way anyone would. The limits below still hold.";
 const MAX_NEW_MESSAGES_READ = 15;
@@ -1829,6 +1845,19 @@ export class Runtime {
             now,
         });
         if (lease.signal.aborted) return;
+        const kind = chatKind(channel.ref);
+        const replyTranscript = renderTranscript(window, persona, firstNewIndex, new Map(), replyNumbers);
+        // The audit picks the picture, if any, before she writes, so she can write around it. She never picks from the lists herself.
+        const candidates: Candidate[] = [
+            ...(canPost
+                ? ownPictures.flatMap((picture, index) =>
+                      picture.post ? [{ program: true as const, picture, index, description: picture.description }] : [],
+                  )
+                : []),
+            ...offered.map((image) => ({ program: false as const, image, description: image.description, useFor: image.useFor })),
+        ];
+        const going = await this.#pickPicture(key, messageId, kind, `${renderPeople(people)}${replyTranscript}`, candidates, requested, lease.signal);
+        if (lease.signal.aborted) return;
         const situation = [
             ...day.notes,
             access.state,
@@ -1857,13 +1886,7 @@ export class Runtime {
                           : "A web search was attempted but returned no usable result. This says nothing about general internet access.",
                   ]
                 : []),
-            ...(canPost
-                ? [
-                      "You may post a picture your program brought back: put its number in postPicture. Post one when they asked for a picture or it's plainly what they want, and only one that fits.",
-                  ]
-                : requested && !technical
-                  ? [pictureRequestNote(declined)]
-                  : []),
+            ...(requested && !technical && !going ? [pictureRequestNote(declined)] : []),
             ...(forced ? [forcedNote(persona)] : []),
             ...(explicit ? [EXPLICIT_NOTE] : []),
         ];
@@ -1871,7 +1894,7 @@ export class Runtime {
         const pictures = llm.canSee(role) ? choosePictures(window, firstNewIndex, features.aboutPicture, this.#options.picturesPerReply ?? 0) : [];
         const volatile = renderReplyState({ now, persona, competence, situation });
         const receiveContext = this.#recent.canReceive(key);
-        const stable = renderReplyInstructions(persona, chatKind(channel.ref), receiveContext);
+        const stable = renderReplyInstructions(persona, kind, receiveContext);
         const fetched = await Promise.all(pictures.map(({ image }) => this.#fetched(channel.ref.platform, image)));
         const number = asker && replyNumbers.get(asker.messageId);
         const recent =
@@ -1886,7 +1909,15 @@ export class Runtime {
                 detail: { groups, ...(privateChats ? { privateChats } : {}), lines: sources.length },
             });
         }
-        const context = `${access.tools}${renderPeople(people)}${memories}${evidence ? renderLookup(evidence.note) : lookup}${renderSavedImages(offered)}${recent?.block ?? ""}`;
+        const sending = going
+            ? renderSending(
+                  going.description,
+                  going.program
+                      ? `picture ${going.index + 1} from ${going.index < programCount ? "your program" : "the link you opened"}`
+                      : undefined,
+              )
+            : "";
+        const context = `${access.tools}${renderPeople(people)}${memories}${evidence ? renderLookup(evidence.note) : lookup}${sending}${recent?.block ?? ""}`;
         // A source can disappear while the request is in flight or while she types.
         const lostContext = () => {
             if (
@@ -1902,7 +1933,6 @@ export class Runtime {
             return true;
         };
         if (lesson?.valid && lostContext()) return;
-        const replyTranscript = renderTranscript(window, persona, firstNewIndex, new Map(), replyNumbers);
         const write = (shown: readonly ShownPicture[]) => {
             const numbers = new Map(shown.map((picture) => [picture.messageId, picture.number]));
             const images = shown.map(({ image, number }, index) => {
@@ -1953,7 +1983,7 @@ export class Runtime {
         const chosen = replyingTo !== undefined;
         const answered = chosen ? answeredMessage(replyingTo, newMessages) : undefined;
         // The speaker's context was selected before the model picked a target. It cannot follow a reply to someone else.
-        if (recent && result.data.shouldReply && answered && !recent.samePerson(answered)) {
+        if (recent && answered && !recent.samePerson(answered)) {
             perception.settle(seenSeq);
             trace.record("reply.context_mismatch", { channel: key, ...idField });
             return;
@@ -1963,7 +1993,6 @@ export class Runtime {
             // She knows whose message she answered better than the gate did. Anyone else is no change.
             feeling.reply = { change: result.data.affinityChange, user: answered ? userKey(answered) : askerKey };
         }
-        const shouldReply = forced !== undefined || result.data.shouldReply;
         if (this.#options.captureReplies && !source && !lesson && !skillRun && !access.tools) {
             this.#captureReply(key, messageId, window, {
                 role,
@@ -1972,18 +2001,17 @@ export class Runtime {
                 volatile,
                 maxOutput: technical ? TECHNICAL_MAX_OUTPUT : REPLY_MAX_OUTPUT,
                 sawPictures,
-                output: { ...result.data, shouldReply },
+                output: result.data,
                 usage: result.usage,
                 memories: recalled.map(({ memory }) => memory.id),
-                images: offered.map(({ id }) => id),
+                images: going && !going.program ? [going.image.id] : [],
                 sources: recent?.sources ?? [],
             });
         }
 
-        const bursts = shouldReply ? toBursts(result.data.messages, lowBattery ? 1 : undefined) : [];
-        const chosenPicture = shouldReply && canPost && result.data.postPicture !== undefined ? ownPictures[result.data.postPicture - 1] : undefined;
-        const posting = chosenPicture?.post ? { ...chosenPicture.post, description: chosenPicture.description } : undefined;
-        const picked = shouldReply && !source && !posting ? offered.find(({ number }) => number === result.data?.image) : undefined;
+        const bursts = toBursts(result.data.messages, lowBattery ? 1 : undefined);
+        const posting = going?.program && going.picture.post ? { ...going.picture.post, description: going.picture.description } : undefined;
+        const picked = going && !going.program ? going.image : undefined;
         if (bursts.length === 0 && !picked && !posting) {
             perception.settle(seenSeq);
             trace.record("reply.chose_silence", { channel: key, ...idField });
@@ -2000,6 +2028,27 @@ export class Runtime {
             trace.record("reply.code_too_long", { channel: key, ...idField });
             if (forced) this.#alert("forced_reply_too_long", { channel: key, ...idField });
             return;
+        }
+        // A picture on its own was already judged when it was picked. Words are judged once they're written, all of them or none.
+        if (bursts.length > 0) {
+            const held = await this.#audit(
+                key,
+                messageId,
+                {
+                    kind,
+                    transcript: `${renderPeople(people)}${memories}${recent?.block ?? ""}${replyTranscript}`,
+                    draft: renderDraft(bursts, answered ? replyingTo : undefined, going?.description),
+                    context: { forced: forced !== undefined, privateChat: kind === "private", explicitAllowed: this.#everyoneAllowsExplicit(window) },
+                },
+                lease.signal,
+            );
+            if (held === undefined || lostContext()) return;
+            if (held.length > 0) {
+                perception.settle(seenSeq);
+                trace.record("reply.held", { channel: key, ...idField, detail: { reasons: held.join(",") } });
+                if (forced) this.#alert("forced_reply_held", { channel: key, ...idField, reasons: held.join(",") });
+                return;
+            }
         }
 
         if (pacing) {
@@ -2070,10 +2119,70 @@ export class Runtime {
         }
     }
 
+    /** Code put these on offer. The audit picks at most one, and a pick that fails posts none. */
+    async #pickPicture(
+        key: string,
+        messageId: string | undefined,
+        kind: ChatKind,
+        transcript: string,
+        candidates: readonly Candidate[],
+        requested: boolean,
+        signal: AbortSignal,
+    ): Promise<Candidate | undefined> {
+        if (candidates.length === 0) return undefined;
+        const { llm, trace } = this.#options;
+        const idField = messageId ? { messageId } : {};
+        const result = await llm.generate("audit", {
+            stable: renderPictureInstructions(this.#persona, kind),
+            transcript,
+            volatile: renderPictureCandidates(candidates, requested),
+            schema: pictureChoiceSchema,
+            maxOutput: AUDIT_MAX_OUTPUT,
+            signal,
+        });
+        if (signal.aborted) return undefined;
+        if (result.kind !== "ok" || !result.data) {
+            trace.record("audit.failed", { channel: key, ...idField, detail: { stage: "picture", ...describeFailure(result) } });
+            this.#alert("audit_failed", { channel: key, stage: "picture", ...describeFailure(result) });
+            return undefined;
+        }
+        const picked = result.data.picture > 0 ? candidates[result.data.picture - 1] : undefined;
+        const detail = { offered: candidates.length, picked: picked ? result.data.picture : 0, ...(picked ? { program: picked.program } : {}) };
+        trace.record("audit.picture", { channel: key, ...idField, detail });
+        return picked;
+    }
+
     /**
-     * The roll comes first, so most replies cost nothing extra. The model only picks among the few it's shown.
-     * Being asked skips the wait between pictures, since the battery and the send guards already stop her being farmed for them.
+     * The audit reports on the draft and code decides, as with the gate. A failed audit holds the reply, since any failure is
+     * silence in chat. Undefined when the read was cut short.
      */
+    async #audit(
+        key: string,
+        messageId: string | undefined,
+        request: { kind: ChatKind; transcript: string; draft: string; context: AuditContext },
+        signal: AbortSignal,
+    ): Promise<string[] | undefined> {
+        const { llm, trace } = this.#options;
+        const idField = messageId ? { messageId } : {};
+        const result = await llm.generate("audit", {
+            stable: renderAuditInstructions(this.#persona, request.kind),
+            transcript: request.transcript,
+            volatile: request.draft,
+            schema: auditSchema,
+            maxOutput: AUDIT_MAX_OUTPUT,
+            signal,
+        });
+        if (signal.aborted) return undefined;
+        if (result.kind !== "ok" || !result.data) {
+            trace.record("audit.failed", { channel: key, ...idField, detail: { stage: "draft", ...describeFailure(result) } });
+            this.#alert("audit_failed", { channel: key, stage: "draft", ...describeFailure(result) });
+            return ["audit_failed"];
+        }
+        const reasons = holdReasons(result.data, request.context);
+        trace.record("audit.draft", { channel: key, ...idField, detail: { ...result.data, held: reasons.length > 0 } });
+        return reasons;
+    }
+
     /** A forward is never saved, so a reply that saw one isn't kept either. */
     #captureReply(
         key: string,
@@ -2109,6 +2218,10 @@ export class Runtime {
         });
     }
 
+    /**
+     * The roll comes first, so most replies cost nothing extra. The audit only picks among the few it's shown.
+     * Being asked skips the wait between pictures, since the battery and the send guards already stop her being farmed for them.
+     */
     async #offerImages(channel: Channel, newMessages: readonly ChatMessage[], now: number, state: OfferState): Promise<ImageOffer> {
         const { trace } = this.#options;
         const key = channelKey(channel.ref);
@@ -2957,7 +3070,7 @@ function pictureRequestNote(declined: Declined | undefined): string {
     if (declined === "nothing") {
         return "If someone wants a picture from you, you have nothing saved that you could post here right now. You aren't sending one, so don't act as if you did.";
     }
-    return "If someone wants a picture from you and you decide to reply, send one from <saved_images> if it's close to what they asked for.";
+    return "If someone wants a picture from you, none of the ones you could post fits. You aren't sending one, so don't act as if you did.";
 }
 
 function describeFailure(result: { kind: string; detail?: string; category?: string; explanation?: string }): Record<string, unknown> {

@@ -18,7 +18,7 @@ import { Rng } from "../src/lib/rng.ts";
 import { DecisionTrace } from "../src/lib/trace.ts";
 import { LinkOpener } from "../src/links/open.ts";
 import type { SiteFetcher } from "../src/links/sites.ts";
-import type { LlmResult, Usage } from "../src/llm/backend.ts";
+import { type LlmRequest, type LlmResult, NO_USAGE, type Usage } from "../src/llm/backend.ts";
 import { NullEmbedder } from "../src/llm/embedder.ts";
 import { FakeBackend, type FakeResponder, type FakeResponse } from "../src/llm/fake.ts";
 import type { LinkReader, LinkReaderResult } from "../src/llm/links.ts";
@@ -26,6 +26,7 @@ import { LlmRegistry, llmConfigSchema } from "../src/llm/registry.ts";
 import { NoSearch, type SearchBackend } from "../src/llm/search.ts";
 import { MemoryStore, type SavedImageDraft } from "../src/memory/store.ts";
 import type { Persona } from "../src/persona/schema.ts";
+import { type AuditReport, pictureChoiceSchema } from "../src/reply/audit.ts";
 import { type Pacing, pacingSchema } from "../src/reply/timing.ts";
 import { type ControlOptions, type Deploy, Runtime } from "../src/runtime.ts";
 import { Catalog } from "../src/skills/catalog.ts";
@@ -68,6 +69,10 @@ type Setup = {
     people?: People;
     reply?: FakeResponder;
     technical?: FakeResponder;
+    /** Which picture the audit picks, by number, or how picking fails. None unless a test says. */
+    pick?: (request: LlmRequest<unknown>) => number | LlmResult<unknown>;
+    /** The audit's report on a draft. Passes unless a test says. */
+    audit?: (request: LlmRequest<unknown>) => Partial<AuditReport> | LlmResult<unknown>;
     /** Configures the optional explicit role. */
     explicitRole?: boolean;
     gate?: Partial<GateFeatures>;
@@ -98,6 +103,7 @@ type Setup = {
 };
 
 const EMPTY_EXTRACTION = JSON.stringify({ summary: "", importance: 0, emotion: 0, memories: [] });
+const PASSING_AUDIT: AuditReport = { intrudes: false, offline: false, joinsElsewhere: false, hostile: false, exposes: false, sexual: false };
 const QUIET: Partial<GateFeatures> = { addressedToMe: "no", interest: 0 };
 const TALKING_TO_IT: Partial<GateFeatures> = { addressedToMe: "yes" };
 
@@ -107,7 +113,7 @@ function asMessages(respond: FakeResponder): FakeResponder {
         const response = respond(request);
         if (typeof response !== "string") return response;
         const reply = response.startsWith("{") ? JSON.parse(response) : { messages: [response] };
-        return JSON.stringify({ shouldReply: true, ...reply });
+        return JSON.stringify(reply);
     };
 }
 
@@ -152,6 +158,14 @@ async function setup(options: Setup) {
     );
     const technical = new FakeBackend(asMessages(options.technical ?? (() => "技术回复")));
     const explicit = new FakeBackend(asMessages(() => "explicit reply"));
+    const audit = new FakeBackend((req) => {
+        if (req.schema === pictureChoiceSchema) {
+            const picture = options.pick?.(req) ?? 0;
+            return typeof picture === "number" ? JSON.stringify({ picture }) : picture;
+        }
+        const report = options.audit?.(req) ?? {};
+        return "kind" in report ? report : JSON.stringify({ ...PASSING_AUDIT, ...report });
+    });
     const cost = new CostMeter({ clock, prices: { m: { input: 1_000_000, cachedInput: 0, output: 0 } }, dailyBudgetUsd: options.budget ?? 1000 });
     const llm = new LlmRegistry(
         llmConfigSchema.parse({
@@ -160,6 +174,7 @@ async function setup(options: Setup) {
                 r: { type: "reply" },
                 t: { type: "technical" },
                 x: { type: "explicit" },
+                a: { type: "audit" },
                 e: { type: "extract" },
                 k: { type: "consolidate" },
                 v: { type: "vision" },
@@ -169,6 +184,7 @@ async function setup(options: Setup) {
                 reply: { backend: "r", model: "m" },
                 technical: { backend: "t", model: "m" },
                 ...(options.explicitRole ? { explicit: { backend: "x", model: "m" } } : {}),
+                audit: { backend: "a", model: "m" },
                 extract: { backend: "e", model: "m" },
                 consolidate: { backend: "k", model: "m" },
                 vision: { backend: "v", model: "m" },
@@ -179,6 +195,7 @@ async function setup(options: Setup) {
             reply: () => reply,
             technical: () => technical,
             explicit: () => explicit,
+            audit: () => audit,
             extract: () => extract,
             consolidate: () => consolidateBackend,
             vision: () => vision,
@@ -224,7 +241,7 @@ async function setup(options: Setup) {
         await clock.advance(ms);
         await runtime.whenIdle();
     };
-    return { clock, trace, adapter, gate, reply, technical, explicit, extract, vision, memoryStore, runtime, settle, store };
+    return { clock, trace, adapter, gate, reply, technical, explicit, audit, extract, vision, memoryStore, runtime, settle, store };
 }
 
 describe("Runtime", () => {
@@ -396,7 +413,8 @@ describe("Runtime", () => {
                 gates,
                 intent: () =>
                     JSON.stringify({ request: "teach", skill: "program", subject: "art search", task: "Search art.", example: "", interested: true }),
-                reply: (req) => (req.volatile.includes("You may post a picture") ? JSON.stringify({ messages: ["给"], postPicture: 1 }) : "嗯"),
+                pick: (req) => (req.volatile.includes("(from her program)") ? 1 : 0),
+                reply: (req) => (req.transcript.includes("<sending>") ? "给" : "嗯"),
                 pictureMaxEdge: 64,
             });
             // A guest asks in their own words, and the gate gives the tag the skill takes.
@@ -615,7 +633,7 @@ describe("Runtime", () => {
             expect(chatLines(reply.calls.at(-1)?.transcript).at(-1)).toContain("内置简介");
             catalog.close();
         });
-        it("posts a picture a program she ran for an operator brought back, re-encoded, only when she chooses to and never an explicit one", async () => {
+        it("posts a picture a program she ran for an operator brought back, re-encoded, only when the audit picks it and never an explicit one", async () => {
             const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
                 // biome-ignore lint/style/useNamingConvention: EXIF tag names
                 .withMetadata({ exif: { IFD0: { Artist: "private-metadata" } } })
@@ -630,11 +648,12 @@ describe("Runtime", () => {
                 { who: "admin", asks: true, explicit: true, choose: true, posted: false },
             ];
             for (const { who, asks, explicit, choose, posted } of cases) {
-                const { adapter, settle, reply, trace, catalog } = await skilled(
+                const { adapter, settle, reply, audit, trace, catalog } = await skilled(
                     {
                         gate: { useSkill: "Video info", skillInput: "BV1xx411c7mD", asksForPicture: asks },
                         vision: () => JSON.stringify(look({ description: "一张插画", explicit })),
-                        reply: () => JSON.stringify({ messages: ["给"], ...(choose ? { postPicture: 1 } : {}) }),
+                        pick: () => (choose ? 1 : 0),
+                        reply: () => "给",
                         pictureMaxEdge: 64,
                     },
                     output,
@@ -646,7 +665,8 @@ describe("Runtime", () => {
                     const sent = adapter.sentImages[0]?.image;
                     expect(sent?.mime).toBe("image/jpeg");
                     expect(Buffer.from(sent?.bytes ?? []).includes(Buffer.from("private-metadata"))).toBe(false);
-                    expect(reply.calls.at(-1)?.volatile).toContain("You may post a picture your program brought back");
+                    expect(audit.calls[0]?.volatile).toContain("<pictures>\n1. (from her program) ");
+                    expect(reply.calls.at(-1)?.transcript).toContain("<sending>\n(picture 1 from your program) ");
                     expect(trace.ofKind("learning.posted")).toHaveLength(1);
                 }
                 catalog.close();
@@ -691,7 +711,8 @@ describe("Runtime", () => {
             const { adapter, settle, reply, trace } = await setup({
                 learning: { operators: ["cli:admin"], catalog, review },
                 intent: () => JSON.stringify({ request: "use", skill: "none", subject: "", task: "", example: "", interested: true, ...choice }),
-                reply: (req) => (req.volatile.includes("You may post a picture") ? JSON.stringify({ messages: ["给"], postPicture: 1 }) : "嗯"),
+                pick: (req) => (req.volatile.includes("(from her program)") ? 1 : 0),
+                reply: (req) => (req.transcript.includes("<sending>") ? "给" : "嗯"),
                 pictureMaxEdge: 64,
             });
             adapter.say("admin", "@akane 来张女同");
@@ -722,7 +743,9 @@ describe("Runtime", () => {
             const { adapter, settle, catalog, calls } = await skilled(
                 {
                     gate: { asksForPicture: true },
-                    reply: () => JSON.stringify({ messages: ["给"], postPicture: 1 }),
+                    // Even an audit that would post anything never sees it.
+                    pick: () => 1,
+                    reply: () => "给",
                     links,
                     persona: { links: { curiosity: 1, dailyCap: 10 } },
                     pictureMaxEdge: 64,
@@ -2466,12 +2489,13 @@ describe("Runtime", () => {
     });
 
     it.each(["@茜 在吗", "小茜你看这个", "AKANE 在吗"])(
-        "leaves the decision on '%s' to the reply model, even with an emoji available",
+        "leaves the decision on '%s' to the reply and its audit, even with an emoji available",
         async (text) => {
-            const { adapter, reply, trace, settle } = await setup({
+            const { adapter, reply, audit, trace, settle } = await setup({
                 persona: { aliases: ["茜", "akane"], ignoreDirectAsks: 1, lowEffort: 1, talkativeness: 0 },
                 gate: { ...QUIET, quickReaction: "👍" },
-                reply: () => JSON.stringify({ shouldReply: false, messages: ["嗯"] }),
+                reply: () => "嗯",
+                audit: () => ({ intrudes: true }),
             });
             adapter.say("alice", text);
             adapter.say("bob", "今天好冷");
@@ -2479,7 +2503,8 @@ describe("Runtime", () => {
             expect(trace.ofKind("gate.decision")[0]?.detail).toMatchObject({ probability: 1, addressed: true, requiresReplyModel: true });
             expect(reply.calls).toHaveLength(1);
             expect(reply.calls[0]?.volatile).not.toContain("[request]");
-            expect(trace.ofKind("reply.chose_silence")).toHaveLength(1);
+            expect(audit.calls[0]?.volatile).toContain("<draft>\nanswers: the chat in general\n1. 嗯\n</draft>");
+            expect(trace.ofKind("reply.held").map((event) => event.detail)).toEqual([{ reasons: "intrudes" }]);
             expect(adapter.reactions).toEqual([]);
             expect(adapter.sent).toEqual([]);
         },
@@ -2550,6 +2575,82 @@ describe("Runtime", () => {
             adapter.say("alice", "嗯哼");
             await settle();
             expect(reply.calls).toHaveLength(1);
+        });
+
+        it("lets sexual words out only while everyone talking is flagged, whichever role wrote them", async () => {
+            const sexual = { audit: () => ({ sexual: true }), people: flagged, gate: { isExplicit: true } };
+            const allowed = await setup({ ...sexual, explicitRole: true });
+            allowed.adapter.say("alice", "嗯哼");
+            await allowed.settle();
+            expect(allowed.adapter.sent.map((s) => s.text)).toEqual(["explicit reply"]);
+            const mixed = await setup(sexual);
+            mixed.adapter.say("carol", "早");
+            mixed.adapter.say("alice", "嗯哼");
+            await mixed.settle();
+            expect(mixed.adapter.sent).toEqual([]);
+            expect(mixed.trace.ofKind("reply.held").map((event) => event.detail)).toEqual([{ reasons: "sexual" }]);
+        });
+    });
+
+    describe("audit", () => {
+        it("shows it the numbered chat and the draft with the message it answers, and lets a clean one go", async () => {
+            const { adapter, audit, trace, settle } = await setup({ reply: () => JSON.stringify({ replyingTo: 1, messages: ["是啊", "冻死了"] }) });
+            adapter.say("alice", "@小茜 好冷");
+            await settle();
+            const call = audit.calls[0];
+            expect(call?.stable).toContain("You check a reply");
+            expect(chatLines(call?.transcript)).toEqual(["alice: @小茜 好冷"]);
+            expect(call?.transcript).toContain("#1 alice");
+            expect(call?.volatile).toBe("<draft>\nanswers: #1\n1. 是啊\n2. 冻死了\n</draft>");
+            expect(trace.ofKind("audit.draft")[0]?.detail).toMatchObject({ held: false });
+            expect(adapter.sent.map((s) => s.text)).toEqual(["是啊", "冻死了"]);
+        });
+
+        it("holds a draft that breaks a limit, all of it, and says why", async () => {
+            const { adapter, trace, settle } = await setup({ reply: () => "好 我上号\n房间号 1234", audit: () => ({ joinsElsewhere: true }) });
+            adapter.say("alice", "@小茜 来打一把");
+            await settle();
+            expect(adapter.sent).toEqual([]);
+            expect(trace.ofKind("reply.held").map((event) => event.detail)).toEqual([{ reasons: "joins_elsewhere" }]);
+            expect(trace.ofKind("alert")).toEqual([]);
+        });
+
+        it("holds the reply when the audit fails or refuses, and tells the operator", async () => {
+            const failures: LlmResult<unknown>[] = [
+                { kind: "error", retryable: false, detail: "down" },
+                { kind: "refused", usage: NO_USAGE },
+            ];
+            for (const failure of failures) {
+                const { adapter, trace, settle } = await setup({ audit: () => failure });
+                adapter.say("alice", "@小茜 在吗");
+                await settle();
+                expect(adapter.sent).toEqual([]);
+                expect(trace.ofKind("reply.held").map((event) => event.detail)).toEqual([{ reasons: "audit_failed" }]);
+                expect(trace.ofKind("alert").map((event) => event.detail)).toEqual([
+                    expect.objectContaining({ reason: "audit_failed", stage: "draft", result: failure.kind }),
+                ]);
+            }
+        });
+
+        it("never holds an answer in a private chat for butting in", async () => {
+            const { adapter, settle } = await setup({
+                control: { groups: [{ platform: "cli", channelId: "private:alice", disclosed: true }] },
+                audit: () => ({ intrudes: true }),
+            });
+            adapter.say("alice", "在吗", "private:alice");
+            await settle();
+            expect(adapter.sent.map((s) => s.text)).toEqual(["哈哈"]);
+        });
+
+        it("keeps how she took the message even when her words are held", async () => {
+            const { adapter, trace, settle } = await setup({
+                reply: () => JSON.stringify({ affinityChange: 0.5, messages: ["约吗"] }),
+                audit: () => ({ offline: true }),
+            });
+            adapter.say("alice", "@小茜 你真好");
+            await settle();
+            expect(adapter.sent).toEqual([]);
+            expect(trace.ofKind("body.feeling")[0]?.detail).toMatchObject({ by: "reply", change: 0.5 });
         });
     });
 
@@ -2873,12 +2974,21 @@ describe("control plane", () => {
     });
 
     describe("do", () => {
-        it("keeps the admin's request compulsory even if the reply model would sit it out", async () => {
-            const { adapter, reply, settle } = await setup({ reply: () => JSON.stringify({ shouldReply: false, messages: ["喵"] }) });
+        it("keeps the admin's request compulsory even if the audit thinks she's butting in", async () => {
+            const { adapter, reply, settle } = await setup({ reply: () => "喵", audit: () => ({ intrudes: true }) });
             adapter.say("admin", "/akanebot do 说喵");
             await settle();
-            expect(reply.calls[0]?.volatile).toContain("Set shouldReply to true");
+            expect(reply.calls[0]?.volatile).toContain("Don't refuse");
             expect(sentTexts(adapter)).toEqual(["喵"]);
+        });
+
+        it("still holds an admin's request that breaks a limit, and tells the operator", async () => {
+            const { adapter, trace, settle } = await setup({ reply: () => "好 明天见面", audit: () => ({ offline: true }) });
+            adapter.say("admin", "/akanebot do 约大家线下见面");
+            await settle();
+            expect(sentTexts(adapter)).toEqual([]);
+            expect(trace.ofKind("reply.held").map((event) => event.detail)).toEqual([{ reasons: "offline" }]);
+            expect(trace.ofKind("alert").map((event) => event.detail?.reason)).toContain("forced_reply_held");
         });
 
         it("has her answer the task as a request, whatever her mood, and shows her only the task", async () => {
@@ -4545,48 +4655,87 @@ describe("senses", () => {
                 ...overrides,
             });
             const inMind = { savedImages: { ...PERSONA.savedImages, useRate: 1 } };
-            const picksFirst = () => JSON.stringify({ messages: ["草"], image: 1 });
+            const picksFirst = { pick: () => 1, reply: () => "草" };
+            const picks = (audit: FakeBackend) => audit.calls.filter((call) => call.schema === pictureChoiceSchema);
 
-            it("sends neither words nor a picked picture when the reply model decides against joining in", async () => {
+            it("sends neither words nor the picked picture when the audit holds the draft", async () => {
                 const memoryStore = new MemoryStore(":memory:");
                 memoryStore.saveImage(saved());
                 const { adapter, reply, trace, settle } = await setup({
                     memoryStore,
                     persona: inMind,
-                    reply: () => JSON.stringify({ shouldReply: false, messages: ["草"], image: 1 }),
+                    ...picksFirst,
+                    audit: () => ({ hostile: true }),
                 });
                 adapter.say("alice", "我又挂科了");
                 await settle();
-                expect(reply.calls[0]?.transcript).toContain("<saved_images>");
+                expect(reply.calls[0]?.transcript).toContain("<sending>");
                 expect(adapter.sent).toEqual([]);
                 expect(adapter.sentImages).toEqual([]);
-                expect(trace.ofKind("reply.chose_silence")).toHaveLength(1);
+                expect(trace.ofKind("reply.held").map((event) => event.detail)).toEqual([{ reasons: "hostile" }]);
             });
 
-            it("shows what she has and sends the one she picks after her words", async () => {
+            it("shows the audit what she has, tells her the one it picks, and sends it after her words", async () => {
                 const memoryStore = new MemoryStore(":memory:");
                 const id = memoryStore.saveImage(saved()) ?? 0;
-                const { adapter, reply, settle } = await setup({ memoryStore, persona: inMind, reply: picksFirst });
+                const { adapter, reply, audit, trace, settle } = await setup({ memoryStore, persona: inMind, ...picksFirst });
                 adapter.say("alice", "我又挂科了");
                 await settle();
-                expect(reply.calls[0]?.transcript).toContain("<saved_images>\n1. 猫猫瞪眼 (good for: 无语)\n</saved_images>");
+                expect(picks(audit)[0]?.volatile).toBe("<pictures>\n1. (saved) 猫猫瞪眼 (good for: 无语)\n</pictures>");
+                expect(reply.calls[0]?.transcript).toContain("<sending>\n猫猫瞪眼\n</sending>");
+                expect(reply.calls[0]?.transcript).not.toContain("good for");
+                expect(audit.calls.at(-1)?.volatile).toContain("picture going out with it: 猫猫瞪眼\n1. 草");
+                expect(trace.ofKind("audit.picture").map((event) => event.detail)).toEqual([{ offered: 1, picked: 1, program: false }]);
                 expect(adapter.sent.map((s) => s.text)).toEqual(["草"]);
                 expect(adapter.sentImages.map((s) => s.image.mime)).toEqual(["image/gif"]);
                 expect(memoryStore.savedImages()[0]).toMatchObject({ id, timesSent: 1 });
             });
 
+            it("tells her nothing when the audit picks none", async () => {
+                const memoryStore = new MemoryStore(":memory:");
+                memoryStore.saveImage(saved());
+                const { adapter, reply, audit, settle } = await setup({ memoryStore, persona: inMind });
+                adapter.say("alice", "我又挂科了");
+                await settle();
+                expect(picks(audit)).toHaveLength(1);
+                expect(reply.calls[0]?.transcript).not.toContain("<sending>");
+                expect(adapter.sentImages).toEqual([]);
+            });
+
+            it("posts no picture when picking one fails, tells the operator, and still answers", async () => {
+                const memoryStore = new MemoryStore(":memory:");
+                memoryStore.saveImage(saved());
+                const { adapter, reply, trace, settle } = await setup({
+                    memoryStore,
+                    persona: inMind,
+                    pick: () => ({ kind: "error", retryable: false, detail: "down" }),
+                    reply: () => "草",
+                });
+                adapter.say("alice", "我又挂科了");
+                await settle();
+                expect(reply.calls[0]?.transcript).not.toContain("<sending>");
+                expect(adapter.sent.map((s) => s.text)).toEqual(["草"]);
+                expect(adapter.sentImages).toEqual([]);
+                expect(trace.ofKind("alert").map((event) => event.detail)).toContainEqual(
+                    expect.objectContaining({ reason: "audit_failed", stage: "picture" }),
+                );
+            });
+
             it("can answer with only a picture, and knows it did", async () => {
                 const memoryStore = new MemoryStore(":memory:");
                 memoryStore.saveImage(saved());
-                const { adapter, reply, settle } = await setup({
+                const { adapter, reply, audit, settle } = await setup({
                     memoryStore,
                     persona: inMind,
-                    reply: () => JSON.stringify({ messages: [], image: 1 }),
+                    pick: () => 1,
+                    reply: () => JSON.stringify({ messages: [] }),
                 });
                 adapter.say("alice", "我又挂科了");
                 await settle();
                 expect(adapter.sent).toEqual([]);
                 expect(adapter.sentImages).toHaveLength(1);
+                // The picture was judged when it was picked, and there are no words to check.
+                expect(audit.calls).toHaveLength(1);
                 adapter.say("alice", "?");
                 await settle();
                 expect(reply.calls[1]?.transcript).toContain("[sent a picture: 猫猫瞪眼]");
@@ -4599,7 +4748,8 @@ describe("senses", () => {
                 const { adapter, reply, settle } = await setup({
                     memoryStore,
                     persona: inMind,
-                    reply: () => JSON.stringify({ messages: [], image: 1 }),
+                    pick: () => 1,
+                    reply: () => JSON.stringify({ messages: [] }),
                 });
                 adapter.say("alice", "我又挂科了");
                 await settle();
@@ -4614,11 +4764,7 @@ describe("senses", () => {
             it("ignores a number it wasn't offered", async () => {
                 const memoryStore = new MemoryStore(":memory:");
                 memoryStore.saveImage(saved());
-                const { adapter, settle } = await setup({
-                    memoryStore,
-                    persona: inMind,
-                    reply: () => JSON.stringify({ messages: ["草"], image: 9 }),
-                });
+                const { adapter, settle } = await setup({ memoryStore, persona: inMind, pick: () => 9, reply: () => "草" });
                 adapter.say("alice", "hi");
                 await settle();
                 expect(adapter.sentImages).toEqual([]);
@@ -4627,39 +4773,40 @@ describe("senses", () => {
             it("mostly doesn't have them in mind", async () => {
                 const memoryStore = new MemoryStore(":memory:");
                 memoryStore.saveImage(saved());
-                const { adapter, reply, settle } = await setup({ memoryStore, persona: { savedImages: { ...PERSONA.savedImages, useRate: 0 } } });
+                const { adapter, audit, settle } = await setup({ memoryStore, persona: { savedImages: { ...PERSONA.savedImages, useRate: 0 } } });
                 adapter.say("alice", "hi");
                 await settle();
-                expect(reply.calls[0]?.transcript).not.toContain("<saved_images>");
+                expect(picks(audit)).toEqual([]);
             });
 
             it("doesn't offer pictures on a technical question", async () => {
                 const memoryStore = new MemoryStore(":memory:");
                 memoryStore.saveImage(saved());
-                const { adapter, technical, settle } = await setup({
+                const { adapter, technical, audit, settle } = await setup({
                     memoryStore,
                     persona: inMind,
                     gate: { addressedToMe: "yes", isTechnical: true, domain: "web", difficulty: 2 },
                 });
                 adapter.say("alice", "useEffect 怎么清理");
                 await settle();
-                expect(technical.calls[0]?.transcript).not.toContain("<saved_images>");
+                expect(technical.calls).toHaveLength(1);
+                expect(picks(audit)).toEqual([]);
             });
 
             it("doesn't send another right after one, or the same one again soon", async () => {
                 const memoryStore = new MemoryStore(":memory:");
                 memoryStore.saveImage(saved());
-                const { adapter, reply, settle } = await setup({ memoryStore, persona: inMind, reply: picksFirst });
+                const { adapter, audit, settle } = await setup({ memoryStore, persona: inMind, ...picksFirst });
                 adapter.say("alice", "1");
                 await settle();
                 adapter.say("alice", "2");
                 await settle();
-                expect(reply.calls[1]?.transcript).not.toContain("<saved_images>");
+                expect(picks(audit)).toHaveLength(1);
                 adapter.say("alice", "3");
                 await settle(20 * 60_000);
                 adapter.say("alice", "4");
                 await settle();
-                expect(reply.calls.at(-1)?.transcript).not.toContain("<saved_images>");
+                expect(picks(audit)).toHaveLength(1);
                 expect(adapter.sentImages).toHaveLength(1);
             });
 
@@ -4670,11 +4817,12 @@ describe("senses", () => {
                 it("has her pictures in mind, though she'd rarely think of them unprompted", async () => {
                     const memoryStore = new MemoryStore(":memory:");
                     memoryStore.saveImage(saved());
-                    const { adapter, reply, trace, settle } = await setup({ memoryStore, persona: onRequest(1), gate: asks, reply: picksFirst });
+                    const { adapter, reply, audit, trace, settle } = await setup({ memoryStore, persona: onRequest(1), gate: asks, ...picksFirst });
                     adapter.say("alice", "小茜 发张猫图");
                     await settle();
-                    expect(reply.calls[0]?.transcript).toContain("<saved_images>");
-                    expect(reply.calls[0]?.volatile).toContain("If someone wants a picture from you and you decide to reply");
+                    expect(picks(audit)[0]?.volatile).toMatch(/^The new messages ask her for a picture\.\n<pictures>/);
+                    expect(reply.calls[0]?.transcript).toContain("<sending>");
+                    expect(reply.calls[0]?.volatile).not.toContain("wants a picture from you");
                     expect(adapter.sentImages).toHaveLength(1);
                     expect(trace.ofKind("image.offered").at(-1)?.detail).toMatchObject({ requested: true, chance: 1 });
                 });
@@ -4683,22 +4831,33 @@ describe("senses", () => {
                     const memoryStore = new MemoryStore(":memory:");
                     memoryStore.saveImage(saved());
                     memoryStore.saveImage(saved({ sha256: "b", description: "狗狗歪头" }));
-                    const { adapter, reply, settle } = await setup({ memoryStore, persona: onRequest(1), gate: asks, reply: picksFirst });
+                    const { adapter, audit, settle } = await setup({ memoryStore, persona: onRequest(1), gate: asks, ...picksFirst });
                     adapter.say("alice", "小茜 发张图");
                     await settle();
                     adapter.say("alice", "再来一张");
                     await settle();
-                    expect(reply.calls[1]?.transcript).toContain("<saved_images>");
+                    expect(picks(audit)).toHaveLength(2);
                     expect(adapter.sentImages).toHaveLength(2);
+                });
+
+                it("knows she isn't sending one when none of hers fits", async () => {
+                    const memoryStore = new MemoryStore(":memory:");
+                    memoryStore.saveImage(saved());
+                    const { adapter, reply, audit, settle } = await setup({ memoryStore, persona: onRequest(1), gate: asks });
+                    adapter.say("alice", "小茜 发张猫图");
+                    await settle();
+                    expect(picks(audit)).toHaveLength(1);
+                    expect(reply.calls[0]?.volatile).toContain("none of the ones you could post fits");
+                    expect(adapter.sentImages).toEqual([]);
                 });
 
                 it("knows she isn't sending one when she can't be bothered", async () => {
                     const memoryStore = new MemoryStore(":memory:");
                     memoryStore.saveImage(saved());
-                    const { adapter, reply, trace, settle } = await setup({ memoryStore, persona: onRequest(0), gate: asks, reply: picksFirst });
+                    const { adapter, reply, audit, trace, settle } = await setup({ memoryStore, persona: onRequest(0), gate: asks, ...picksFirst });
                     adapter.say("alice", "小茜 发张猫图");
                     await settle();
-                    expect(reply.calls[0]?.transcript).not.toContain("<saved_images>");
+                    expect(picks(audit)).toEqual([]);
                     expect(reply.calls[0]?.volatile).toContain("you can't be bothered to dig one up");
                     expect(adapter.sentImages).toEqual([]);
                     expect(trace.ofKind("image.declined").at(-1)?.detail).toMatchObject({ reason: "unwilling" });
@@ -4726,7 +4885,7 @@ describe("senses", () => {
                 it("doesn't take a request made to someone else as hers", async () => {
                     const memoryStore = new MemoryStore(":memory:");
                     memoryStore.saveImage(saved());
-                    const { adapter, reply, settle } = await setup({
+                    const { adapter, reply, audit, settle } = await setup({
                         memoryStore,
                         persona: { ...onRequest(1), talkativeness: 1 },
                         gate: { ...asks, addressedToMe: "no", interest: 1 },
@@ -4734,7 +4893,7 @@ describe("senses", () => {
                     adapter.say("alice", "bob 发张猫图");
                     await settle();
                     expect(reply.calls).toHaveLength(1);
-                    expect(reply.calls[0]?.transcript).not.toContain("<saved_images>");
+                    expect(picks(audit)).toEqual([]);
                     expect(reply.calls[0]?.volatile).not.toContain("wants a picture from you");
                 });
             });
@@ -4746,10 +4905,10 @@ describe("senses", () => {
                     { platform: "cli", channelId: "group", disclosed: true },
                     { platform: "cli", channelId: "walled", disclosed: true, shareMemory: false },
                 ] as const;
-                const { adapter, reply, settle } = await setup({ memoryStore, persona: inMind, control: { groups } });
+                const { adapter, audit, settle } = await setup({ memoryStore, persona: inMind, control: { groups } });
                 adapter.say("alice", "hi");
                 await settle();
-                expect(reply.calls[0]?.transcript).not.toContain("<saved_images>");
+                expect(picks(audit)).toEqual([]);
             });
 
             it("shares pictures between groups that share memories", async () => {
@@ -4759,16 +4918,16 @@ describe("senses", () => {
                     { platform: "cli", channelId: "group", disclosed: true },
                     { platform: "cli", channelId: "other", disclosed: true },
                 ] as const;
-                const { adapter, reply, settle } = await setup({ memoryStore, persona: inMind, control: { groups } });
+                const { adapter, audit, settle } = await setup({ memoryStore, persona: inMind, control: { groups } });
                 adapter.say("alice", "hi");
                 await settle();
-                expect(reply.calls[0]?.transcript).toContain("<saved_images>");
+                expect(picks(audit)).toHaveLength(1);
             });
 
             it("posts nothing in shadow mode", async () => {
                 const memoryStore = new MemoryStore(":memory:");
                 memoryStore.saveImage(saved());
-                const { adapter, trace, settle } = await setup({ memoryStore, persona: inMind, reply: picksFirst, shadow: true });
+                const { adapter, trace, settle } = await setup({ memoryStore, persona: inMind, ...picksFirst, shadow: true });
                 adapter.say("alice", "hi");
                 await settle();
                 expect(adapter.sentImages).toEqual([]);
@@ -4781,9 +4940,10 @@ describe("senses", () => {
                 const { adapter, settle } = await setup({
                     memoryStore,
                     persona: inMind,
+                    pick: () => 1,
                     reply: () => {
                         memoryStore.forgetUser("cli:bob");
-                        return JSON.stringify({ messages: ["草"], image: 1 });
+                        return "草";
                     },
                 });
                 adapter.say("alice", "hi");
@@ -5476,7 +5636,7 @@ describe("recent conversation from connected groups", () => {
 
     it("matches the actual asker across linked accounts, even when the last person to speak was someone else", async () => {
         const people = new People([{ name: "alice", ids: ["cli:alice", "cli:elsewhere-name"] }]);
-        const { adapter, gate, reply, memoryStore, trace, settle } = await setup({ ...options, people });
+        const { adapter, gate, reply, audit, memoryStore, trace, settle } = await setup({ ...options, people });
         adapter.say("elsewhere-name", "我正在学 TypeScript", "away");
         adapter.say("outsider", "类型推导很方便", "away");
         await settle();
@@ -5488,7 +5648,9 @@ describe("recent conversation from connected groups", () => {
         expect(gate.calls[1]?.transcript).not.toContain("TypeScript");
         expect(reply.calls).toHaveLength(1);
         const call = reply.calls[0];
-        expect(call?.stable).toContain("Decide shouldReply and replyingTo from <chat> alone");
+        expect(call?.stable).toContain("Decide replyingTo from <chat> alone");
+        // The audit sees what she had in mind, so it can tell when the draft would repeat it.
+        expect(audit.calls.at(-1)?.transcript).toContain("A: 我正在学 TypeScript");
         expect(call?.transcript).toContain("<elsewhere>\nA wrote new message 1 here.");
         expect(call?.transcript).toContain("A: 我正在学 TypeScript\nOther: 类型推导很方便");
         expect(call?.transcript).not.toMatch(/outsider|elsewhere-name|cli:away|friends/);

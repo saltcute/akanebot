@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { Clock } from "../lib/clock.ts";
 import { costOf, type Prices } from "../lib/cost.ts";
 import type { Rng } from "../lib/rng.ts";
@@ -11,11 +12,15 @@ export const ORIGINAL = "original";
 
 const DAY_MS = 86_400_000;
 
-// Captures made before the reply decision have no instructions for it. Replay those with their original fields.
-const legacyReplySchema = replySchema.omit({ shouldReply: true });
+// The reply model once also picked a saved picture, and for a while decided whether to speak at all. Captures from then are
+// replayed with the fields their instructions asked for, so a candidate answers the same question she did.
+const pickingReplySchema = replySchema.extend({ image: z.number().optional(), postPicture: z.number().optional() });
+const decidingReplySchema = pickingReplySchema.extend({ shouldReply: z.boolean() });
 
-function schemaFor(output: unknown) {
-    return typeof output === "object" && output !== null && "shouldReply" in output ? replySchema : legacyReplySchema;
+function schemaFor(output: unknown, stable = "") {
+    const fields = typeof output === "object" && output !== null ? output : {};
+    if ("shouldReply" in fields) return decidingReplySchema;
+    return "image" in fields || "postPicture" in fields || stable.includes("<saved_images>") ? pickingReplySchema : replySchema;
 }
 
 export type Reply = { messages: string[]; image?: number | undefined };
@@ -106,7 +111,7 @@ export async function runReplay(options: RunOptions): Promise<RunSummary> {
                 stable: capture.stable,
                 transcript: capture.transcript,
                 volatile: capture.volatile,
-                schema: schemaFor(capture.output),
+                schema: schemaFor(capture.output, capture.stable),
                 maxOutput: capture.maxOutput,
                 signal: new AbortController().signal,
             });

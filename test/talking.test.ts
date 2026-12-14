@@ -410,6 +410,16 @@ describe("example config", () => {
         }
     });
 
+    it("won't load without a role every reply needs, such as the audit", () => {
+        const example = parse(readFileSync("config.example.yaml", "utf8"));
+        const { audit: _, ...roles } = example.roles;
+        const parsed = appConfigSchema.safeParse({ ...example, roles });
+        expect(parsed.success).toBe(false);
+        expect(parsed.error?.issues.map((issue) => issue.path.join("."))).toEqual(["roles.audit"]);
+        const { explicit: __, ...optional } = example.roles;
+        expect(appConfigSchema.safeParse({ ...example, roles: optional }).success).toBe(true);
+    });
+
     it("keeps a group in shadow unless the config says otherwise", () => {
         const example = parse(readFileSync("config.example.yaml", "utf8"));
         const group = (channelId: string, shadow?: boolean) => ({
@@ -456,15 +466,15 @@ describe("private chats in config", () => {
 });
 
 describe("renderReplyInstructions", () => {
-    it("requires the reply decision before any text or picture", () => {
+    it("only writes, leaving whether it goes out and which picture goes with it to the audit", () => {
         const schema = z.toJSONSchema(replySchema);
-        expect(Object.keys(schema.properties ?? {})[0]).toBe("shouldReply");
-        expect(replySchema.safeParse({ messages: ["hi"] }).success).toBe(false);
-        expect(replySchema.safeParse({ shouldReply: false, messages: [] }).success).toBe(true);
+        expect(Object.keys(schema.properties ?? {})).toEqual(["mood", "affinityChange", "replyingTo", "messages"]);
+        expect(replySchema.safeParse({ messages: ["hi"] }).success).toBe(true);
         const instructions = renderReplyInstructions(PERSONA);
-        expect(instructions).toContain("read the whole <chat> and set shouldReply first");
-        expect(instructions).toContain("Stay out of exchanges between other people");
-        expect(renderReplyInstructions(PERSONA, "private")).not.toContain("Stay out of exchanges between other people");
+        expect(instructions).not.toMatch(/shouldReply|saved_images|postPicture|image field|choose silence/);
+        expect(instructions).toContain("Without <sending> you aren't posting any picture");
+        expect(instructions).toContain("don't answer a line meant for someone else or butt into an exchange between other people");
+        expect(renderReplyInstructions(PERSONA, "private")).not.toContain("butt into");
     });
 
     it("restricts the relationship to online friends, whatever the persona file says", () => {

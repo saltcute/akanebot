@@ -11,6 +11,8 @@ const PLAIN_KINDS = new Set([
     "reply.silent",
     "reply.chose_silence",
     "reply.code_too_long",
+    "reply.held",
+    "audit.failed",
     "budget.exceeded",
     "send.blocked",
     "send.failed",
