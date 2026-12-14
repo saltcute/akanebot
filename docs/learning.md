@@ -116,7 +116,7 @@ Learning never grants image upload permission. The main bot process never import
 
 When you start or resume research in chat, Akane can quote that message in the same chat with one milestone, one question and a final result per run. Routine searches and commands stay in the Learning tab. Group updates are visible to everyone there. They use fixed wording in Chinese or English and omit worker output and credentials.
 
-Reply directly to her question from the same operator account with a short public example or preference, such as “Keyword search first.” The worker waits up to 90 seconds from asking, then continues if possible. If it has already finished, ask her to resume the research with your suggestion. Review tools and configure credentials privately outside chat.
+Reply directly to her question from the same operator account with a short public example or preference, such as “Keyword search first.” The worker waits up to 90 seconds from asking, then continues if possible. If the run has finished, giving a new instruction such as “换成浏览器自动化吧” can start another run with the previous findings. For ten minutes after a check-in, Akane can connect an unquoted follow-up to a single recent research conversation still in view. Say “继续研究” or “resume research” to retry it without adding a constraint. When several tasks are in view, reply to the relevant update or name the task. Review tools and configure credentials privately outside chat.
 
 Check-ins require the request to still be in her working window. Stale updates expire, and a restart does not replay them. Muting, shadow mode, opt-out and normal send limits apply. Runs started only from the console stay in the console.
 

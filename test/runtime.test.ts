@@ -524,6 +524,68 @@ describe("Runtime", () => {
             expect(trace.ofKind("learning.control").map((e) => e.detail?.action)).toEqual(["guide", "status", "stop"]);
             catalog.close();
         });
+        it("recovers an unquoted method suggestion after completion and starts a new run with previous findings", async () => {
+            const { adapter, settle, learning, runtime, catalog, trace } = await school(
+                {},
+                {
+                    intent: (req) => {
+                        const { line } = JSON.parse(req.transcript);
+                        if (line.includes("Steam")) return JSON.stringify(intent);
+                        const update = JSON.parse(req.volatile ?? "{}").researchUpdate;
+                        if (line.includes("Playwright") && req.stable.includes("Check specifically") && update?.stage === "retry") {
+                            return JSON.stringify({ request: "guide", guidance: "Try Playwright", skill: "none", subject: "", interested: true });
+                        }
+                        return JSON.stringify({ request: "none", skill: "none", subject: "", interested: false });
+                    },
+                },
+            );
+            adapter.say("admin", text);
+            await settle();
+            const seen: string[] = [];
+            if (learning.review)
+                learning.review.research = async (_, __, ___, key) => {
+                    if (!key) throw new Error("Missing key");
+                    const live = catalog.sessions.connect(key);
+                    seen.push(live.context);
+                    for (const note of live.pending()) {
+                        seen.push(note.text);
+                        live.accepted(note.id);
+                    }
+                    return reportFixture;
+                };
+            adapter.say("admin", "thanks");
+            await settle();
+            adapter.say("admin", "要不 Playwright 呢", "other");
+            await settle();
+            expect(seen).toEqual([]);
+            adapter.say("admin", "要不 Playwright 呢");
+            await settle();
+            expect(seen).toEqual([expect.stringContaining(reportFixture.evidence), "Try Playwright"]);
+            expect(runtime.researchSessions()).toMatchObject([{ run: 2, state: "completed" }]);
+            expect(trace.ofKind("learning.control").at(-1)?.detail).toMatchObject({ action: "guide", run: 2, resumed: true });
+            catalog.close();
+        });
+        it.each(["继续研究", "@akane resume research"])("recognizes %s even when the intent model misses it", async (line) => {
+            const { adapter, settle, runtime, catalog, topics } = await school(
+                {},
+                {
+                    intent: (req) =>
+                        JSON.stringify(
+                            req.transcript.includes("Steam") ? intent : { request: "none", skill: "none", subject: "", interested: false },
+                        ),
+                },
+            );
+            adapter.say("admin", text);
+            await settle();
+            adapter.say("admin", "不要继续研究");
+            await settle();
+            expect(topics).toHaveLength(1);
+            adapter.say("admin", line);
+            await settle();
+            expect(topics).toHaveLength(2);
+            expect(runtime.researchSessions()).toMatchObject([{ run: 2, state: "completed" }]);
+            catalog.close();
+        });
         it("resumes a completed task from chat, keeps only requested preferences and forgets derived work", async () => {
             const { adapter, settle, learning, runtime, catalog } = await school(
                 {},

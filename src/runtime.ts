@@ -98,7 +98,7 @@ import type { WorkerStatus } from "./skills/practice.ts";
 import { cropFor, selectScene } from "./skills/recipe.ts";
 import { blackBorders, type SourceLearning } from "./skills/scene.ts";
 import { type Control, publicSession, reference, type SessionKey, origin as sessionOrigin } from "./skills/sessions.ts";
-import { type ResearchUpdate, updateLine } from "./skills/updates.ts";
+import { type CheckIn, type ResearchUpdate, updateLine } from "./skills/updates.ts";
 
 export type ControlOptions = {
     commandPrefix: string;
@@ -259,7 +259,7 @@ type Channel = {
     adapter: Adapter;
     perception: ChannelPerception;
     names: Map<string, string>;
-    checkIns: Map<string, SessionKey>;
+    checkIns: Map<string, CheckIn>;
     noticeEpoch: number;
 };
 /** `frames` is set for an animation whose file could be read, and is what any model is shown of it in place of the picture. */
@@ -1116,12 +1116,17 @@ export class Runtime {
             this.#lessons.prune(key, window);
             for (const id of channel.checkIns.keys()) if (!window.some((m) => m.isSelf && m.messageId === id)) channel.checkIns.delete(id);
             const checkIn = message.replyToMessageId ? channel.checkIns.get(message.replyToMessageId) : undefined;
+            const recent = window.flatMap((m) => {
+                const notice = m.isSelf && channel.checkIns.get(m.messageId);
+                return notice && this.#options.clock.now() - m.sentAt < 10 * 60_000 ? [notice] : [];
+            });
             this.#lessons.offer(
                 message,
                 this.#persona,
                 this.#options.control.admins,
                 muted ? "muted" : this.#shadowChannels.has(key) ? "shadow" : undefined,
                 checkIn,
+                recent,
             );
         }
     }
@@ -1322,7 +1327,7 @@ export class Runtime {
                     if (outcome.kind !== "sent") return;
                     this.vitals.spend(1);
                     const own = ownMessage(channel.ref, outcome.messageId, text, clock.now(), this.#persona.name, quoteOf(source));
-                    channel.checkIns.set(own.messageId, { id: update.id, run: update.run });
+                    channel.checkIns.set(own.messageId, { id: update.id, run: update.run, stage: update.stage });
                     channel.perception.recordOwn(own);
                     this.memory.recordOwn(own);
                 },

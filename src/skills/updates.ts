@@ -7,6 +7,7 @@ import type { Origin, Session, SessionKey } from "./sessions.ts";
 type Result = "recipe" | "provider" | "program" | "lookup" | "manual" | "alternative" | "key" | "retry" | "activate";
 type Stage = Checkpoint | "testing" | Result;
 export type ResearchUpdate = SessionKey & { target: Origin; stage: Stage; valid: () => boolean; ttl: number };
+export type CheckIn = Pick<ResearchUpdate, "id" | "run" | "stage">;
 export type Updates = { clock: Clock; offer: (update: ResearchUpdate) => void };
 
 // A progress report describes a stage. Nothing written by the worker is posted in chat.

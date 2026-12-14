@@ -49,6 +49,7 @@ export function learningSummary(event: TraceEvent) {
                 ? "Akane replied to this request with a research update."
                 : "The research update could not be sent.";
         case "learning.control":
+            if (event.detail?.resumed) return "Akane started another research run with the previous findings.";
             return "The operator's research instruction was accepted.";
         case "learning.considered":
             return "Waiting for Akane to read the message.";
