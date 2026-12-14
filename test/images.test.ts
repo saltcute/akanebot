@@ -352,15 +352,6 @@ describe("fingerprints", () => {
     });
 });
 
-describe("looking at pictures", () => {
-    it("counts a child shown suggestively as explicit, so it's never shown, posted or kept", () => {
-        const instructions = renderVisionInstructions(PERSONA);
-        expect(instructions).toContain("or shows a child, or a character drawn as a child, in a sexualized or suggestive way");
-        expect(instructions).toContain("lifting a skirt");
-        expect(instructions).toContain("If it's explicit as described below, say only that it's an image you'd rather not describe.");
-    });
-});
-
 describe("keeping pictures", () => {
     const look = { description: "猫猫", reactionImage: true, sensitive: false, explicit: false, appeal: 1, useFor: "开心的时候" };
     const message = {

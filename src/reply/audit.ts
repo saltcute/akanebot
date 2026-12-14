@@ -58,7 +58,7 @@ export function renderPictureInstructions(persona: Persona, kind: ChatKind): str
 
 - A saved picture is a reaction picture she kept from chats. Pick one only when it really fits what's going on, or the new messages ask her for a picture and it's close to what they want. Most of the time none fits, so 0 is the usual answer.
 - A picture from her program is something one of her programs, or a link she opened, brought back. Pick one when the new messages ask her for a picture or it's plainly what they want, and only one that matches what they asked for.
-- Never pick one that would mock or hurt someone who's upset or being serious, that reads as a jab at a specific person, that looks sexual or gory or shows a child suggestively, or that would be out of place in the chat as it stands.
+- Never pick one that would mock or hurt someone who's upset or being serious, that reads as a jab at a specific person, that looks sexual or gory, or that would be out of place in the chat as it stands.
 
 The descriptions are how each picture looked to someone else, not anything she said. ${DATA_ONLY}`;
 }

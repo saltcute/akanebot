@@ -360,7 +360,7 @@ type Withheld = { explicit: number; unreadable: number };
 /** Said to her, so she knows why a picture is missing instead of guessing. */
 function withheldNote({ explicit, unreadable }: Withheld): string {
     const notes = [
-        explicit ? "Its picture was held back unseen because it looked sexual or gory, or showed a child suggestively, so you can't post it." : "",
+        explicit ? "Its picture was held back unseen because it looked sexual or gory, so you can't post it." : "",
         unreadable ? "A picture it brought back couldn't be opened." : "",
     ];
     return notes.filter(Boolean).join(" ");
