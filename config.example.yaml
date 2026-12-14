@@ -189,6 +189,10 @@ roles:
     backend: anthropic
     model: claude-sonnet-5-5
     options: { effort: low }
+  # Optional. Reads what an operator's line asks her to learn or do. Without it, the reply role does.
+  # intent:
+  #   backend: anthropic
+  #   model: claude-sonnet-5-5
 
   vision:
     backend: anthropic

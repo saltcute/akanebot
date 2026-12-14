@@ -75,6 +75,8 @@ type Setup = {
     audit?: (request: LlmRequest<unknown>) => Partial<AuditReport> | LlmResult<unknown>;
     /** Configures the optional explicit role. */
     explicitRole?: boolean;
+    /** Configures the optional intent role, which then reads operators' lines in place of the reply model. */
+    intentRole?: boolean;
     gate?: Partial<GateFeatures>;
     /** One gate result per call, overriding `gate`. */
     gates?: Partial<GateFeatures>[];
@@ -157,6 +159,7 @@ async function setup(options: Setup) {
         options.replyIsBlind ? { vision: false } : {},
     );
     const technical = new FakeBackend(asMessages(options.technical ?? (() => "技术回复")));
+    const intentModel = new FakeBackend((req) => (options.intent ? normalizeIntent(options.intent(req)) : respond(req)));
     const explicit = new FakeBackend(asMessages(() => "explicit reply"));
     const audit = new FakeBackend((req) => {
         if (req.schema === pictureChoiceSchema) {
@@ -175,6 +178,7 @@ async function setup(options: Setup) {
                 t: { type: "technical" },
                 x: { type: "explicit" },
                 a: { type: "audit" },
+                i: { type: "intent" },
                 e: { type: "extract" },
                 k: { type: "consolidate" },
                 v: { type: "vision" },
@@ -185,6 +189,7 @@ async function setup(options: Setup) {
                 technical: { backend: "t", model: "m" },
                 ...(options.explicitRole ? { explicit: { backend: "x", model: "m" } } : {}),
                 audit: { backend: "a", model: "m" },
+                ...(options.intentRole ? { intent: { backend: "i", model: "m" } } : {}),
                 extract: { backend: "e", model: "m" },
                 consolidate: { backend: "k", model: "m" },
                 vision: { backend: "v", model: "m" },
@@ -196,6 +201,7 @@ async function setup(options: Setup) {
             technical: () => technical,
             explicit: () => explicit,
             audit: () => audit,
+            intent: () => intentModel,
             extract: () => extract,
             consolidate: () => consolidateBackend,
             vision: () => vision,
@@ -241,7 +247,7 @@ async function setup(options: Setup) {
         await clock.advance(ms);
         await runtime.whenIdle();
     };
-    return { clock, trace, adapter, gate, reply, technical, explicit, audit, extract, vision, memoryStore, runtime, settle, store };
+    return { clock, trace, adapter, gate, reply, technical, explicit, audit, intentModel, extract, vision, memoryStore, runtime, settle, store };
 }
 
 describe("Runtime", () => {
@@ -731,6 +737,17 @@ describe("Runtime", () => {
             expect(trace.ofKind("learning.skipped").filter((event) => event.detail?.reason === "invalid_skill_choice")).toHaveLength(2);
             catalog.close();
         });
+        it("reads an operator's line with the intent role when one is configured, and with the reply model otherwise", async () => {
+            for (const intentRole of [true, false]) {
+                const { adapter, settle, reply, intentModel, catalog } = await skilled({ gate: {}, intentRole });
+                adapter.say("admin", "@akane 学一下怎么查视频简介");
+                await settle();
+                const reads = (backend: FakeBackend) => backend.calls.filter((call) => call.schema === intentSchema).length;
+                expect([reads(intentModel), reads(reply)]).toEqual(intentRole ? [1, 0] : [0, 1]);
+                catalog.close();
+            }
+        });
+
         it("never posts a program's picture for a guest", async () => {
             const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
                 .png()

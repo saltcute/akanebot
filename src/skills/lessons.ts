@@ -269,8 +269,9 @@ export class Lessons {
                 sessions.length > 1
                     ? sessions.map((s) => ({ session: s.id, summary: statusEvidence(s).slice(0, 200) })).filter((f) => f.summary)
                     : undefined;
+            // Reading what an operator wants is no part of writing, so it has its own role. Configs without one use the reply model.
             const classify = (followUp: boolean) =>
-                llm.generate("reply", {
+                llm.generate(llm.modelOf("intent") === undefined ? "reply" : "intent", {
                     stable: followUp
                         ? `${instructions}\nCheck specifically for a follow-up to the supplied work. The operator may be answering with just a method, a correction, an example or an insistence that you carry on. If clearly related, use guide and summarize the new direction, or resume for a simple retry. Never infer a direction from thanks, casual comments, unrelated requests, negation or a bare acknowledgment. Return none if unsure. Never forward private details.`
                         : instructions,

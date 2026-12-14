@@ -30,7 +30,7 @@ const learningPermissions = z.strictObject({
     useSkills: z.enum(["operators", "everyone"]).default("operators"),
 });
 
-/** Roles every message she reads can reach, so a missing one is caught at startup rather than mid-reply. `explicit` is optional. */
+/** Roles every message she reads can reach, so a missing one is caught at startup rather than mid-reply. `explicit` and `intent` are optional. */
 const REQUIRED_ROLES = ["gate", "reply", "technical", "audit", "vision", "extract", "consolidate"];
 
 const appConfigFields = z.strictObject({
