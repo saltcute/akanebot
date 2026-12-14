@@ -680,6 +680,29 @@ describe("Runtime", () => {
                 catalog.close();
             }
         });
+        it("posts what her program brought back when asked even if she'd rather say nothing, since it isn't hers to judge", async () => {
+            const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
+                .png()
+                .toBuffer();
+            const { adapter, settle, trace, reply, catalog } = await skilled(
+                {
+                    gate: { useSkill: "Video info", skillInput: "BV1xx411c7mD", asksForPicture: true },
+                    vision: () => JSON.stringify(look({ description: "一张插画" })),
+                    pick: () => 1,
+                    reply: () => JSON.stringify({ shouldReply: false, mood: "这张不太对劲 不发了", messages: [] }),
+                    pictureMaxEdge: 64,
+                },
+                { text: "t", images: [{ data: png.toString("base64"), mediaType: "image/png" }] },
+            );
+            adapter.say("admin", "@akane 给我发张图 BV1xx411c7mD");
+            await settle();
+            expect(reply.calls.at(-1)?.stable).toContain("One from your program goes out even if you choose silence");
+            expect(adapter.sent).toEqual([]);
+            expect(adapter.sentImages).toHaveLength(1);
+            expect(trace.ofKind("learning.posted")).toHaveLength(1);
+            expect(trace.ofKind("reply.chose_silence")).toEqual([]);
+            catalog.close();
+        });
         it("posts what her program brought back when asked, even without an audit role", async () => {
             const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
                 .png()

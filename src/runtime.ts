@@ -367,7 +367,7 @@ function withheldDetail(withheld: Withheld) {
 /** Said to her, so she knows why a picture is missing instead of guessing. */
 function withheldNote({ explicit, unreadable }: Withheld): string {
     const notes = [
-        explicit ? "Its picture was held back unseen because it looked sexual or gory, so you can't post it." : "",
+        explicit ? "Its picture was held back unseen because it looked sexual or gory, or showed a child suggestively, so you can't post it." : "",
         unreadable ? "A picture it brought back couldn't be opened." : "",
     ];
     return notes.filter(Boolean).join(" ");
@@ -2021,9 +2021,10 @@ export class Runtime {
             });
         }
 
-        // Choosing silence leaves the picture the audit picked unsent too.
+        // Choosing silence leaves a saved picture unsent too. A picture her program brought back was asked for and has passed the
+        // vision check, so whether it goes out isn't hers to judge: it goes on its own if she says nothing.
         const bursts = shouldReply ? toBursts(result.data.messages, lowBattery ? 1 : undefined) : [];
-        const sent = shouldReply ? going : undefined;
+        const sent = shouldReply || going?.program ? going : undefined;
         const posting = sent?.program && sent.picture.post ? { ...sent.picture.post, description: sent.picture.description } : undefined;
         const picked = sent && !sent.program ? sent.image : undefined;
         if (bursts.length === 0 && !picked && !posting) {

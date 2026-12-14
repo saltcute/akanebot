@@ -5,11 +5,13 @@ import { downloadImage, type ImageFetcher, isImageSource, MAX_IMAGE_BYTES, sniff
 import { findDuplicates, fingerprint, fingerprintSavedImages, isSamePicture, type PrintedImage } from "../src/images/fingerprint.ts";
 import { frameSheet, pickFrames, sheetGrid } from "../src/images/frames.ts";
 import { judgeImage } from "../src/images/keep.ts";
+import { renderVisionInstructions } from "../src/images/look.ts";
 import { canUseHere, offerChance } from "../src/images/offer.ts";
 import { shrinkImage } from "../src/images/shrink.ts";
 import { ManualClock } from "../src/lib/clock.ts";
 import type { SavedImage } from "../src/memory/store.ts";
 import { MemoryStore, type SavedImageDraft } from "../src/memory/store.ts";
+import { PERSONA } from "./fixtures.ts";
 
 function draft(overrides: Partial<SavedImageDraft> = {}): SavedImageDraft {
     return {
@@ -347,6 +349,15 @@ describe("fingerprints", () => {
             { id: 1, sameAs: 3 },
         ]);
         expect(findDuplicates([image(1), image(2, { fingerprint: (await still(2)) ?? "" })])).toEqual([]);
+    });
+});
+
+describe("looking at pictures", () => {
+    it("counts a child shown suggestively as explicit, so it's never shown, posted or kept", () => {
+        const instructions = renderVisionInstructions(PERSONA);
+        expect(instructions).toContain("or shows a child, or a character drawn as a child, in a sexualized or suggestive way");
+        expect(instructions).toContain("lifting a skirt");
+        expect(instructions).toContain("If it's explicit as described below, say only that it's an image you'd rather not describe.");
     });
 });
 
