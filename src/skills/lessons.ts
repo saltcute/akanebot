@@ -10,7 +10,17 @@ import type { Persona } from "../persona/schema.ts";
 import { Conversations } from "./conversations.ts";
 import { acceptsInput, type SkillTask, skillInput, taskSchema, topicSchema } from "./research.ts";
 import type { SourceLearning } from "./scene.ts";
-import { activePhase, controlSchema, guidanceSchema, lastUse, origin as lessonOrigin, RECENT_USE_MS, type SessionKey } from "./sessions.ts";
+import {
+    activePhase,
+    controlSchema,
+    guidanceSchema,
+    inScope,
+    lastUse,
+    origin as lessonOrigin,
+    RECENT_USE_MS,
+    type SessionKey,
+    sessionScope,
+} from "./sessions.ts";
 import { type CheckIn, statusEvidence, type Updates } from "./updates.ts";
 
 export const intentSchema = z.strictObject({
@@ -253,11 +263,11 @@ export class Lessons {
         try {
             if (!current()) return cancelled();
             const ref = lessonOrigin(channel, input.account, input.id);
+            const scope = sessionScope(channel, input.account);
             const store = learning.catalog.sessions;
-            const last = store.focused(ref);
+            const last = store.focused(scope);
             const quoted = input.checkIn && store.get(input.checkIn.id);
-            if (input.checkIn && (!quoted || quoted.run !== input.checkIn.run || quoted.room !== ref.room || quoted.owner !== ref.owner))
-                return skip("stale_session");
+            if (input.checkIn && (!quoted || quoted.run !== input.checkIn.run || !inScope(scope, quoted))) return skip("stale_session");
             const sessions = quoted ? [quoted] : this.conversations.forChat(input);
             if (!quoted && last && !sessions.some((s) => s.id === last.id)) sessions.unshift(last);
             trace.record("learning.checking", fields);
@@ -390,7 +400,7 @@ export class Lessons {
                 }
                 const resumed = !activePhase(selected.state) && (action.data === "guide" || action.data === "resume");
                 const key = { id: selected.id, run: selected.run + Number(resumed) };
-                store.focus(ref, key);
+                store.focus({ ...scope, source: ref.source }, key);
                 trace.record("learning.control", {
                     ...fields,
                     detail: {
@@ -485,7 +495,7 @@ export class Lessons {
                     })
                     .finally(() => this.#inputs.delete(input)),
             );
-            const opened = origin === "operator" && store.focused(ref);
+            const opened = origin === "operator" && store.focused(scope);
             return {
                 ...(opened && opened.source === ref.source ? { session: { id: opened.id, run: opened.run }, started: true } : {}),
                 ...note(

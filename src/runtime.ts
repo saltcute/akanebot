@@ -124,6 +124,7 @@ import {
     type Session,
     type SessionKey,
     origin as sessionOrigin,
+    sessionScope,
     type UseOutcome,
 } from "./skills/sessions.ts";
 import { type CheckIn, composeUpdate, type ResearchUpdate, type SkillPicture } from "./skills/updates.ts";
@@ -2511,14 +2512,12 @@ export class Runtime {
         ];
     }
 
-    /** What the operator has her working on in this chat: anything running, and what finished in the last half hour. */
+    /** What the operator has her working on that this chat reaches: anything running, and what finished in the last half hour. */
     #learningHere(key: string, account: string): Session[] {
         const learning = this.#options.learning;
         if (!learning?.review || !this.#isOperator(account)) return [];
         const since = this.#options.clock.now() - 30 * 60_000;
-        return learning.catalog.sessions
-            .list({ room: reference(key), owner: reference(account) })
-            .filter((session) => activePhase(session.state) || session.updated > since);
+        return learning.catalog.sessions.list(sessionScope(key, account)).filter((session) => activePhase(session.state) || session.updated > since);
     }
 
     /**

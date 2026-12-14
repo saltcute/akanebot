@@ -2102,6 +2102,32 @@ describe("Runtime", () => {
             expect(runtime.researchSessions()[0]?.entries).toContainEqual(expect.objectContaining({ text: guidance }));
             catalog.close();
         });
+        it("reaches the operator's work from any chat in a private chat with them, but never from another group", async () => {
+            const guidance = "Swap the Pixiv data source for the operator's API";
+            let target = 0;
+            const { adapter, settle, catalog, runtime, learning } = await school(
+                {},
+                { intent: () => JSON.stringify({ request: "guide", skill: "none", guidance, session: target, subject: "", interested: true }) },
+            );
+            const make = (topic: string) => {
+                const s = catalog.sessions.create(origin("cli:group", "cli:admin", topic), "program", topic, { task: `Do ${topic}.` });
+                catalog.sessions.finish(s, "completed", "Works");
+                return s;
+            };
+            make("steam prices");
+            target = make("pixiv search").id;
+            if (learning.review) learning.review.build = async () => reportFixture;
+            const elsewhere = adapter.say("admin", "@akane 把 pixiv 搜图换成这个", "other");
+            await settle();
+            expect(runtime.decisionsAbout(elsewhere).find((e) => e.kind === "learning.skipped")?.detail?.reason).toBe("ambiguous_session");
+            expect(catalog.sessions.get(target)?.run).toBe(1);
+            const dm = adapter.say("admin", "把 pixiv 搜图换成这个", "private:admin");
+            await settle();
+            expect(runtime.decisionsAbout(dm).find((e) => e.kind === "learning.skipped")).toBeUndefined();
+            expect(catalog.sessions.get(target)).toMatchObject({ run: 2, state: "completed" });
+            expect(catalog.sessions.get(target)?.entries).toContainEqual(expect.objectContaining({ text: guidance }));
+            catalog.close();
+        });
         it("ties classifier failures and worker failures to the triggering message", async () => {
             for (const reason of ["learning_intent_failed", "learning_failed"]) {
                 const { adapter, settle, catalog, runtime, learning } = await school(

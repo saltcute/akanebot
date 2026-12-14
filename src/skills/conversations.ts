@@ -8,6 +8,7 @@ import {
     activePhase,
     type Control,
     guidanceSchema,
+    inScope,
     type Origin,
     origin,
     progressSchema,
@@ -16,6 +17,7 @@ import {
     type Session,
     type SessionKey,
     type SkillKind,
+    sessionScope,
     sessionTask,
 } from "./sessions.ts";
 import { type Updates, watchUpdates } from "./updates.ts";
@@ -63,7 +65,7 @@ export class Conversations {
     }
 
     forChat(trigger: Trigger) {
-        return this.#learning.catalog.sessions.list(origin(trigger.channel, trigger.account, trigger.id));
+        return this.#learning.catalog.sessions.list(sessionScope(trigger.channel, trigger.account));
     }
     cancel(channel?: string, id?: string, account?: string) {
         for (const { controller, session } of this.#running.values()) {
@@ -82,7 +84,7 @@ export class Conversations {
         const s = catalog.sessions.get(key.id);
         if (!s || s.run !== key.run) return;
         const ref = trigger ? origin(trigger.channel, trigger.account, trigger.id) : undefined;
-        if (ref && (ref.room !== s.room || ref.owner !== s.owner)) return;
+        if (trigger && !inScope(sessionScope(trigger.channel, trigger.account), s)) return;
         if (action === "status") {
             const recent = s.entries.findLast((e) => e.run === s.run && progressSchema.safeParse(e.kind).success);
             const count = s.entries.filter((e) => e.run === s.run && (e.kind === "ran" || e.kind === "searched")).length;

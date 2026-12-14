@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import { privatePartnerKey } from "../adapters/types.ts";
 import type { Clock } from "../lib/clock.ts";
 import { checkpoints, finding } from "./checkpoints.ts";
 import { plainResult, type SkillStatus, type SkillTask, taskSchema, topicSchema } from "./research.ts";
@@ -29,6 +30,17 @@ export const activePhase = (state: Phase) => state === "queued" || state === "ru
 export type Origin = { room: string; owner: string; source: string };
 export function origin(channel: string, account: string, id: string): Origin {
     return { room: reference(channel), owner: reference(account), source: reference(channel, id) };
+}
+/**
+ * Which sessions a line can reach. A group reaches only what its author started there. A private chat reaches all they started
+ * anywhere, as memories about someone come with them there. Nothing started in one chat is ever reachable from another group.
+ */
+export type SessionScope = Pick<Origin, "room" | "owner"> & { everywhere?: boolean };
+export function sessionScope(channel: string, account: string): SessionScope {
+    return { room: reference(channel), owner: reference(account), everywhere: privatePartnerKey(channel) === account };
+}
+export function inScope(scope: SessionScope, s: Pick<Origin, "room" | "owner">): boolean {
+    return s.owner === scope.owner && (!!scope.everywhere || s.room === scope.room);
 }
 /**
  * How a use of the program a session built went: a skill's own status, or crashed when it never reported back, as when the
@@ -127,19 +139,21 @@ export class SessionStore {
         );`);
     }
     // Only an operator interaction changes focus. Tool activity in other sessions cannot steal it.
-    focus(ref: Origin, key: SessionKey) {
+    // Focus is kept per chat, on a session that chat can reach.
+    focus(ref: SessionScope & Pick<Origin, "source">, key: SessionKey) {
         this.#db
             .prepare(`INSERT OR REPLACE INTO learningFocus(room,owner,session,run,source,at)
-            SELECT room,owner,id,?,?,? FROM learningSessions WHERE id=? AND room=? AND owner=? AND json_extract(body,'$.run')=?`)
-            .run(key.run, ref.source, this.#clock.now(), key.id, ref.room, ref.owner, key.run);
+            SELECT ?,owner,id,?,?,? FROM learningSessions WHERE id=? AND owner=? AND (room=? OR ?) AND json_extract(body,'$.run')=?`)
+            .run(ref.room, key.run, ref.source, this.#clock.now(), key.id, ref.owner, ref.room, ref.everywhere ? 1 : 0, key.run);
     }
-    focused(ref: Origin): Session | undefined {
+    focused(scope: SessionScope): Session | undefined {
         const row = this.#db
             .prepare(`SELECT s.body FROM learningFocus f JOIN learningSessions s
-            ON s.id=f.session AND s.room=f.room AND s.owner=f.owner AND json_extract(s.body,'$.run')=f.run
+            ON s.id=f.session AND s.owner=f.owner AND json_extract(s.body,'$.run')=f.run
             WHERE f.room=? AND f.owner=? AND f.at>?`)
-            .get(ref.room, ref.owner, this.#clock.now() - 30 * 60_000);
-        return row ? decode(row.body) : undefined;
+            .get(scope.room, scope.owner, this.#clock.now() - 30 * 60_000);
+        const s = row ? decode(row.body) : undefined;
+        return s && inScope(scope, s) ? s : undefined;
     }
     clearFocus(channel: string) {
         this.#db.prepare("DELETE FROM learningFocus WHERE room=?").run(reference(channel));
@@ -154,11 +168,11 @@ export class SessionStore {
             .get(topic, source);
         return row ? decode(row.body) : undefined;
     }
-    list(scope?: Pick<Origin, "room" | "owner">): Session[] {
+    list(scope?: SessionScope): Session[] {
         const rows = scope
             ? this.#db
-                  .prepare("SELECT body FROM learningSessions WHERE room=? AND owner=? ORDER BY updated DESC,id DESC LIMIT 12")
-                  .all(scope.room, scope.owner)
+                  .prepare("SELECT body FROM learningSessions WHERE owner=? AND (room=? OR ?) ORDER BY updated DESC,id DESC LIMIT 12")
+                  .all(scope.owner, scope.room, scope.everywhere ? 1 : 0)
             : this.#db.prepare("SELECT body FROM learningSessions ORDER BY updated DESC,id DESC LIMIT 40").all();
         return rows.map((row) => decode(row.body));
     }

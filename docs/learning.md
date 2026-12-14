@@ -106,7 +106,7 @@ When an authorized operator is the only new speaker, Akane is also told that she
 
 ## Guide ongoing research
 
-Use the same operator account and chat where you started the task. Address Akane directly and put your instruction in your own message. Akane remembers the last task you started or discussed in that chat for 30 minutes, including across restarts. After asking “How is the Pixiv research going?” you can say “Try again with keyword search.” Another job running in the background does not change that focus.
+Use the same operator account, in the chat where you started the task or in a private chat with her, which reaches every task that account started anywhere. Address Akane directly and put your instruction in your own message. Akane remembers the last task you started or discussed in each chat for 30 minutes, including across restarts. After asking “How is the Pixiv research going?” you can say “Try again with keyword search.” Another job running in the background does not change that focus.
 
 Name another topic to switch, or reply directly to a visible research update or status answer to target its run. If several tasks fit and no context singles one out, Akane can ask which topic you mean. The Learning tab also lets you choose a specific conversation. Clearing the chat context, withdrawing the message that set the focus, or starting a newer run from the console invalidates the saved selection.
 
@@ -121,7 +121,7 @@ Name another topic to switch, or reply directly to a visible research update or 
 | “为啥坏了” right after a skill failed | Answers from how that run went, without guessing why. |
 | “看一下为什么搜索失败” / “Check why it fails.” | Starts another run on that skill, telling Codex the input, outcome, stderr line and output of your recent uses. |
 
-**Uses of a skill.** When a skill runs for your own line, how it went is noted on the work that built it: the input, whether it found something, found nothing, broke or never reported back, the last line of its diagnostics and the start of what it printed. Up to five are kept, each deleted with the line it ran for, and none from an explicit chat or from anyone else's line. In the chat where the work began, that run becomes what you're talking about for 30 minutes, so "it" means that skill. Akane is told how her last use went and that she can't know why without looking. A question about why is answered from the record, and asking her to look into it or fix it passes the recent uses to Codex with your guidance.
+**Uses of a skill.** When a skill runs for your own line, how it went is noted on the work that built it: the input, whether it found something, found nothing, broke or never reported back, the last line of its diagnostics and the start of what it printed. Up to five are kept, each deleted with the line it ran for, and none from an explicit chat or from anyone else's line. In a chat that reaches the work, that run becomes what you're talking about for 30 minutes, so "it" means that skill. Akane is told how her last use went and that she can't know why without looking. A question about why is answered from the record, and asking her to look into it or fix it passes the recent uses to Codex with your guidance.
 
 In **Learning → Research conversation**, choose the task and enter a public instruction. **Send guidance** updates the current job. **Remember** also saves the instruction for future work. **Stop** cancels the current run. **Resume research** starts a new run and can take additional direction. These actions never post from the console into a chat.
 
@@ -129,7 +129,7 @@ While Codex is running, the controller uses [active-turn steering](https://devel
 
 Sessions live in the skills database. After completion, failure or restart, resuming uses the saved findings, previous guidance and the latest available draft from the same source. Temporary files and processes do not persist. A restarted service leaves interrupted work available to resume manually. Resuming uses Codex subscription quota. Replacing a report invalidates its previous tool approval.
 
-The signed-in console can manage all sessions. Chat controls are restricted to the originating chat and operator account, even when accounts are linked. Guidance can include links to documentation. Do not include credentials, personal details or private material in it.
+The signed-in console can manage all sessions. Chat controls are restricted to the operator account that started the task, even when accounts are linked, and to the chat it started in or a private chat with that account. A group never reaches a task from another chat. Updates on a run go to the chat you asked from. Guidance can include links to documentation. Do not include credentials, personal details or private material in it.
 
 Learning never grants image upload permission. The main bot process never imports or executes generated code. Only the isolated workspace runs scripts.
 

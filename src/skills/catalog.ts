@@ -5,7 +5,7 @@ import type { Discovery } from "./discovery.ts";
 import { credentialName, validateDiscovery } from "./provider.ts";
 import { type Correction, cropFor, type Proposal, proposalSchema, type Recipe, selectScene } from "./recipe.ts";
 import { type Report, reportSchema, type SkillSpec, verified } from "./research.ts";
-import { describeUse, origin, reference, type Session, SessionStore, type UseOutcome } from "./sessions.ts";
+import { describeUse, inScope, origin, reference, type Session, SessionStore, sessionScope, type UseOutcome } from "./sessions.ts";
 
 // These fixtures stay with the evaluator. Scores measure policy behaviour on synthetic examples only.
 const cases = [
@@ -122,7 +122,7 @@ export class Catalog {
 
     /**
      * Notes how a use of a learned program went on the work that built it, when it ran for the operator who asked for that work.
-     * In the chat where the work began it's then what they're talking about, so "why did it fail" means this.
+     * In a chat that reaches the work it's then what they're talking about, so "why did it fail" means this.
      */
     noteUse(
         skill: number,
@@ -131,9 +131,10 @@ export class Catalog {
         const record = this.skillRecord(skill);
         const session = record && this.sessions.get(record.session);
         const ref = origin(use.channel, use.account, use.messageId);
+        const scope = sessionScope(use.channel, use.account);
         if (!session || session.owner !== ref.owner) return;
         const noted = this.sessions.used(session.id, use.outcome, describeUse(use), ref.source);
-        if (noted && session.room === ref.room) this.sessions.focus(ref, noted);
+        if (noted && inScope(scope, session)) this.sessions.focus({ ...scope, source: ref.source }, noted);
     }
 
     latestSkill(session: number) {
