@@ -71,10 +71,45 @@ export const skillSpecSchema = z.strictObject({
 });
 export type SkillSpec = z.infer<typeof skillSpecSchema>;
 
+/**
+ * A key a program reads from its environment, like an API key for the operator's own service. The suffix says what it is, so
+ * it can never be a variable the workspace relies on, like PATH or a proxy.
+ */
+export const keyName = z.string().regex(/^[A-Z][A-Z0-9_]{0,40}_(?:KEY|TOKEN|SECRET)$/);
+/** As the operator entered it in the console. Long enough that replacing it wherever it shows up can't mangle ordinary text. */
+export const keyValue = z
+    .string()
+    .min(8)
+    .max(4096)
+    .regex(/^[\x21-\x7e]+$/);
+export const MAX_KEYS = 4;
+export const keyValues = z.record(keyName, keyValue).refine((keys) => Object.keys(keys).length <= MAX_KEYS);
+export type KeyValues = z.infer<typeof keyValues>;
+/** A key the program needs, and what it's for and how to get one, so the operator knows what to enter. */
+export const keyRequest = z.strictObject({ name: keyName, purpose: z.string().trim().min(1).max(200) });
+
+/** Every value of a key in `text` replaced by its name, so a key that a program or the worker printed goes no further. */
+export function redactKeys(text: string, keys: KeyValues) {
+    let out = text;
+    for (const [name, value] of Object.entries(keys)) out = out.replaceAll(value, `[${name}]`);
+    return out;
+}
+/** The same for every string in a report or result, however deep. */
+export function redactAll<T>(value: T, keys: KeyValues): T {
+    if (!Object.keys(keys).length) return value;
+    if (typeof value === "string") return redactKeys(value, keys) as T;
+    if (Array.isArray(value)) return value.map((item) => redactAll(item, keys)) as T;
+    if (value && typeof value === "object")
+        return Object.fromEntries(Object.entries(value).map(([field, item]) => [field, redactAll(item, keys)])) as T;
+    return value;
+}
+
 /** What the worker hands back. It can't certify its own tests: `checks` are added by the runner. */
 export const workerReportSchema = z.strictObject({
     decision: z.enum(["ready", "blocked"]),
     skill: skillSpecSchema.nullable(),
+    /** Every key the program needs. Ready: the ones its script reads. Blocked: also any the operator hasn't provided yet. */
+    keys: z.array(keyRequest).max(MAX_KEYS).default([]),
     evidence: z.string().max(3000),
     blocker: z.string().max(1000),
     network: z.string().max(1000),
@@ -160,12 +195,17 @@ export const invocationSchema = z.strictObject({ id: z.number().int().positive()
 
 export const SKILL_RULES = `What's acceptable:
 - Reading information any visitor can see without logging in is fine, including the public JSON endpoints a site's own pages use, even when they're undocumented. Send a browser-like User-Agent if a site needs one. Make only the requests one run needs.
-- Don't log in, use anyone's credentials or cookies, or bypass paywalls, captchas, rate limits or other access controls. Don't act on any account: no posting, liking, buying or messaging.
+- Don't log in, use passwords, cookies or anyone's account, or bypass paywalls, captchas, rate limits or other access controls. Don't act on any account: no posting, liking, buying or messaging.
+- The only credentials you may use are API keys and tokens the operator provides, read from their environment variables, and only with the service each is for.
 - Terms of service are the operator's call. Note anything relevant in terms, but don't refuse or stop because of it.
 - The operator's guidance overrides your own preferences about method, source and scope, within these rules.`;
 
-export function skillPrompt(task: SkillTask) {
+/** A research job's brief: the task, and the keys the operator provided for it. Values never go into the prompt, only names. */
+export const researchBriefSchema = taskSchema.extend({ keys: keyValues.default({}) });
+
+export function skillPrompt(task: SkillTask, keys: readonly string[] = []) {
     const goal = taskSchema.parse(task);
+    const names = keys.map((name) => keyName.parse(name));
     return `The operator of a chat bot asked it for an ability it doesn't have yet. Build that ability as a small reusable program, test it for real, and report.
 
 Request: ${JSON.stringify(goal.task)}${goal.example ? `\nExample input from their message: ${JSON.stringify(goal.example)}` : ""}
@@ -177,7 +217,13 @@ How the program runs:
 - It prints the result on standard output as plain text, at most ${MAX_SKILL_TEXT} characters. Give the facts a person would want, like a title, an author and a description. Leave out boilerplate and tracking parameters.
 - To return pictures, such as a cover or thumbnail, it saves up to ${MAX_SKILL_IMAGES} image files (JPEG, PNG, WebP or GIF, at most 4 MB each) in /work/out/. The bot looks at them.
 - It finishes within 60 seconds and says how it went by its exit code. 0: here's the result. 3: nothing matches, after printing a short explanation. 4: the input doesn't work, such as an ID that doesn't exist, after printing what it needs. 5: the site refused or is down right now. Any other code means the skill itself is broken. Diagnostics go only to standard error, whose last line is kept as the reason.
-- It has no login, cookies, API keys or personal data. HTTP and HTTPS go through the configured proxy to public addresses.
+- It has no login, cookies or personal data. Any keys it lists in keys are set as environment variables when it runs. HTTP and HTTPS go through the configured proxy to public addresses.
+
+Keys:
+- When the best method needs an API key or token, such as for an API the operator deployed themselves or a service's free developer key, don't settle for a worse method or give up. List it in keys with an environment variable name ending in _KEY, _TOKEN or _SECRET, and in purpose say what it's for and where the operator gets one. The operator enters keys privately in the bot's web console, and the next run of this task has them.
+- ${names.length ? `Keys the operator provided for this task, as environment variables in every shell call: ${names.join(", ")}.` : "The operator hasn't provided any keys for this task yet."}
+- Read a key only from its environment variable, and send it only to the service it's for. Never print, log, save or hardcode its value, or put it in your report.
+- Never ask for a key in a checkpoint question, and never ask for passwords, cookies or account logins.
 
 ${SKILL_RULES}
 
@@ -192,6 +238,7 @@ How to work:
    - examples: one to four real inputs, starting with the example from the request if there is one. For each, give its status (found, empty or invalid) and short pieces of text a correct output must contain, like a title or a word of the explanation. Never use values that change, like view counts. Include one that finds nothing, or one that's invalid, when that can happen.
    - script: the exact contents of /work/skill.sh.
    A fresh workspace runs every example again before the ability is used.
-4. Report blocked only if no acceptable method works. Say in blocker exactly what you need from the operator, such as an API key, another source or a decision. Leave skill null.
+   - keys: every key the script reads, by name, and leave it empty when it reads none.
+4. Report blocked only if no acceptable method works, or it needs a key the operator hasn't provided yet. Then list every key it needs in keys, say in blocker exactly what you need from the operator, such as a key, another source or a decision, and leave skill null.
 In evidence, say what you tried and what you observed. In network, list the hosts the script contacts and what it sends. Put documentation URLs in sources.`;
 }

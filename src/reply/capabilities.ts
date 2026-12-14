@@ -81,11 +81,13 @@ function workLine(s: Session, learning: SourceLearning) {
           ? "learned and in use"
           : skill.state === "pending"
             ? "works, waiting for the operator's approval"
-            : skill.decision === "blocked"
-              ? "blocked, needs the operator's help"
-              : skill.state === "superseded"
-                ? "replaced by a newer version"
-                : "didn't pass its test";
+            : skill.decision === "blocked" && skill.keys.some((key) => !learning.catalog.sessions.keyNames(s.id).includes(key.name))
+              ? "blocked until the operator adds a key it needs under Keys on its research conversation in the web console's Learning tab"
+              : skill.decision === "blocked"
+                ? "blocked, needs the operator's help"
+                : skill.state === "superseded"
+                  ? "replaced by a newer version"
+                  : "didn't pass its test";
     return `${s.topic}: ${outcome}`;
 }
 
@@ -124,7 +126,7 @@ export async function capabilities(access: Access) {
         const { review, catalog } = learning;
         if (review?.build) {
             state.push(
-                "When the operator asks for something you can't do yet, you can write and test a program for it in your own sandbox, which runs code and makes public web requests but has no logins. It works in the background, and code tells you when there's news.",
+                "When the operator asks for something you can't do yet, you can write and test a program for it in your own sandbox, which runs code and makes public web requests but has no logins. It can use an API key or token for a service, which the operator adds privately under Keys on the work's research conversation in the web console's Learning tab. Never ask for a key in chat, and if someone offers to paste one here, point them to the console instead. It works in the background, and code tells you when there's news.",
             );
             if (worker === null) state.push("Your sandbox is offline right now. Don't promise to start anything.");
             else if (!worker) state.push("Whether your sandbox is up is unknown.");

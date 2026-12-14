@@ -12,6 +12,7 @@ export const skillFixture = {
 export const reportFixture: Report = {
     decision: "ready",
     skill: skillFixture,
+    keys: [],
     evidence: "Ran it on two public videos.",
     blocker: "",
     network: "api.example.com receives the ID",

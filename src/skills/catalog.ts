@@ -4,7 +4,7 @@ import { type ChangeReport, changeReportSchema, checkDiff, needsInstall, verifie
 import type { Discovery } from "./discovery.ts";
 import { credentialName, validateDiscovery } from "./provider.ts";
 import { type Correction, cropFor, type Proposal, proposalSchema, type Recipe, selectScene } from "./recipe.ts";
-import { type Report, reportSchema, type SkillSpec, verified } from "./research.ts";
+import { type KeyValues, type Report, reportSchema, type SkillSpec, verified } from "./research.ts";
 import { describeUse, inScope, origin, reference, type Session, SessionStore, sessionScope, type UseOutcome } from "./sessions.ts";
 
 // These fixtures stay with the evaluator. Scores measure policy behaviour on synthetic examples only.
@@ -140,6 +140,33 @@ export class Catalog {
     latestSkill(session: number) {
         const row = this.#db.prepare("SELECT * FROM skills WHERE session=? ORDER BY id DESC LIMIT 1").get(session);
         return row && this.#skillView(row);
+    }
+
+    /**
+     * For the console: the keys a program's work asked for or reads, and any the operator added, with whether each is set. Never
+     * a value.
+     */
+    sessionKeys(session: number) {
+        const set = new Set(this.sessions.keyNames(session));
+        const asked = new Map<string, string>();
+        for (const view of [this.latestSkill(session), this.activeSkillFor(session)])
+            for (const { name, purpose } of view?.keys ?? []) if (!asked.has(name)) asked.set(name, purpose);
+        for (const name of set) if (!asked.has(name)) asked.set(name, "");
+        return [...asked].map(([name, purpose]) => ({ name, purpose, set: set.has(name) }));
+    }
+
+    /** The values a skill's program reads, from the work that built it. Undefined when any of them isn't set. */
+    skillKeys(id: number): KeyValues | undefined {
+        const view = this.skillRecord(id);
+        if (!view) return;
+        const have = this.sessions.keys(view.session);
+        const keys: KeyValues = {};
+        for (const { name } of view.keys) {
+            const value = have[name];
+            if (!value) return;
+            keys[name] = value;
+        }
+        return keys;
     }
 
     /** For the console: everything in use, and the latest versions. */

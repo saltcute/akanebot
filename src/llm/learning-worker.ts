@@ -17,19 +17,22 @@ import {
 import { discoveryPrompt, discoverySchema } from "../skills/discovery.ts";
 import { improvementPrompt, prompt, proposalSchema } from "../skills/recipe.ts";
 import {
+    keyValues,
     MAX_SKILL_IMAGE_BYTES,
     MAX_SKILL_IMAGES,
     MAX_SKILL_TEXT,
+    redactAll,
+    redactKeys,
+    researchBriefSchema,
     type SkillOutput,
     skillInput,
     skillOutputSchema,
     skillPrompt,
     statusFromExit,
-    taskSchema,
     workerReportSchema,
 } from "../skills/research.ts";
 import { liveInput, liveTurn } from "./live-codex.ts";
-import { readOutFile, shell, startGateway, uploadRepo } from "./workspace.ts";
+import { KEYS_FILE, readOutFile, shell, startGateway, uploadRepo } from "./workspace.ts";
 
 // Codex refuses to create its helper aliases under the system temporary directory.
 const home = "/home/node/.codex";
@@ -135,15 +138,19 @@ git --version && npm --version`);
             const setup = await shell("python3 -m venv /work/venv && mkdir -p /work/out");
             if (setup.exitCode !== 0) throw new Error("Workspace setup failed");
             console.log(JSON.stringify({ ready: true }));
-            const task = z.strictObject({ script: z.string().min(1).max(20000), input: skillInput }).parse(JSON.parse(await readInput()));
+            const task = z
+                .strictObject({ script: z.string().min(1).max(20000), input: skillInput, keys: keyValues.default({}) })
+                .parse(JSON.parse(await readInput()));
             const saved = await shell("cat > /work/skill.sh", task.script);
             if (saved.exitCode !== 0) throw new Error("Workspace setup failed");
             // Standard output is what it found, or its explanation. How it exits says which. Standard error is diagnostics,
             // whose last line is kept as the reason when it didn't find anything.
-            const response = await shell("bash /work/skill.sh 2>/work/.stderr", `${task.input}\n`, 60);
+            // The keys it reads are in its environment for this run only, and never written to the workspace.
+            const response = await shell("bash /work/skill.sh 2>/work/.stderr", `${task.input}\n`, 60, task.keys);
             const status = response.exitCode === 124 ? "error" : statusFromExit(response.exitCode);
             const tail = status === "found" ? undefined : await shell("tail -n 3 /work/.stderr | tail -c 400");
-            const reason = (response.exitCode === 124 ? "It ran out of time." : (tail?.output.trim().split("\n").at(-1) ?? "")).slice(0, 300);
+            const said = response.exitCode === 124 ? "It ran out of time." : (tail?.output.trim().split("\n").at(-1) ?? "");
+            const reason = redactKeys(said, task.keys).slice(0, 300);
             const images: SkillOutput["images"] = [];
             if (status === "found") {
                 const listing = await shell("find /work/out -maxdepth 1 -type f -printf '%f\\n' | sort | head -n 8");
@@ -154,7 +161,8 @@ git --version && npm --version`);
                     if (bytes && mediaType) images.push({ data: bytes.toString("base64"), mediaType });
                 }
             }
-            console.log(JSON.stringify(skillOutputSchema.parse({ status, text: response.output.trim().slice(0, MAX_SKILL_TEXT), images, reason })));
+            const text = redactKeys(response.output.trim(), task.keys).slice(0, MAX_SKILL_TEXT);
+            console.log(JSON.stringify(skillOutputSchema.parse({ status, text, images, reason })));
         } finally {
             close();
         }
@@ -219,6 +227,11 @@ git --version && npm --version`);
         const brief = research || change ? (packet?.brief ?? readFileSync(0, "utf8")) : undefined;
         // A change works on the bot's own source, set up before Codex starts so its time goes on the change.
         const goal = change && brief ? changeTaskSchema.extend({ repo: base64 }).parse(JSON.parse(brief)) : undefined;
+        // Keys the operator gave this task. The workspace tool reads them from here to set them on each call and hide them in
+        // what comes back. Codex has no shell of its own in this container.
+        const researchBrief = research && brief ? researchBriefSchema.parse(JSON.parse(brief)) : undefined;
+        const keys = researchBrief?.keys ?? {};
+        if (Object.keys(keys).length) writeFileSync(KEYS_FILE, JSON.stringify(keys), { mode: 0o600 });
         if (goal) {
             await uploadRepo(Buffer.from(goal.repo, "base64"));
             const prepared = await shell(`${INIT_REPO}; ${INSTALL}`, "", 180);
@@ -268,8 +281,8 @@ git --version && npm --version`);
         const input =
             action === "discover"
                 ? discoveryPrompt
-                : research
-                  ? skillPrompt(taskSchema.parse(JSON.parse(brief ?? "")))
+                : researchBrief
+                  ? skillPrompt({ task: researchBrief.task, ...(researchBrief.example ? { example: researchBrief.example } : {}) }, Object.keys(keys))
                   : goal
                     ? `The bot's own source code is in /work/repo.\n${changePrompt(goal.task)}`
                     : action === "improve"
@@ -289,7 +302,7 @@ git --version && npm --version`);
                   })
                 : (await thread.run(access + input, { outputSchema })).finalResponse;
         if (answer.length > (research ? 56000 : action === "discover" || change ? 16000 : 4096)) throw new Error("Oversize");
-        const proposal = schema.parse(JSON.parse(answer));
+        const proposal = redactAll(schema.parse(JSON.parse(answer)), keys);
         if (change) {
             // The diff comes from the workspace, never from what the model says it changed.
             const collected = await shell(

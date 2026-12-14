@@ -21,8 +21,11 @@ import { validateDiscovery } from "../skills/provider.ts";
 import { type Correction, type Proposal, proposalSchema } from "../skills/recipe.ts";
 import {
     acceptsInput,
+    type KeyValues,
     meetsExpectations,
     type Report,
+    redactAll,
+    redactKeys,
     reportSchema,
     type SkillOutput,
     type SkillResult,
@@ -213,11 +216,32 @@ export async function runWorker(clock: Clock, signal: AbortSignal, correction?: 
     return proposalSchema.parse(await runJob(clock, signal, correction ? "improve" : "scene", correction && JSON.stringify(correction), live));
 }
 
-/** Codex builds and tests the skill. Then every example it gave runs again in a fresh workspace, which is all that counts. */
-export async function buildSkill(clock: Clock, signal: AbortSignal, task: SkillTask, live?: LiveJob): Promise<Report> {
-    const draft = workerReportSchema.parse(await runJob(clock, signal, "research", JSON.stringify(taskSchema.parse(task)), live));
-    if (draft.skill) live?.event("testing", `Running ${draft.skill.examples.length} example(s) again in a fresh workspace.`);
-    return testSkill(draft, signal, (skill, input) => executeSkill(clock, signal, skill.script, input));
+/**
+ * Codex builds and tests the skill. Then every example it gave runs again in a fresh workspace, which is all that counts.
+ * `keys` are the ones the operator gave this task. A key's value is replaced by its name in anything that comes back.
+ */
+export async function buildSkill(clock: Clock, signal: AbortSignal, task: SkillTask, live?: LiveJob, keys: KeyValues = {}): Promise<Report> {
+    const guarded: LiveJob | undefined = live && { ...live, event: (event, detail) => live.event(event, detail && redactKeys(detail, keys)) };
+    const brief = JSON.stringify({ ...taskSchema.parse(task), keys });
+    const draft = workerReportSchema.parse(await runJob(clock, signal, "research", brief, guarded));
+    if (draft.skill) guarded?.event("testing", `Running ${draft.skill.examples.length} example(s) again in a fresh workspace.`);
+    return testWithKeys(draft, keys, signal, (skill, input, used) => executeSkill(clock, signal, skill.script, input, used));
+}
+
+/**
+ * Runs the examples again with the keys the program says it reads, as every later run will get, and nothing else it was
+ * given. Any key's value in the report, or in what the runs printed, becomes its name, so a script that wrote a key into
+ * itself fails its fresh run instead of keeping it.
+ */
+export async function testWithKeys(
+    draft: WorkerReport,
+    keys: KeyValues,
+    signal: AbortSignal,
+    execute: (skill: SkillSpec, input: string, keys: KeyValues) => Promise<SkillResult>,
+): Promise<Report> {
+    const clean = redactAll(draft, keys);
+    const used = Object.fromEntries(clean.keys.flatMap(({ name }) => (keys[name] ? [[name, keys[name]]] : [])));
+    return redactAll(await testSkill(clean, signal, (skill, input) => execute(skill, input, used)), keys);
 }
 
 export async function testSkill(
@@ -257,11 +281,12 @@ export async function testSkill(
  * Runs a skill in a pair of brand-new containers. When the pool is on, a pair started ahead and already set up takes the run,
  * and the next pair starts at once, so a run waits only for the script. Every pair runs once and is thrown away.
  */
-export async function executeSkill(clock: Clock, signal: AbortSignal, script: string, input: string): Promise<SkillOutput> {
-    const payload = JSON.stringify({ script, input: skillInput.parse(input) });
+export async function executeSkill(clock: Clock, signal: AbortSignal, script: string, input: string, keys: KeyValues = {}): Promise<SkillOutput> {
+    const payload = JSON.stringify({ script, input: skillInput.parse(input), keys });
     const pair = takePair(clock);
     try {
-        return skillOutputSchema.parse(await pair.run(payload, signal, clock));
+        const output = skillOutputSchema.parse(await pair.run(payload, signal, clock));
+        return { ...output, text: redactKeys(output.text, keys), reason: redactKeys(output.reason, keys) };
     } finally {
         await pair.dispose();
     }

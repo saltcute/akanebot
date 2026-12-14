@@ -1,7 +1,12 @@
+import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { type Checkpoint, checkpoints } from "../skills/checkpoints.ts";
+import { keyValues, redactKeys } from "../skills/research.ts";
 import { checkIn } from "./check-in.ts";
-import { shell } from "./workspace.ts";
+import { KEYS_FILE, shell } from "./workspace.ts";
+
+// The keys the operator gave this task. Every call has them in its environment, and their values never come back to Codex.
+const keys = existsSync(KEYS_FILE) ? keyValues.parse(JSON.parse(readFileSync(KEYS_FILE, "utf8"))) : {};
 
 // Codex starts this stdio MCP adapter in the trusted controller. Scripts only travel to the other container.
 const tool = {
@@ -18,7 +23,7 @@ const tool = {
 const reportTool = {
     name: "checkpoint",
     description:
-        "Report a verified milestone or request operator guidance. Call once for a major milestone and only once for a blocking question. A question waits up to 90 seconds. Never request secrets or account access.",
+        "Report a verified milestone or request operator guidance. Call once for a major milestone and only once for a blocking question. A question waits up to 90 seconds. Never request secrets or account access here: list a key you need in your final report's keys instead.",
     inputSchema: {
         type: "object",
         properties: {
@@ -60,12 +65,14 @@ for await (const line of createInterface({ input: process.stdin })) {
         checkpoints.includes(params.arguments.stage) &&
         typeof params.arguments.finding === "string"
     ) {
-        const text = await checkIn(params.arguments.stage, params.arguments.finding).catch(() => "Check-in unavailable. Continue independently.");
+        const finding = redactKeys(params.arguments.finding, keys);
+        const text = await checkIn(params.arguments.stage, finding).catch(() => "Check-in unavailable. Continue independently.");
         result = { content: [{ type: "text", text }] };
     } else if (method === "tools/call" && params?.name === "shell" && typeof params.arguments?.script === "string") {
         try {
-            const response = await shell(params.arguments.script, "", params.arguments.seconds);
-            result = { isError: response.exitCode !== 0, content: [{ type: "text", text: JSON.stringify(response) }] };
+            const response = await shell(params.arguments.script, "", params.arguments.seconds, keys);
+            const shown = { ...response, output: redactKeys(response.output, keys) };
+            result = { isError: response.exitCode !== 0, content: [{ type: "text", text: JSON.stringify(shown) }] };
         } catch {
             result = { isError: true, content: [{ type: "text", text: "Workspace command failed." }] };
         }

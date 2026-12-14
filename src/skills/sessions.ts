@@ -4,7 +4,7 @@ import { z } from "zod";
 import { privatePartnerKey } from "../adapters/types.ts";
 import type { Clock } from "../lib/clock.ts";
 import { checkpoints, finding } from "./checkpoints.ts";
-import { plainResult, type SkillStatus, type SkillTask, taskSchema, topicSchema } from "./research.ts";
+import { type KeyValues, keyName, keyValue, MAX_KEYS, plainResult, type SkillStatus, type SkillTask, taskSchema, topicSchema } from "./research.ts";
 
 export function reference(...ids: string[]) {
     return createHash("sha256").update(JSON.stringify(ids)).digest("hex");
@@ -136,7 +136,45 @@ export class SessionStore {
         CREATE TABLE IF NOT EXISTS learningFocus (
             room TEXT NOT NULL, owner TEXT NOT NULL, session INTEGER NOT NULL REFERENCES learningSessions(id) ON DELETE CASCADE,
             run INTEGER NOT NULL, source TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(room,owner)
+        );
+        CREATE TABLE IF NOT EXISTS learningKeys (
+            session INTEGER NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(session,name)
         );`);
+    }
+
+    /**
+     * A key the operator entered in the console for a program's work. Only that work's runs and the program it built get it.
+     * False when the work is gone, isn't a program, or already has as many keys as a program can read.
+     */
+    setKey(id: number, name: string, value: string) {
+        const s = this.get(id);
+        const named = keyName.parse(name);
+        if (s?.skill !== "program") return false;
+        const others = this.keyNames(id).filter((other) => other !== named);
+        if (others.length >= MAX_KEYS) return false;
+        this.#db
+            .prepare("INSERT OR REPLACE INTO learningKeys(session,name,value,updated) VALUES(?,?,?,?)")
+            .run(id, named, keyValue.parse(value), this.#clock.now());
+        return true;
+    }
+    removeKey(id: number, name: string) {
+        return this.#db.prepare("DELETE FROM learningKeys WHERE session=? AND name=?").run(id, name).changes > 0;
+    }
+    /** Which keys are set, never what they are. */
+    keyNames(id: number): string[] {
+        return this.#db
+            .prepare("SELECT name FROM learningKeys WHERE session=? ORDER BY name")
+            .all(id)
+            .map((row) => String(row.name));
+    }
+    /** The values, only for the learning worker to hand to a sandbox. */
+    keys(id: number): KeyValues {
+        return Object.fromEntries(
+            this.#db
+                .prepare("SELECT name,value FROM learningKeys WHERE session=? ORDER BY name")
+                .all(id)
+                .map((row) => [String(row.name), String(row.value)]),
+        );
     }
     // Only an operator interaction changes focus. Tool activity in other sessions cannot steal it.
     // Focus is kept per chat, on a session that chat can reach.
@@ -293,6 +331,7 @@ export class SessionStore {
             const s = decode(row.body);
             if (s.source === source || s.inheritedFrom === source || s.entries.some((e) => e.source === source && e.kind !== "used")) {
                 this.#db.prepare("DELETE FROM learningSessions WHERE id=?").run(s.id);
+                this.#db.prepare("DELETE FROM learningKeys WHERE session=?").run(s.id);
                 this.#db.prepare("DELETE FROM skills WHERE session=?").run(s.id);
                 this.#db.prepare("DELETE FROM changes WHERE session=?").run(s.id);
                 continue;
@@ -304,6 +343,7 @@ export class SessionStore {
         }
     }
     forgetOwner(owner: string) {
+        this.#db.prepare("DELETE FROM learningKeys WHERE session IN (SELECT id FROM learningSessions WHERE owner=?)").run(owner);
         this.#db.prepare("DELETE FROM learningSessions WHERE owner=?").run(owner);
     }
     queued(key: SessionKey) {

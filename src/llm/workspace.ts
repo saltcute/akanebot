@@ -113,12 +113,16 @@ export async function readOutFile(name: string, maxBytes: number) {
 }
 
 const resultSchema = z.strictObject({ exitCode: z.number().int(), output: z.string().max(65536), truncated: z.boolean() });
-export async function shell(script: string, stdin = "", seconds = 90) {
+/** Where the worker leaves the keys an operator gave a research task, for the workspace tool. Only in the worker's container. */
+export const KEYS_FILE = "/home/node/keys.json";
+
+/** `env` adds variables to this one call only, like the keys a skill reads. They're never written to the workspace's disk. */
+export async function shell(script: string, stdin = "", seconds = 90, env: Readonly<Record<string, string>> = {}) {
     const response = await fetch("http://workspace:8080/run", {
         method: "POST",
         redirect: "error",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ script, stdin, seconds }),
+        body: JSON.stringify({ script, stdin, seconds, env }),
     });
     if (!response.ok || !response.body) throw new Error("Workspace unavailable");
     const chunks: Uint8Array[] = [];

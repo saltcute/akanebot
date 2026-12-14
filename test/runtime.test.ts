@@ -1652,6 +1652,32 @@ describe("Runtime", () => {
             expect(JSON.stringify(reply.calls.at(-1))).toContain("Regional discounts require login.");
             catalog.close();
         });
+        it("names a key the work needs and sends the operator to the console for it, never to chat", async () => {
+            const none = { request: "none", skill: "none", subject: "", interested: true };
+            const { adapter, settle, reply, learning, catalog, runtime } = await school(
+                {},
+                { intent: (req) => JSON.stringify(req.transcript.includes("Steam") ? intent : none) },
+            );
+            const asked = { name: "STEAM_API_KEY", purpose: "A free Steam Web API key from the Steam developer page" };
+            if (learning.review) learning.review.build = async () => ({ ...blockedFixture, keys: [asked], blocker: "Needs a Steam API key." });
+            adapter.say("admin", text);
+            await settle();
+            const update = reply.calls.find((r) => r.schema === updateSchema);
+            expect(JSON.parse(update?.volatile ?? "{}").findings.keysNeeded).toEqual([{ name: asked.name, for: asked.purpose }]);
+            expect(update?.stable).toContain("web console's Learning tab");
+            const answer = () => JSON.stringify(reply.calls.findLast((r) => r.stable?.startsWith("You are playing")));
+            adapter.say("admin", "@akane what do you need from me?");
+            await settle();
+            expect(answer()).toContain("blocked until the operator adds a key it needs");
+            expect(answer()).toContain("Never ask for a key in chat");
+            // Once it's set, the work isn't waiting on a key any more.
+            catalog.sessions.setKey(runtime.researchSessions()[0]?.id ?? 0, asked.name, "steam-key-123456");
+            adapter.say("admin", "@akane added it");
+            await settle();
+            expect(answer()).toContain("blocked, needs the operator's help");
+            expect(answer()).not.toContain("steam-key-123456");
+            catalog.close();
+        });
         it.each([true, false])("keeps the actual fresh-workspace outcome in chat and status evidence (passed: %s)", async (passed) => {
             const { adapter, settle, reply, learning, catalog } = await school(
                 {},

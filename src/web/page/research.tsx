@@ -4,6 +4,115 @@ import { act, api, confirm, Pill, Time, tick, useStore } from "./ui.tsx";
 
 type Entry = ResearchSession["entries"][number];
 type Action = "guide" | "remember" | "resume" | "stop";
+const KEY_NAME = /^[A-Z][A-Z0-9_]{0,40}_(?:KEY|TOKEN|SECRET)$/;
+const MAX_KEYS = 4;
+
+/**
+ * The keys a program's work asked for, and any the operator added. A value goes to the server once and is never sent back, so
+ * the inputs only ever hold what the operator is typing.
+ */
+function Keys({ session, changed }: { session: ResearchSession; changed: () => void }) {
+    const [values, setValues] = useState<Record<string, string>>({});
+    const [name, setName] = useState("");
+    const [busy, setBusy] = useState(false);
+    useEffect(() => {
+        setValues({});
+        setName("");
+    }, [session.id]);
+    async function save(key: string, value: string | null) {
+        setBusy(true);
+        const ok = await act(
+            () => api("/learning/sessions/keys", { method: "PUT", body: { id: session.id, name: key, value } }),
+            value === null ? "Key removed" : "Key saved. Resume research to use it.",
+        );
+        setBusy(false);
+        if (ok) {
+            setValues((current) => ({ ...current, [key]: "" }));
+            if (key === name) setName("");
+            changed();
+        }
+    }
+    const typed = name.trim();
+    const adding = KEY_NAME.test(typed) && !session.keys.some((k) => k.name === typed);
+    return (
+        <section aria-label="Keys" class="space-y-2">
+            <h3 class="font-medium">Keys</h3>
+            <p class="text-xs text-base-content/70">
+                API keys or tokens the program needs. Only this task's sandbox runs get them, as environment variables, and they're never shown here
+                again.
+            </p>
+            {session.keys.map((key) => (
+                <div key={key.name} class="rounded-box bg-base-200 p-2 space-y-1">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <code class="text-sm break-all">{key.name}</code>
+                        <Pill tone={key.set ? "ok" : "warn"}>{key.set ? "Set" : "Needed"}</Pill>
+                    </div>
+                    {key.purpose && (
+                        <p class="text-sm break-words">
+                            <bdi>{key.purpose}</bdi>
+                        </p>
+                    )}
+                    <div class="flex gap-2 flex-wrap">
+                        <input
+                            type="password"
+                            class="input input-sm grow min-w-0"
+                            aria-label={`Value for ${key.name}`}
+                            autocomplete="off"
+                            placeholder={key.set ? "Enter a new value to replace it" : "Paste the key"}
+                            value={values[key.name] ?? ""}
+                            disabled={busy}
+                            onInput={(event) => setValues((current) => ({ ...current, [key.name]: event.currentTarget.value }))}
+                        />
+                        <button
+                            type="button"
+                            class="btn btn-sm btn-primary"
+                            disabled={busy || !values[key.name]?.trim()}
+                            onClick={() => save(key.name, values[key.name]?.trim() ?? "")}
+                        >
+                            Save
+                        </button>
+                        {key.set && (
+                            <button type="button" class="btn btn-sm btn-outline btn-error" disabled={busy} onClick={() => save(key.name, null)}>
+                                Remove
+                            </button>
+                        )}
+                    </div>
+                </div>
+            ))}
+            {session.keys.length < MAX_KEYS && (
+                <div class="flex gap-2 flex-wrap">
+                    <input
+                        class="input input-sm min-w-0"
+                        aria-label="New key name"
+                        autocomplete="off"
+                        placeholder="PIXIV_API_KEY"
+                        value={name}
+                        disabled={busy}
+                        onInput={(event) => setName(event.currentTarget.value.toUpperCase())}
+                    />
+                    <input
+                        type="password"
+                        class="input input-sm grow min-w-0"
+                        aria-label="New key value"
+                        autocomplete="off"
+                        placeholder="Value"
+                        value={values[typed] ?? ""}
+                        disabled={busy || !adding}
+                        onInput={(event) => setValues((current) => ({ ...current, [typed]: event.currentTarget.value }))}
+                    />
+                    <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled={busy || !adding || !values[typed]?.trim()}
+                        onClick={() => save(typed, values[typed]?.trim() ?? "")}
+                    >
+                        Add key
+                    </button>
+                </div>
+            )}
+        </section>
+    );
+}
 
 function describe(event: Entry) {
     switch (event.kind) {
@@ -177,6 +286,7 @@ export function ResearchConversations({ refreshId, onResult }: { refreshId: numb
                         );
                     })}
                 </div>
+                {session.skill === "program" && <Keys session={session} changed={() => bump((value) => value + 1)} />}
                 <textarea
                     class="textarea w-full"
                     aria-label="Research guidance"
@@ -187,8 +297,8 @@ export function ResearchConversations({ refreshId, onResult }: { refreshId: numb
                     onInput={(event) => update(event.currentTarget.value)}
                 />
                 <p class="text-xs text-base-content/70">
-                    Your instruction goes to the worker as written and overrides its own choices. Keep credentials and private details out. Remember
-                    saves a preference for this skill.
+                    Your instruction goes to the worker as written and overrides its own choices. Put keys under Keys, never here. Remember saves a
+                    preference for this skill.
                 </p>
                 <div class="flex gap-2 flex-wrap">
                     <button

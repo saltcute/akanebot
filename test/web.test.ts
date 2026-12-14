@@ -25,7 +25,7 @@ import type { SourceLearning } from "../src/skills/scene.ts";
 import { origin } from "../src/skills/sessions.ts";
 import { createConfigView } from "../src/web/config-view.ts";
 import { isLoopback, resolveWebToken, WebServer } from "../src/web/server.ts";
-import { PERSONA, providerFixture, reportFixture } from "./fixtures.ts";
+import { blockedFixture, PERSONA, providerFixture, reportFixture } from "./fixtures.ts";
 
 const TOKEN = "correct-horse-battery-staple";
 const CHANNEL = "cli:group";
@@ -181,6 +181,48 @@ describe("web console access", () => {
         expect((await json(path)).sessions[0].state).toBe("stopped");
         expect(JSON.stringify(trace.ofKind("control.web"))).not.toMatch(/Playwright|tags|artwork/);
         expect(trace.ofKind("control.web")).toHaveLength(3);
+        catalog.close();
+    });
+    it("takes a key for a program's research, never sends it back, and audits only the session ID", async () => {
+        const catalog = new Catalog(":memory:", new ManualClock(100));
+        const program = catalog.sessions.create(origin(CHANNEL, "cli:alice", "a"), "program", "pixiv search", { task: "Search Pixiv." });
+        catalog.storeSkill(program, { ...blockedFixture, keys: [{ name: "PIXIV_API_KEY", purpose: "The operator's own API" }] });
+        catalog.sessions.finish(program, "completed", "Findings");
+        const change = catalog.sessions.create(origin(CHANNEL, "cli:alice", "b"), "change", "a change", { task: "Change something." });
+        const learning: SourceLearning = { operators: ["cli:alice"], catalog, review: { install: true, build: async () => reportFixture } };
+        const { call, json, trace } = await setup({ learning });
+        const path = "/api/learning/sessions/keys";
+        const put = (target: string, body: unknown) => json(target, { method: "PUT", body: JSON.stringify(body) });
+        const send = (body: unknown) => call(path, { method: "PUT", body: JSON.stringify(body) });
+        const keysOf = async (id: number) =>
+            (await json("/api/learning/sessions")).sessions.find((s: { id: number }) => s.id === id)?.keys as unknown[];
+        expect((await call(path, { method: "PUT", body: JSON.stringify({ id: program.id, name: "PIXIV_API_KEY", value: "x" }) }, null)).status).toBe(
+            401,
+        );
+        expect(await keysOf(program.id)).toEqual([{ name: "PIXIV_API_KEY", purpose: "The operator's own API", set: false }]);
+        for (const bad of [
+            { id: program.id, name: "PATH", value: "pk-live-123456789" },
+            { id: program.id, name: "PIXIV_API_KEY", value: "short" },
+            { id: program.id, name: "PIXIV_API_KEY", value: "has spaces in it" },
+        ]) {
+            const response = await send(bad);
+            expect(response.status).toBe(400);
+            expect(await response.text()).not.toContain("pk-live");
+        }
+        expect((await send({ id: change.id, name: "SOME_KEY", value: "pk-live-123456789" })).status).toBe(409);
+        await put(path, { id: program.id, name: "PIXIV_API_KEY", value: "pk-live-123456789" });
+        expect(await keysOf(program.id)).toEqual([{ name: "PIXIV_API_KEY", purpose: "The operator's own API", set: true }]);
+        expect(JSON.stringify(await json("/api/learning/sessions"))).not.toContain("pk-live");
+        expect(JSON.stringify(await json("/api/learning"))).not.toContain("pk-live");
+        expect(catalog.sessions.keys(program.id)).toEqual(Object.fromEntries([["PIXIV_API_KEY", "pk-live-123456789"]]));
+        await put(path, { id: program.id, name: "PIXIV_API_KEY", value: null });
+        expect(catalog.sessions.keys(program.id)).toEqual({});
+        expect((await send({ id: program.id, name: "PIXIV_API_KEY", value: null })).status).toBe(409);
+        expect(trace.ofKind("control.web").map((e) => e.detail)).toEqual([
+            { action: "research_key_set", id: program.id },
+            { action: "research_key_remove", id: program.id },
+        ]);
+        expect(JSON.stringify(trace.all())).not.toContain("pk-live");
         catalog.close();
     });
     it("approves only verified skill versions, checks the revision and audits each operator decision", async () => {

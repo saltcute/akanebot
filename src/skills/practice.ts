@@ -11,6 +11,7 @@ import { type Proposal, proposalSchema } from "./recipe.ts";
 import {
     acceptsInput,
     invocationSchema,
+    type KeyValues,
     type Report,
     reportSchema,
     type SkillOutput,
@@ -24,6 +25,8 @@ import { type LiveJob, type SessionKey, sessionTask } from "./sessions.ts";
 export type Train = (clock: Clock, signal: AbortSignal, live?: LiveJob) => Promise<Proposal>;
 export type JobOrigin = "operator" | "automatic";
 export const LEARNING_SOCKET = "data/learn.sock";
+/** Why a skill didn't run, in words she can pass on. */
+export const MISSING_KEY = "It needs a key the operator hasn't added in the web console's Learning tab.";
 const SKILL_LANES = 2;
 const jobInfo = z.strictObject({
     kind: z.enum(["discovery", "training", "research", "skill", "change", "verification"]),
@@ -142,8 +145,8 @@ export function serveLearning(
     clock: Clock,
     train: Train,
     discoverJob?: (clock: Clock, signal: AbortSignal, live?: LiveJob) => Promise<Discovery>,
-    researchJob?: (clock: Clock, signal: AbortSignal, task: SkillTask, live?: LiveJob) => Promise<Report>,
-    execute?: (clock: Clock, signal: AbortSignal, script: string, input: string) => Promise<SkillResult>,
+    researchJob?: (clock: Clock, signal: AbortSignal, task: SkillTask, live?: LiveJob, keys?: KeyValues) => Promise<Report>,
+    execute?: (clock: Clock, signal: AbortSignal, script: string, input: string, keys?: KeyValues) => Promise<SkillResult>,
     changeJob?: (clock: Clock, signal: AbortSignal, task: string, live?: LiveJob) => Promise<ChangeReport>,
     skillRunnerWarm: () => boolean = () => false,
     verifyJob?: (clock: Clock, signal: AbortSignal, base: string, commit: string) => Promise<Verification>,
@@ -248,7 +251,14 @@ export function serveLearning(
                     res.writeHead(409).end();
                     return;
                 }
-                const output = skillOutputSchema.parse(await execute(clock, run.signal, skill.script, task.input));
+                // Keys are read here, from the database, and never cross the socket. Without one it needs, it can't run.
+                const keys = catalog.skillKeys(task.id);
+                if (!keys) {
+                    const missing = skillOutputSchema.parse({ status: "unavailable", text: "", images: [], reason: MISSING_KEY });
+                    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(missing));
+                    return;
+                }
+                const output = skillOutputSchema.parse(await execute(clock, run.signal, skill.script, task.input, keys));
                 run.signal.throwIfAborted();
                 if (catalog.skill(task.id)?.script !== skill.script) throw new Error("Revoked");
                 res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(output));
@@ -277,6 +287,7 @@ export function serveLearning(
         try {
             if (job.signal.aborted || res.destroyed) return;
             let live: LiveJob | undefined;
+            let keys: KeyValues = {};
             const key = req.headers["x-learning-session"];
             if (key !== undefined) {
                 if (typeof key !== "string" || !/^\d+\.\d+$/.test(key)) throw new Error("Invalid session");
@@ -293,6 +304,7 @@ export function serveLearning(
                 )
                     throw new Error("Stale session");
                 live = catalog.sessions.connect(ref);
+                if (goal) keys = catalog.sessions.keys(ref.id);
             }
             if (!operator && !catalog.reservePractice()) {
                 res.writeHead(429).end();
@@ -312,7 +324,7 @@ export function serveLearning(
             };
             const proposal =
                 goal && researchJob
-                    ? reportSchema.parse(await researchJob(clock, job.signal, goal, live))
+                    ? reportSchema.parse(await researchJob(clock, job.signal, goal, live, keys))
                     : wanted !== undefined && changeJob
                       ? changeReportSchema.parse(await changeJob(clock, job.signal, wanted, live))
                       : check && verifyJob

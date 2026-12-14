@@ -991,7 +991,22 @@ export class Runtime {
     researchSessions() {
         const learning = this.#options.learning;
         if (!learning?.review || !this.#lessons) return [];
-        return learning.catalog.sessions.list().map(publicSession);
+        const { catalog } = learning;
+        return catalog.sessions.list().map((s) => ({ ...publicSession(s), keys: s.skill === "program" ? catalog.sessionKeys(s.id) : [] }));
+    }
+
+    /**
+     * Sets or, with null, removes a key a program's work reads. It's never shown again, and the trace records only the work's ID.
+     * The worker picks it up on the next run.
+     */
+    setResearchKey(id: number, name: string, value: string | null) {
+        // A learned skill can need a new key even while building new ones is off, so this goes with review, like the sessions list.
+        const learning = this.#options.learning;
+        if (!learning?.review) return false;
+        const { sessions } = learning.catalog;
+        const done = value === null ? sessions.removeKey(id, name) : sessions.setKey(id, name, value);
+        if (done) this.noteOperatorAction(value === null ? "research_key_remove" : "research_key_set", { id });
+        return done;
     }
 
     steerResearch(key: SessionKey, action: Control, text: string) {

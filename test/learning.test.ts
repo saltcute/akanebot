@@ -8,17 +8,19 @@ import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { appConfigSchema } from "../src/config.ts";
 import { ManualClock } from "../src/lib/clock.ts";
-import { readableByJobs, testSkill, workerArgs, workerSources, workspaceArgs } from "../src/llm/learning.ts";
+import { readableByJobs, testSkill, testWithKeys, workerArgs, workerSources, workspaceArgs } from "../src/llm/learning.ts";
 import { publicDestination } from "../src/llm/workspace.ts";
 import { Catalog, evaluate } from "../src/skills/catalog.ts";
-import { discover, learnSkill, practice, runSkill, serveLearning, workerStatus } from "../src/skills/practice.ts";
+import { discover, learnSkill, MISSING_KEY, practice, runSkill, serveLearning, workerStatus } from "../src/skills/practice.ts";
 import { createUpload, credentialName, possibleTitle, validateDiscovery } from "../src/skills/provider.ts";
 import { improvementPrompt, type Proposal } from "../src/skills/recipe.ts";
 import {
     acceptsInput,
     inputPattern,
+    keyName,
     meetsExpectations,
     plainResult,
+    redactAll,
     reportSchema,
     type SkillTask,
     skillPrompt,
@@ -339,6 +341,133 @@ describe("learning jobs", () => {
             expect(tasks).toEqual([task]);
             expect((await workerStatus(clock, path))?.last).toMatchObject({ kind: "research", result: "completed" });
             await expect(practice(signal, path)).rejects.toThrow();
+        } finally {
+            server.close();
+            server.closeAllConnections();
+            catalog.close();
+            rmSync(root, { recursive: true });
+        }
+    });
+    it("gives a program only the keys it declares, and keeps every key's value out of what comes back", async () => {
+        const signal = new AbortController().signal;
+        const [pixiv, other] = ["PIXIV_API_KEY", "OTHER_TOKEN"];
+        const keys = { [pixiv]: "pk-live-123456789", [other]: "other-token-value" };
+        const draft = {
+            ...reportFixture,
+            checks: undefined,
+            keys: [{ name: "PIXIV_API_KEY", purpose: "The operator's own API" }],
+            evidence: "Called it with pk-live-123456789 and it worked.",
+        };
+        const given: Record<string, string>[] = [];
+        const report = await testWithKeys(draft, keys, signal, async (_, input, used) => {
+            given.push(used);
+            return { text: `Example title for ${input}, as ${used[pixiv]}`, images: [] };
+        });
+        expect(given).toEqual([{ [pixiv]: "pk-live-123456789" }]);
+        expect(JSON.stringify(report)).not.toMatch(/pk-live|other-token/);
+        expect(report.evidence).toBe("Called it with [PIXIV_API_KEY] and it worked.");
+        expect(verified(report)).toBe(true);
+        // A script that wrote a key into itself loses it before its fresh run.
+        const scripts: string[] = [];
+        const hardcoded = { ...draft, skill: { ...skillFixture, script: "curl -H 'x-key: pk-live-123456789' api.example.com" } };
+        await testWithKeys(hardcoded, keys, signal, async (skill) => {
+            scripts.push(skill.script);
+            return { text: "", images: [] };
+        });
+        expect(scripts).toEqual(["curl -H 'x-key: [PIXIV_API_KEY]' api.example.com"]);
+        expect(redactAll({ a: ["x other-token-value"], n: 1 }, keys)).toEqual({ a: ["x [OTHER_TOKEN]"], n: 1 });
+        // Names can't be anything the workspace relies on, and an old report without keys still reads.
+        for (const name of ["PIXIV_API_KEY", "GITHUB_TOKEN", "APP_SECRET"]) expect(keyName.safeParse(name).success).toBe(true);
+        for (const name of ["PATH", "HTTP_PROXY", "pixiv_api_key", "_KEY", "LD_PRELOAD"]) expect(keyName.safeParse(name).success).toBe(false);
+        const { keys: _, ...old } = reportFixture;
+        expect(reportSchema.parse(old).keys).toEqual([]);
+        // The worker knows it can ask, and which keys it has, by name only.
+        expect(skillPrompt({ task: "Search Pixiv." })).toContain("hasn't provided any keys");
+        expect(skillPrompt({ task: "Search Pixiv." }, ["PIXIV_API_KEY"])).toContain("environment variables in every shell call: PIXIV_API_KEY.");
+        expect(skillPrompt({ task: "Search Pixiv." })).toContain("web console");
+        expect(() => skillPrompt({ task: "Search Pixiv." }, ["PATH"])).toThrow();
+    });
+    it("keeps a program's keys with its work, shows only their names, and forgets them with it", () => {
+        const catalog = new Catalog(":memory:", new ManualClock());
+        const s = catalog.sessions.create(origin("qq:group", "qq:op", "line"), "program", "pixiv search", { task: "Search Pixiv." });
+        const asked = [{ name: "PIXIV_API_KEY", purpose: "The operator's own API" }];
+        catalog.storeSkill(s, { ...blockedFixture, keys: asked });
+        expect(catalog.sessionKeys(s.id)).toEqual([{ ...asked[0], set: false }]);
+        expect(() => catalog.sessions.setKey(s.id, "PATH", "abcdefgh1")).toThrow();
+        expect(() => catalog.sessions.setKey(s.id, "PIXIV_API_KEY", "short")).toThrow();
+        expect(() => catalog.sessions.setKey(s.id, "PIXIV_API_KEY", "has a space")).toThrow();
+        expect(catalog.sessions.setKey(s.id, "PIXIV_API_KEY", "pk-live-123456789")).toBe(true);
+        expect(catalog.sessionKeys(s.id)).toEqual([{ ...asked[0], set: true }]);
+        expect(JSON.stringify(catalog.sessionKeys(s.id))).not.toContain("pk-live");
+        // At most four, replacing one is fine, and only a program's work takes them.
+        for (const name of ["A_KEY", "B_KEY", "C_KEY"]) expect(catalog.sessions.setKey(s.id, name, "value-1234")).toBe(true);
+        expect(catalog.sessions.setKey(s.id, "D_KEY", "value-1234")).toBe(false);
+        expect(catalog.sessions.setKey(s.id, "A_KEY", "value-5678")).toBe(true);
+        expect(catalog.sessionKeys(s.id).map((key) => key.name)).toEqual(["PIXIV_API_KEY", "A_KEY", "B_KEY", "C_KEY"]);
+        const change = catalog.sessions.create(origin("qq:group", "qq:op", "c"), "change", "a change", { task: "Change something." });
+        expect(catalog.sessions.setKey(change.id, "A_KEY", "value-1234")).toBe(false);
+        expect(catalog.sessions.setKey(9999, "A_KEY", "value-1234")).toBe(false);
+        // A skill gets only the keys it reads, and nothing to run with while one is missing.
+        const ready = catalog.storeSkill(s, { ...reportFixture, keys: asked });
+        expect(catalog.skillKeys(ready)).toEqual({ [asked[0]?.name ?? ""]: "pk-live-123456789" });
+        expect(catalog.sessions.removeKey(s.id, "PIXIV_API_KEY")).toBe(true);
+        expect(catalog.skillKeys(ready)).toBeUndefined();
+        expect(catalog.skillKeys(catalog.storeSkill(s, reportFixture))).toEqual({});
+        // They go with the work, whether its line or its requester is forgotten.
+        catalog.forgetResearchSource("qq:group", "line");
+        expect(catalog.sessions.keys(s.id)).toEqual({});
+        const other = catalog.sessions.create(origin("qq:group", "qq:op", "next"), "program", "other thing", { task: "Do the other thing." });
+        catalog.sessions.setKey(other.id, "X_KEY", "value-1234");
+        catalog.forgetResearchAccount("qq:op");
+        expect(catalog.sessions.keys(other.id)).toEqual({});
+        catalog.close();
+    });
+    it("hands research and skill runs their keys from the database, never over the socket, and won't run a skill missing one", async () => {
+        const root = mkdtempSync(join(tmpdir(), "akane-keys-"));
+        const path = join(root, "worker.sock");
+        const clock = new ManualClock();
+        const catalog = new Catalog(":memory:", clock);
+        const task = { task: "Read a video's title from the operator's API." };
+        const session = catalog.sessions.create(origin("qq:group", "qq:op", "line"), "program", "video info", task);
+        catalog.sessions.finish(session, "completed", "Findings");
+        const id = catalog.storeSkill(session, { ...reportFixture, keys: [{ name: "VIDEO_API_KEY", purpose: "The video API" }] });
+        expect(catalog.activateSkill(id)).toBe(true);
+        const runs: unknown[] = [];
+        const research: unknown[] = [];
+        const server = serveLearning(
+            path,
+            catalog,
+            clock,
+            async () => proposal,
+            undefined,
+            async (_clock, _signal, _task, _live, keys) => {
+                research.push(keys);
+                return reportFixture;
+            },
+            async (_clock, _signal, _script, input, keys) => {
+                runs.push(keys);
+                return { text: `ran ${input}`, images: [] };
+            },
+        );
+        await once(server, "listening");
+        const signal = new AbortController().signal;
+        try {
+            expect(await runSkill(id, "BV1hello0000", signal, path)).toMatchObject({ status: "unavailable", reason: MISSING_KEY });
+            expect(runs).toEqual([]);
+            catalog.sessions.setKey(session.id, "VIDEO_API_KEY", "video-key-12345");
+            catalog.sessions.setKey(session.id, "UNUSED_TOKEN", "unused-token-1");
+            expect(await runSkill(id, "BV1hello0000", signal, path)).toMatchObject({ status: "found", text: "ran BV1hello0000" });
+            expect(runs).toEqual([Object.fromEntries([["VIDEO_API_KEY", "video-key-12345"]])]);
+            // Research on that work gets every key the operator gave it. Research without a session gets none.
+            const resumed = catalog.sessions.add(session, "resume", "");
+            if (!resumed) throw new Error("Not resumed");
+            await learnSkill(task, signal, path, "operator", resumed);
+            await learnSkill(task, signal, path, "operator");
+            const given = Object.fromEntries([
+                ["UNUSED_TOKEN", "unused-token-1"],
+                ["VIDEO_API_KEY", "video-key-12345"],
+            ]);
+            expect(research).toEqual([given, {}]);
         } finally {
             server.close();
             server.closeAllConnections();

@@ -9,6 +9,7 @@ import { MAX_MUTE_MINUTES } from "../control/admin.ts";
 import { isShareable } from "../memory/reach.ts";
 import type { MemoryView } from "../memory/store.ts";
 import type { DeployRefusal, Runtime } from "../runtime.ts";
+import { keyName, keyValue } from "../skills/research.ts";
 import { controlSchema, guidanceSchema } from "../skills/sessions.ts";
 import type { ActivityPage, ImageEdit, MemoryDetail, MemoryItem } from "./api-types.ts";
 import { presentTraceEvent } from "./trace-view.ts";
@@ -340,6 +341,22 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
                     throw new HttpError(400, "Write one line of 2 to 500 characters, or nothing to stop.");
                 if (!runtime.steerResearch({ id, run }, action, text))
                     throw new HttpError(409, "Research changed or is unavailable. Refresh and try again.");
+            },
+        },
+        {
+            // A key goes in and is never sent back. Only whether one is set shows on the session.
+            method: "PUT",
+            path: /^\/api\/learning\/sessions\/keys$/,
+            handle: ({ body }) => {
+                const parsed = z.strictObject({ id: z.number().int().positive(), name: keyName, value: keyValue.nullable() }).safeParse(body);
+                if (!parsed.success)
+                    throw new HttpError(
+                        400,
+                        "Name it in capitals ending in _KEY, _TOKEN or _SECRET, with a value of 8 or more characters and no spaces.",
+                    );
+                const { id, name, value } = parsed.data;
+                if (!runtime.setResearchKey(id, name, value))
+                    throw new HttpError(409, "That research isn't a program, is gone, or already has four keys. Refresh and try again.");
             },
         },
         {
