@@ -712,6 +712,70 @@ describe("Runtime", () => {
             expect(catalog.researchReports()).toHaveLength(0);
             catalog.close();
         });
+        it.each([
+            ["Can you compare Steam prices across regions?", "capability", "group"],
+            ["能不能查 Steam 的历史价格？", "capability", "other"],
+            ["Could you check Steam prices?", "missing", "group"],
+            ["Are you able to check Steam prices?", "capability", "private:admin"],
+        ])("treats %s as an operator request regardless of interest or automatic allowance", async (line, request, channel) => {
+            const { adapter, settle, learning, catalog, trace } = await school({ request, interested: false }, { gate: { interest: 0 } });
+            expect(catalog.reservePractice()).toBe(true);
+            const origins: string[] = [];
+            if (learning.review)
+                learning.review.research = async (_, __, origin) => {
+                    origins.push(String(origin));
+                    return reportFixture;
+                };
+            adapter.say("admin", line, channel);
+            await settle();
+            expect(origins).toEqual(["operator"]);
+            expect(trace.ofKind("learning.requested")[0]?.detail).toMatchObject({ request, origin: "operator" });
+            catalog.close();
+        });
+        it("can research a new capability when a backtick example matches no installed tool", async () => {
+            const { adapter, settle, learning, catalog, topics, runtime } = await school(
+                {},
+                {
+                    intent: (req) => JSON.stringify(req.schema === selectLookupSchema ? { toolId: 0 } : { ...intent, request: "capability" }),
+                },
+            );
+            const id = catalog.stageResearch("repository statistics", lookupFixture, "group", "original", "cli:admin");
+            if (learning.review)
+                learning.review.lookup = async () => {
+                    topics.push("unrelated lookup");
+                    return "";
+                };
+            expect(runtime.decideLookup(id, catalog.researchReports()[0]?.revision ?? "", "approve")).toBe(true);
+            adapter.say("admin", "Can you check Steam prices for `Portal`?");
+            await settle();
+            expect(topics).toEqual(["steam game prices"]);
+            catalog.close();
+        });
+        it("does not replace an active tool for a capability question", async () => {
+            const { adapter, settle, topics, runtime, catalog, trace, learning } = await school({ request: "capability" });
+            const id = catalog.stageResearch(intent.subject, lookupFixture, "group", "original", "cli:admin");
+            if (learning.review)
+                learning.review.lookup = async () => {
+                    topics.push("unrelated lookup");
+                    return "";
+                };
+            expect(runtime.decideLookup(id, catalog.researchReports()[0]?.revision ?? "", "approve")).toBe(true);
+            adapter.say("admin", "Can you check Steam prices?");
+            await settle();
+            expect(topics).toEqual([]);
+            expect(trace.ofKind("learning.skipped").at(-1)?.detail?.reason).toBe("known");
+            expect(catalog.activeLookups()).toHaveLength(1);
+            catalog.close();
+        });
+        it("keeps ordinary can-you questions in chat and ignores other speakers' requests", async () => {
+            const { adapter, settle, topics, catalog, trace } = await school({ request: "none", skill: "none", subject: "" });
+            adapter.say("guest", "Can you research game prices?");
+            adapter.say("admin", "Can you explain recursion?");
+            await settle();
+            expect(trace.ofKind("learning.considered")).toHaveLength(1);
+            expect(topics).toEqual([]);
+            catalog.close();
+        });
         it("still limits self-initiated learning when nobody asked her to learn", async () => {
             const { adapter, settle, topics, runtime, catalog } = await school({ request: "missing" });
             catalog.reservePractice();
@@ -728,7 +792,7 @@ describe("Runtime", () => {
             [{ subject: "secret chat information" }, "unsafe_subject"],
         ] as const)("makes silent intent decisions visible for %j", async (override, reason) => {
             const { adapter, settle, catalog, runtime } = await school(override);
-            const id = adapter.say("admin", text);
+            const id = adapter.say("admin", "request" in override && override.request === "missing" ? "@akane how much is this game?" : text);
             await settle();
             const events = runtime.decisionsAbout(id).filter((event) => event.kind.startsWith("learning."));
             expect(events.map((e) => e.kind)).toEqual(["learning.considered", "learning.checking", "learning.intent", "learning.skipped"]);
@@ -830,7 +894,7 @@ describe("Runtime", () => {
             { subject: "admin game prices" },
         ])("rejects unsuitable intent %j", async (override) => {
             const { adapter, settle, topics, catalog } = await school(override);
-            adapter.say("admin", text);
+            adapter.say("admin", "request" in override && override.request === "missing" ? "@akane how much is this game?" : text);
             await settle();
             expect(topics).toEqual([]);
             catalog.close();

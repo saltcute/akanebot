@@ -73,16 +73,18 @@ Linking accounts under `people` shares person-level protections such as opt-out.
 
 ## Ask in chat
 
-In any enabled group or private chat, ask Akane directly in a single message. You can mention her, call her by name, or use a clear teaching request. No command or image is required.
+In any enabled group or private chat, ask Akane directly in a single message. You can mention her, call her by name, or simply ask whether she can do a specific task. No command or image is required.
 
 | Example | What can happen |
 | --- | --- |
 | “小茜，学一下怎么用 SauceNAO 找插画出处” | Research a reverse image search service for review. |
 | “Learn how to identify the episode from an anime screenshot” | Propose a scene recipe for review. |
 | “Akane, could you learn to check Steam game prices?” | Research the public lookup and save a draft under **Learning → Capability research**. |
-| “Akane, can you find who drew this?” | An unmet request can trigger research when she is interested and has enough energy. |
+| “Akane, can you find who drew this?” | Research a missing image source tool without uploading the picture. |
+| “Can you compare Steam prices across regions?” | Research a way to compare regional prices if she lacks that capability. |
+| “能不能按关键词搜 Pixiv 插画？” | Research keyword search without requiring a mention or command. |
 
-**Direct operator requests have no daily learning cap.** Ask Akane to learn in ordinary language or use `/akanebot learn <skill>` to require an attempt and answer. Both can request another pass on a known topic. A successful research refresh replaces the previous draft for that subject. New recipes and tools still need review. Natural requests use her usual conversation choices. She can learn without replying.
+**Direct operator requests have no daily learning cap.** A concrete capability question can start research even when her curiosity is low. Ordinary questions she can answer directly stay in chat. She still needs approval to activate a new tool. To explicitly refresh a known method, ask Akane to learn in ordinary language or use `/akanebot learn <skill>` to require an attempt and answer. Both can request another pass on a known topic. A successful research refresh replaces the previous draft for that subject. New recipes and tools still need review. Natural requests use her usual conversation choices. She can learn without replying.
 
 Jobs run one at a time in arrival order. The worker holds waiting jobs in memory. Withdrawing the message cancels the request, and restarting the service clears the queue. ChatGPT subscription limits and the bot's normal model budget still apply. Check the Learning tab for job status and refresh for new results.
 
