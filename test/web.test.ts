@@ -24,7 +24,7 @@ import { Catalog } from "../src/skills/catalog.ts";
 import type { SourceLearning } from "../src/skills/scene.ts";
 import { createConfigView } from "../src/web/config-view.ts";
 import { isLoopback, resolveWebToken, WebServer } from "../src/web/server.ts";
-import { PERSONA, providerFixture } from "./fixtures.ts";
+import { PERSONA, providerFixture, reportFixture } from "./fixtures.ts";
 
 const TOKEN = "correct-horse-battery-staple";
 const CHANNEL = "cli:group";
@@ -136,6 +136,77 @@ async function setup(options: { people?: People; configView?: () => unknown; lea
 }
 
 describe("web console access", () => {
+    it("retries only a saved unresolved subject, keeps its provenance and refuses parallel and stale retries", async () => {
+        const catalog = new Catalog(":memory:", new ManualClock(120));
+        const id = catalog.stageResearch("pixiv artwork search", { ...reportFixture, decision: "unresolved" }, CHANNEL, "m1", "cli:alice");
+        const started = Promise.withResolvers<void>();
+        const done = Promise.withResolvers<typeof reportFixture>();
+        const inputs: unknown[] = [];
+        const learning: SourceLearning = {
+            operators: ["cli:alice"],
+            catalog,
+            review: {
+                install: true,
+                research: async (topic, signal, origin) => {
+                    inputs.push({ topic, aborted: signal.aborted, origin });
+                    started.resolve();
+                    return done.promise;
+                },
+            },
+        };
+        const { call, json, trace } = await setup({ learning });
+        const path = "/api/learning/research/retry";
+        const body = { id, created: 120 };
+        const send = (extra = {}) => call(path, { method: "POST", body: JSON.stringify({ ...body, ...extra }) });
+        expect((await call(path, { method: "POST", body: JSON.stringify(body) }, null)).status).toBe(401);
+        expect((await send({ topic: "arbitrary topic" })).status).toBe(400);
+        expect((await send({ created: 121 })).status).toBe(409);
+        const pending = send();
+        await started.promise;
+        expect((await json("/api/learning")).review.reports[0].retrying).toBe(true);
+        expect((await send()).status).toBe(409);
+        done.resolve({ ...reportFixture, decision: "manual" });
+        expect((await pending).status).toBe(200);
+        expect(inputs).toEqual([{ topic: "pixiv artwork search", aborted: false, origin: "operator" }]);
+        expect(trace.ofKind("control.web").map((e) => e.detail)).toEqual([{ action: "learning_retry", id }]);
+        expect(catalog.researchReports()[0]).toMatchObject({ id, created: 121, decision: "manual" });
+        expect((await send({ created: 121 })).status).toBe(409);
+        catalog.forgetResearchSource(CHANNEL, "m1");
+        expect(catalog.researchReports()).toEqual([]);
+        catalog.close();
+    });
+    it("keeps drafts on failure and discards late retry results on removal or replacement", async () => {
+        const catalog = new Catalog(":memory:", new ManualClock(200));
+        const draft = { ...reportFixture, decision: "unresolved" as const };
+        const id = catalog.stageResearch("game prices", draft, CHANNEL, "m1", "cli:alice");
+        const review: NonNullable<SourceLearning["review"]> = {
+            install: true,
+            research: async () => {
+                throw new Error("private worker error");
+            },
+        };
+        const { runtime, call } = await setup({ learning: { operators: ["cli:alice"], catalog, review } });
+        const retry = () => runtime.retryResearch(id, 200);
+        const response = await call("/api/learning/research/retry", { method: "POST", body: JSON.stringify({ id, created: 200 }) });
+        expect(response.status).toBe(503);
+        expect(await response.text()).not.toContain("private worker error");
+        expect(catalog.researchReports()[0]?.decision).toBe("unresolved");
+        review.research = async () => {
+            catalog.stageResearch("game prices", draft, CHANNEL, "m2", "cli:alice");
+            return reportFixture;
+        };
+        expect(await retry()).toBe("unavailable");
+        let aborted = false;
+        review.research = async (_, signal) => {
+            runtime.forgetPerson("cli:alice");
+            aborted = signal.aborted;
+            return reportFixture;
+        };
+        expect(await retry()).toBe("unavailable");
+        expect(aborted).toBe(true);
+        expect(catalog.researchReports()).toEqual([]);
+        catalog.close();
+    });
     it("shows the latest learning decision per message with only safe fields and keeps the full timeline in Why", async () => {
         const { call, json, trace } = await setup();
         const path = "/api/learning/events";

@@ -303,6 +303,7 @@ const LINK_SHARE_PER_PERSON = 0.4;
 /** Wires adapters to perception, the body, the gate and the send guards. */
 export class Runtime {
     #lessons?: Lessons;
+    #researchRetries = new Map<number, { controller: AbortController; current: () => boolean }>();
     #sourceGrants = new Map<string, { id: string; controller: AbortController; spent: boolean }>();
     readonly body: BodyActor;
     readonly guard: SendGuard;
@@ -438,6 +439,7 @@ export class Runtime {
     }
 
     async stop(): Promise<void> {
+        this.#cancelRetries();
         this.#lessons?.cancel();
         this.#cancelSources();
         this.memory.stop();
@@ -465,6 +467,7 @@ export class Runtime {
         });
         if (command.handled) {
             if (this.#state.killed) {
+                this.#cancelRetries();
                 this.#cancelSources();
                 this.#lessons?.cancel();
             } else if (this.#state.isMuted(key)) {
@@ -556,6 +559,7 @@ export class Runtime {
         for (const account of this.#people.accountsOf(user)) {
             this.#lessons?.cancel(undefined, undefined, account);
             this.#options.learning?.catalog.forgetResearchAccount(account);
+            this.#cancelRetries(true);
             for (const [key, grant] of this.#sourceGrants) {
                 if (privatePartnerKey(key) === account) grant.controller.abort();
             }
@@ -815,6 +819,7 @@ export class Runtime {
     }
 
     kill(): void {
+        this.#cancelRetries();
         this.#lessons?.cancel();
         this.#cancelSources();
         this.#state.setKilled(true);
@@ -847,10 +852,37 @@ export class Runtime {
             install: review.install,
             uploads: Boolean(review.upload),
             automatic: Boolean(review.discover),
-            reports: catalog.researchReports(),
+            canRetry: Boolean(review.research) && !this.#state.killed,
+            reports: catalog.researchReports().map((row) => ({ ...row, retrying: this.#researchRetries.has(row.id) })),
             providers: catalog.providers(),
             recipes: catalog.list().map((row) => ({ ...row, ...evaluate(row.recipe) })),
         };
+    }
+
+    #cancelRetries(onlyStale = false) {
+        for (const job of this.#researchRetries.values()) {
+            if (!onlyStale || !job.current()) job.controller.abort();
+        }
+    }
+
+    async retryResearch(id: number, created: number) {
+        const learning = this.#options.learning;
+        const research = learning?.review?.research;
+        if (!learning || !research || this.#state.killed || this.#researchRetries.has(id)) return "unavailable";
+        const draft = learning.catalog.researchRetry(id, created);
+        if (!draft) return "unavailable";
+        const controller = new AbortController();
+        this.#researchRetries.set(id, { controller, current: draft.current });
+        this.noteOperatorAction("learning_retry", { id });
+        try {
+            const report = await research(draft.topic, controller.signal, "operator");
+            if (controller.signal.aborted || !draft.save(report)) return "unavailable";
+            return "updated";
+        } catch {
+            return controller.signal.aborted ? "unavailable" : "failed";
+        } finally {
+            this.#researchRetries.delete(id);
+        }
     }
 
     decideLearning(action: ProviderAction | "approveRecipe", id: number) {
@@ -920,6 +952,7 @@ export class Runtime {
     #unsee(channel: string, messageId: string): void {
         this.#lessons?.cancel(channel, messageId);
         this.#options.learning?.catalog.forgetResearchSource(channel, messageId);
+        this.#cancelRetries(true);
         const grant = this.#sourceGrants.get(channel);
         if (grant?.id === messageId) grant.controller.abort();
         const perception = this.#channels.get(channel)?.perception;
@@ -1091,6 +1124,7 @@ export class Runtime {
         if (edited && this.#allowedChannels.has(key)) {
             this.#lessons?.cancel(key, message.messageId);
             this.#options.learning?.catalog.forgetResearchSource(key, message.messageId);
+            this.#cancelRetries(true);
         }
         const grant = this.#sourceGrants.get(key);
         if (edited && grant?.id === message.messageId) grant.controller.abort();

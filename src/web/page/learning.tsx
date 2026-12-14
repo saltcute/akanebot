@@ -229,6 +229,7 @@ function RecentLearning({ refreshId }: { refreshId: number }) {
 function View() {
     const [review, setReview] = useState<LearningReview | undefined>(undefined);
     const [refreshId, setRefreshId] = useState(0);
+    const [retryId, setRetryId] = useState<number | null>(null);
     const refresh = async () => setReview((await api<{ review: LearningReview }>("/learning")).review);
     useEffect(() => {
         void act(refresh);
@@ -237,6 +238,25 @@ function View() {
         if (!(await confirm({ title: `${label}?`, action: label, message, danger: action === "allow" || action === "revoke" }))) return;
         await act(() => api("/learning", { method: "POST", body: { id, action } }), "Learning updated");
         await act(refresh);
+    };
+    const retry = async (report: Review["reports"][number]) => {
+        if (
+            !(await confirm({
+                title: "Retry research?",
+                message: `Send the saved public topic “${report.topic}” to Codex again using your ChatGPT subscription. This replaces the draft when a result comes back. Nothing will be installed.`,
+                action: "Retry research",
+                danger: false,
+            }))
+        )
+            return;
+        setRetryId(report.id);
+        await act(
+            () => api("/learning/research/retry", { method: "POST", body: { id: report.id, created: report.created } }),
+            "Research report updated",
+        );
+        await act(refresh);
+        setRetryId(null);
+        setRefreshId((value) => value + 1);
     };
     return (
         <main class="scroll bg-base-200">
@@ -273,7 +293,12 @@ function View() {
                                         {report.topic} <Pill>{report.decision}</Pill>
                                     </h3>
                                     <p>
-                                        Draft for review · <Time at={report.created} /> · No code has been installed
+                                        <Time at={report.created} /> ·{" "}
+                                        {report.decision === "unresolved"
+                                            ? "No verified integration to approve."
+                                            : report.decision === "manual"
+                                              ? "Manual workflow only. No installation available."
+                                              : "Source code draft. Review and test it separately before integration."}
                                     </p>
                                     <p class="whitespace-pre-wrap break-words">
                                         <bdi>{report.evidence}</bdi>
@@ -304,6 +329,19 @@ function View() {
                                                 {report.mockTests}
                                             </pre>
                                         </details>
+                                    )}
+                                    {report.decision === "unresolved" && (
+                                        <div class="card-actions items-center">
+                                            <button
+                                                class="btn btn-sm btn-primary"
+                                                type="button"
+                                                disabled={!review.canRetry || retryId !== null || report.retrying}
+                                                onClick={() => retry(report)}
+                                            >
+                                                {retryId === report.id || report.retrying ? "Researching…" : "Retry research"}
+                                            </button>
+                                            {!review.canRetry && <span>Enable research and resume Akane to retry.</span>}
+                                        </div>
                                     )}
                                 </div>
                             </article>

@@ -112,6 +112,10 @@ Search requires room under the persona's daily search limit and `pictures.maxEdg
 
 ## Research a missing tool
 
+Under **Learning → Capability research**, choose **Retry research** on an unresolved report. Confirm the saved public topic to run another Codex search against your subscription. Refresh the page if you left the tab during the job. Failures leave the old draft intact. The retry cannot restore a deleted draft or overwrite a more recent request.
+
+An **unresolved** result means the worker could not verify a method. A **manual** result describes a workflow a person can perform. A **candidate** is a proposed connector and tests for separate review. None of these cards can execute generated code. For a supported reverse image provider, use **Image source tools** for installation and upload approval.
+
 ```sh
 pnpm learn research "Find an illustration's original artist using a documented reverse image search API"
 ```

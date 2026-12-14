@@ -80,6 +80,23 @@ export class Catalog {
             .run(subject, this.#clock.now(), JSON.stringify(reportSchema.parse(report)), reference(channel, messageId), reference(account));
         return Number(this.#db.prepare("SELECT id FROM research WHERE topic=?").get(subject)?.id);
     }
+    // The browser can select an existing report, but cannot choose the worker's input.
+    // Keep its original deletion links and refuse a stale result, even if SQLite reused the row ID.
+    researchRetry(id: number, created: number) {
+        const row = this.#db.prepare("SELECT topic,report,source,requester FROM research WHERE id=? AND created=?").get(id, created);
+        if (!row || reportSchema.parse(JSON.parse(String(row.report))).decision !== "unresolved") return;
+        const topic = publicTopicSchema.parse(row.topic);
+        const args = [id, created, topic, String(row.source), String(row.requester), String(row.report)];
+        const where = "id=? AND created=? AND topic=? AND source=? AND requester=? AND report=?";
+        return {
+            topic,
+            current: () => !!this.#db.prepare(`SELECT 1 FROM research WHERE ${where}`).get(...args),
+            save: (report: Report) =>
+                this.#db
+                    .prepare(`UPDATE research SET created=?, report=? WHERE ${where}`)
+                    .run(Math.max(created + 1, this.#clock.now()), JSON.stringify(reportSchema.parse(report)), ...args).changes === 1,
+        };
+    }
     researchReports() {
         return this.#db
             .prepare("SELECT id,topic,created,report FROM research ORDER BY created DESC, id DESC LIMIT 20")

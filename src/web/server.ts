@@ -310,6 +310,16 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
         { method: "GET", path: /^\/api\/learning\/worker$/, handle: () => runtime.learningWorker() },
         {
             method: "POST",
+            path: /^\/api\/learning\/research\/retry$/,
+            handle: async ({ body }) => {
+                const { id, created } = z.strictObject({ id: z.number().int().positive(), created: z.number().int().nonnegative() }).parse(body);
+                const result = await runtime.retryResearch(id, created);
+                if (result === "unavailable") throw new HttpError(409, "This report cannot be retried right now. Refresh the Learning tab.");
+                if (result === "failed") throw new HttpError(503, "Research failed. Check the learning worker. The previous report was kept.");
+            },
+        },
+        {
+            method: "POST",
             path: /^\/api\/learning$/,
             handle: ({ body }) => {
                 const { id, action } = z
