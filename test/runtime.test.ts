@@ -673,6 +673,7 @@ describe("Runtime", () => {
                 adapter.say(who, "@akane 给我发张图 BV1xx411c7mD");
                 await settle();
                 expect(adapter.sentImages).toHaveLength(posted ? 1 : 0);
+                expect(reply.calls.at(-1)?.volatile.includes("The picture in <sending> will be sent automatically")).toBe(posted);
                 if (!explicit) expect(reply.calls.at(-1)?.images?.[0]?.inline).toBeDefined();
                 if (posted) {
                     const sent = adapter.sentImages[0]?.image;
@@ -701,7 +702,8 @@ describe("Runtime", () => {
             );
             adapter.say("admin", "@akane 给我发张图 BV1xx411c7mD");
             await settle();
-            expect(reply.calls.at(-1)?.stable).toContain("One from your program goes out even if you choose silence");
+            expect(reply.calls.at(-1)?.stable).toContain("A selected picture from your program or a link still goes out");
+            expect(reply.calls.at(-1)?.volatile).toContain("Never say or imply that you can't or won't send it");
             expect(adapter.sent).toEqual([]);
             expect(adapter.sentImages).toHaveLength(1);
             expect(trace.ofKind("learning.posted")).toHaveLength(1);
@@ -726,6 +728,7 @@ describe("Runtime", () => {
             expect(adapter.sentImages).toHaveLength(1);
             expect(audit.calls).toHaveLength(0);
             expect(reply.calls.at(-1)?.images?.[0]?.inline?.mediaType).toBe("image/webp");
+            expect(reply.calls.at(-1)?.volatile).toContain("The picture in <sending> will be sent automatically");
             expect(reply.calls.at(-1)?.volatile).not.toContain("couldn't be opened");
             expect(vision.calls).toHaveLength(0);
             expect(trace.ofKind("learning.used")[0]?.detail).toEqual({ skill: id, status: "found", pictures: 1 });

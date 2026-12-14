@@ -342,7 +342,7 @@ function skillNote(status: SkillOutput["status"] | undefined, withheld: Withheld
     const held = withheld && withheldNote(withheld);
     switch (status) {
         case "found":
-            return `You just ran one of your learned programs on what they sent. Its result is in <lookup>: answer from it, and describe any pictures from what you see. Don't bring up the program unless they ask.${held ? ` ${held} Say so plainly rather than guessing why there's no picture.` : ""}`;
+            return `You just ran one of your learned programs on what they sent. Its result is in <lookup>: answer from it. If asked about a picture, go by what you see. Don't bring up the program unless they ask.${held ? ` ${held} Say so plainly rather than guessing why there's no picture.` : ""}`;
         case "empty":
             return "You ran one of your learned programs on what they sent and it found nothing. Its explanation is in <lookup>. Say plainly that nothing turned up, and suggest another way to ask if it says one.";
         case "invalid":
@@ -1891,6 +1891,11 @@ export class Runtime {
             ...(requested && !technical && !going ? [pictureRequestNote(declined)] : []),
             ...(forced ? [forcedNote(persona)] : []),
             ...(explicit ? [EXPLICIT_NOTE] : []),
+            ...(going?.program
+                ? [
+                      "The picture in <sending> will be sent automatically after your text, even if you say nothing. You decide only what to say. Never say or imply that you can't or won't send it, that you're withholding it, or that you need permission. If the picture answers the request, leave messages empty [].",
+                  ]
+                : []),
         ];
         const role = explicit ? "explicit" : technical ? "technical" : "reply";
         const pictures = llm.canSee(role) ? choosePictures(window, firstNewIndex, features.aboutPicture, this.#options.picturesPerReply ?? 0) : [];
