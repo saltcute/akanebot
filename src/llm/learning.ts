@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { Clock } from "../lib/clock.ts";
 import { type Proposal, proposalSchema } from "../skills/recipe.ts";
+import { briefSchema, reportSchema } from "../skills/research.ts";
 
 const image = "akanebot-learning:1";
 const container = "akanebot-learning";
@@ -26,6 +27,7 @@ export function buildWorker() {
         mkdirSync(join(app, "skills"));
         copyFileSync(join(import.meta.dirname, "learning-worker.ts"), join(app, "llm/learning-worker.ts"));
         copyFileSync(join(import.meta.dirname, "../skills/recipe.ts"), join(app, "skills/recipe.ts"));
+        copyFileSync(join(import.meta.dirname, "../skills/research.ts"), join(app, "skills/research.ts"));
         cpSync(new URL("../", sdk), join(app, "node_modules/@openai/codex-sdk"), {
             recursive: true,
             filter: (source) => !source.endsWith("/node_modules"),
@@ -48,11 +50,12 @@ ENTRYPOINT ["timeout", "--kill-after=5s", "180s", "node", "/app/llm/learning-wor
     }
 }
 
-export function workerArgs(action: "scene" | "login" | "status") {
+export function workerArgs(action: "scene" | "login" | "status" | "research" | "verify") {
     return [
         "run",
         "--rm",
         "--init",
+        ...(action === "research" ? ["--interactive"] : []),
         "--pull=never",
         "--name",
         container,
@@ -64,25 +67,38 @@ export function workerArgs(action: "scene" | "login" | "status") {
         "--cpus=1",
         "--pids-limit=96",
         "--tmpfs=/tmp:rw,nosuid,nodev,size=128m,mode=1777",
-        "--mount=type=volume,src=akanebot-learning-account,dst=/account",
+        ...(action === "verify" ? ["--network=none"] : ["--mount=type=volume,src=akanebot-learning-account,dst=/account"]),
         image,
         action,
     ];
 }
 
-export function account(action: "login" | "status") {
+export function account(action: "login" | "status" | "verify") {
     execFileSync("docker", workerArgs(action), { stdio: "inherit" });
 }
 
 export async function runWorker(clock: Clock, signal: AbortSignal): Promise<Proposal> {
+    return proposalSchema.parse(await runJob(clock, signal));
+}
+
+export async function research(clock: Clock, signal: AbortSignal, brief: string) {
+    return reportSchema.parse(await runJob(clock, signal, briefSchema.parse(brief)));
+}
+
+async function runJob(clock: Clock, signal: AbortSignal, brief?: string): Promise<unknown> {
     signal.throwIfAborted();
     const deadline = new AbortController();
     const stop = clock.setTimer(120_000, () => deadline.abort());
     const combined = AbortSignal.any([signal, deadline.signal]);
     try {
-        const { stdout } = await docker("docker", workerArgs("scene"), { signal: combined, maxBuffer: 16_384 });
+        const job = docker("docker", workerArgs(brief === undefined ? "scene" : "research"), { signal: combined, maxBuffer: 160_000 });
+        if (brief !== undefined) {
+            job.child.stdin?.on("error", () => deadline.abort());
+            job.child.stdin?.end(brief);
+        }
+        const { stdout } = await job;
         combined.throwIfAborted();
-        return proposalSchema.parse(JSON.parse(stdout));
+        return JSON.parse(stdout);
     } catch {
         if (combined.aborted) throw new Error("Learning job cancelled or timed out.");
         throw new Error("Learning failed. Check pnpm learn status and the subscription limits.");

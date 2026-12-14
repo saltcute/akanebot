@@ -1,9 +1,10 @@
 // biome-ignore-all lint/style/useNamingConvention: Codex configuration keys and process environment
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { Codex } from "@openai/codex-sdk";
 import { z } from "zod";
 import { prompt, proposalSchema } from "../skills/recipe.ts";
+import { reportSchema, researchPrompt } from "../skills/research.ts";
 
 const home = "/tmp/session";
 const account = "/account/auth.json";
@@ -20,6 +21,18 @@ async function run() {
     mkdirSync(home, { mode: 0o700 });
     if (existsSync(account)) copyFileSync(account, auth);
     const action = process.argv[2];
+    if (action === "verify") {
+        const cli = spawnSync(binary, ["--version"], { env, encoding: "utf8" });
+        if (
+            cli.status !== 0 ||
+            process.getuid?.() === 0 ||
+            [auth, account, "/app/.env", "/app/data", "/var/run/docker.sock", "/tmp/scratch"].some((path) => existsSync(path))
+        )
+            throw new Error("Unexpected worker state");
+        writeFileSync("/tmp/scratch", "ok");
+        console.log(`Offline worker ready with ${cli.stdout.trim()}.`);
+        return;
+    }
     if (action === "login") {
         const login = spawnSync(binary, ["login", "--device-auth"], { env, stdio: "inherit" });
         if (login.status !== 0) throw new Error("Login failed");
@@ -34,7 +47,8 @@ async function run() {
             console.log("Signed in with ChatGPT.");
             return;
         }
-        if (action !== "scene") throw new Error("Invalid job");
+        if (action !== "scene" && action !== "research") throw new Error("Invalid job");
+        const research = action === "research";
         const client = new Codex({
             codexPathOverride: binary,
             env,
@@ -59,11 +73,13 @@ async function run() {
             sandboxMode: "read-only",
             approvalPolicy: "never",
             networkAccessEnabled: false,
-            webSearchMode: "disabled",
+            webSearchMode: research ? "live" : "disabled",
         });
-        const result = await thread.run(prompt, { outputSchema: z.toJSONSchema(proposalSchema) });
-        if (result.finalResponse.length > 4096) throw new Error("Oversize");
-        const proposal = proposalSchema.parse(JSON.parse(result.finalResponse));
+        const schema = research ? reportSchema : proposalSchema;
+        const input = research ? researchPrompt(readFileSync(0, "utf8")) : prompt;
+        const result = await thread.run(input, { outputSchema: z.toJSONSchema(schema) });
+        if (result.finalResponse.length > (research ? 40000 : 4096)) throw new Error("Oversize");
+        const proposal = schema.parse(JSON.parse(result.finalResponse));
         console.log(JSON.stringify(proposal));
     } finally {
         // Persist refreshes atomically. The thread, logs and scratch files die with the container.

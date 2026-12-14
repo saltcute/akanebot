@@ -6,9 +6,10 @@ import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { ManualClock } from "../src/lib/clock.ts";
 import { workerArgs } from "../src/llm/learning.ts";
-import { Catalog } from "../src/skills/catalog.ts";
+import { Catalog, evaluate } from "../src/skills/catalog.ts";
 import { practice, serveLearning } from "../src/skills/practice.ts";
-import { evaluate, type Proposal } from "../src/skills/recipe.ts";
+import type { Proposal } from "../src/skills/recipe.ts";
+import { reportSchema, researchPrompt } from "../src/skills/research.ts";
 import { blackBorders, sceneMatches, traceMoe } from "../src/skills/scene.ts";
 
 const proposal: Proposal = {
@@ -17,6 +18,31 @@ const proposal: Proposal = {
 };
 
 describe("learning jobs", () => {
+    it("keeps research as separate bounded review material", () => {
+        expect(workerArgs("scene")).not.toContain("--interactive");
+        expect(workerArgs("research")).toContain("--interactive");
+        expect(workerArgs("verify")).toContain("--network=none");
+        expect(workerArgs("verify").join(" ")).not.toContain("/account");
+        expect(() => researchPrompt("multiple\nlines")).toThrow();
+        expect(() => researchPrompt("a".repeat(401))).toThrow();
+        expect(researchPrompt("find an illustration")).toContain("find an illustration");
+        const report = reportSchema.parse({
+            service: "example",
+            decision: "unresolved",
+            sources: [],
+            evidence: "no public docs",
+            requiredAccess: "",
+            dataSent: "",
+            costAndRetention: "",
+            unresolved: "no contract",
+            connector: "",
+            mockTests: "",
+        });
+        const catalog = new Catalog(":memory:", new ManualClock());
+        expect(() => catalog.stage(report)).toThrow();
+        expect(catalog.active()).toBeUndefined();
+        catalog.close();
+    });
     it("only treats a picture with dark edges and a visible centre as letterboxed", async () => {
         for (const background of ["white", "black"]) {
             const bytes = await sharp({ create: { width: 128, height: 64, channels: 3, background } })
