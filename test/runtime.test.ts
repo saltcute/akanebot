@@ -2128,6 +2128,18 @@ describe("Runtime", () => {
             expect(catalog.sessions.get(target)?.entries).toContainEqual(expect.objectContaining({ text: guidance }));
             catalog.close();
         });
+        it("still reads an operator's line that replies to their own earlier line", async () => {
+            const { adapter, settle, catalog, runtime } = await school();
+            const first = adapter.say("admin", "看一下这个");
+            await settle();
+            const quote = { messageId: first, by: "admin", byUser: "cli:admin", text: "看一下这个", isSelf: false };
+            const id = adapter.say("admin", text, "group", quote);
+            await settle();
+            const events = runtime.decisionsAbout(id);
+            expect(events.map((e) => e.kind)).toContain("learning.considered");
+            expect(events.map((e) => e.detail?.reason)).not.toContain("other_target");
+            catalog.close();
+        });
         it("ties classifier failures and worker failures to the triggering message", async () => {
             for (const reason of ["learning_intent_failed", "learning_failed"]) {
                 const { adapter, settle, catalog, runtime, learning } = await school(

@@ -163,7 +163,9 @@ export class Lessons {
         if (!learning.review?.build && !learning.review?.discover && !learning.practice && !learning.review?.run && !learning.review?.propose)
             return skip("disabled");
         if (message.edited || message.forwarded) return skip("excluded_content");
-        if (message.mentions?.length || ((message.replyTo || message.replyToMessageId) && !message.repliesToSelf && !checkIn))
+        // Replying to their own earlier line still speaks only for them.
+        const ownLine = message.replyTo?.byUser === account;
+        if (message.mentions?.length || ((message.replyTo || message.replyToMessageId) && !message.repliesToSelf && !ownLine && !checkIn))
             return skip("other_target");
         if (text.length > persona.maxCharsRead) return skip("too_long");
         // Their own words go to the worker. Not what someone forwarded, not anything that looks like a key, not anyone's account ID.
