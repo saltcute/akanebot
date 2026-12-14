@@ -7,6 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "learn": "node --disable-warning=ExperimentalWarning src/cli/learn.ts",
     "start": "pnpm build:web && node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/main.ts",
     "explain": "node --disable-warning=ExperimentalWarning src/cli/explain.ts",
     "sim": "pnpm build:web && node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/cli/sim.ts",
@@ -24,6 +25,7 @@
     "@anthropic-ai/sdk": "^1.6.0",
     "@anthropic-ai/vertex-sdk": "^1.2.0",
     "@huggingface/transformers": "^4.3.2",
+    "@openai/codex-sdk": "^0.177.4",
     "discord.js": "^14.28.1",
     "google-auth-library": "^10.9.1",
     "sharp": "^0.35.5",
