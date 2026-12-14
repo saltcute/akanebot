@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { SystemClock } from "../lib/clock.ts";
-import { account, buildWorker, discoverWorker, research, runWorker } from "../llm/learning.ts";
+import { account, buildWorker, checkWorkspace, discoverWorker, research, runWorker, sandboxTask } from "../llm/learning.ts";
 import { Catalog, evaluate, SKILL_PATH } from "../skills/catalog.ts";
 import { LEARNING_SOCKET, serveLearning } from "../skills/practice.ts";
 import { correctionSchema } from "../skills/recipe.ts";
@@ -9,7 +9,19 @@ const clock = new SystemClock();
 const [command, arg] = process.argv.slice(2);
 async function main() {
     if (command === "build") return buildWorker();
-    if (command === "login" || command === "status" || command === "verify") return account(command);
+    if (command === "verify") {
+        account(command);
+        console.log(await checkWorkspace(clock));
+        return;
+    }
+    if (command === "sandbox") {
+        const job = new AbortController();
+        process.once("SIGINT", () => job.abort());
+        process.once("SIGTERM", () => job.abort());
+        console.log(JSON.stringify(await sandboxTask(clock, job.signal, process.argv.slice(3).join(" ")), null, 2));
+        return;
+    }
+    if (command === "login" || command === "status") return account(command);
     if (command === "research") {
         if (!arg || process.argv.length !== 4) throw new Error("Give one quoted public goal. Never include chat text or secrets.");
         const job = new AbortController();
@@ -84,7 +96,7 @@ async function main() {
                 break;
             default:
                 console.log(
-                    "pnpm learn build | verify | login | status | demo | train | improve <problem> | discover | research <public goal> | serve | list | approve <version> | disable",
+                    "pnpm learn build | verify | login | status | sandbox <task> | demo | train | improve <problem> | discover | research <public goal> | serve | list | approve <version> | disable",
                 );
         }
     } finally {

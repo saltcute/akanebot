@@ -8,7 +8,8 @@ import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { appConfigSchema } from "../src/config.ts";
 import { ManualClock } from "../src/lib/clock.ts";
-import { workerArgs } from "../src/llm/learning.ts";
+import { workerArgs, workspaceArgs } from "../src/llm/learning.ts";
+import { publicDestination } from "../src/llm/workspace.ts";
 import { Catalog, evaluate } from "../src/skills/catalog.ts";
 import { acceptsInput, checkLookup, createPublicLookup } from "../src/skills/lookup.ts";
 import { discover, practice, researchTopic, serveLearning, workerStatus } from "../src/skills/practice.ts";
@@ -24,6 +25,21 @@ const proposal: Proposal = {
 };
 
 describe("learning jobs", () => {
+    it("keeps the execution workspace off the host, account volume and external network", () => {
+        const args = workspaceArgs("job");
+        expect(args.filter((a) => a.startsWith("--network"))).toEqual(["--network=name=job,alias=workspace"]);
+        expect(args).toContain("--cap-drop=ALL");
+        expect(args).toContain("--user=node");
+        expect(args.join(" ")).not.toMatch(/--mount|--env|--privileged|--volume|docker.sock|account/);
+        expect(workerArgs("execute").join(" ")).not.toContain("/account");
+    });
+    it("requires exclusively public DNS results in the sandbox proxy", async () => {
+        const external = { address: "8.8.8.8" };
+        expect(await publicDestination("public.example", async () => [external])).toBe(external.address);
+        for (const address of ["127.0.0.1", "::1", "169.254.169.254", "192.168.2.6", "10.1.2.3", "172.18.0.1", "::ffff:127.0.0.1"]) {
+            await expect(publicDestination("mixed.example", async () => [external, { address }])).rejects.toThrow("Nonpublic");
+        }
+    });
     it("validates the endpoint, evidence example, input grammar and review status", () => {
         const spec = lookupFixture.lookup;
         expect(checkLookup(lookupFixture)?.exampleUrl).toBe("https://api.example.com/repos/test/project");

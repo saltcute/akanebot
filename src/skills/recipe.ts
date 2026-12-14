@@ -38,7 +38,7 @@ Removing borders can improve letterboxed frames but on dark scenes cropping can 
 Choose a minimum similarity and a required lead over the runner-up, both in whole percentage points. Prefer abstention to false attribution.
 Practice examples: a raw frame at 96% vs 84% is correct. A letterboxed 78% vs 70% becomes a correct 94% vs 82% after cropping.
 A visually similar drawing at 88% vs 69% and a near-tie at 97% vs 95% are both unsafe to credit.
-Explain your choices briefly. Do not use external tools or claim to have tested real images.`;
+Use the workspace shell to test your rule on the practice examples. Explain your choices briefly and distinguish simulations from real image tests.`;
 
 export function improvementPrompt(value: unknown) {
     const { previous, problem } = correctionSchema.parse(value);

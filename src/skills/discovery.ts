@@ -29,4 +29,4 @@ Authentication can be none, HTTP bearer, or api_key as a multipart field. JSON r
 Supply dot-separated JSON keys for results (empty for a root array), then label (one work title) and score relative to each item.
 Use fraction for scores in 0..1 or percent for 0..100. For example, results=result, label=data.title, score=header.similarity.
 Supply example as a synthetic JSON response string with one match named Example Work scoring 96 percent in the documented format.
-Do not execute anything or call the candidate. If the service cannot meet this contract or the interface is unverified, return null for adapter and explain why.`;
+Use the workspace shell for experiments and testing the mapping with synthetic data. Never upload a chat image. If the service cannot meet this contract or the interface is unverified, return null for adapter and explain why.`;
