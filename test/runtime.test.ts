@@ -379,6 +379,110 @@ describe("Runtime", () => {
             expect(catalog.practiceAvailable()).toBe(false);
             catalog.close();
         });
+        it("steers only the operator's own ongoing research, reports status and stops it in chat", async () => {
+            const { learning, clock, runtime, catalog, adapter, reply, trace } = await school(
+                {},
+                {
+                    control: { groups, admins: ["cli:admin", "cli:noadmin"] },
+                    intent: (req) => {
+                        const { line } = JSON.parse(req.transcript);
+                        if (line.includes("Steam")) return JSON.stringify(intent);
+                        const action = line.includes("stop") ? "stop" : line.includes("going") ? "status" : "guide";
+                        return JSON.stringify({
+                            request: action,
+                            session: 1,
+                            guidance: action === "guide" ? "Try Playwright" : "",
+                            subject: "",
+                            interested: true,
+                            skill: "none",
+                        });
+                    },
+                },
+            );
+            const wait = Promise.withResolvers<typeof reportFixture>();
+            let aborted = false;
+            if (learning.review)
+                learning.review.research = async (_, signal, __, session) => {
+                    if (!session) throw new Error("Missing session");
+                    const live = catalog.sessions.connect(session);
+                    live.event("shell");
+                    signal.addEventListener("abort", () => {
+                        aborted = true;
+                        wait.resolve(reportFixture);
+                    });
+                    return wait.promise;
+                };
+            const read = async () => {
+                await clock.advance(1000);
+                await runtime.body.whenIdle();
+            };
+            adapter.say("admin", text);
+            await read();
+            expect(runtime.researchSessions()[0]?.state).toBe("running");
+            adapter.say("noadmin", "@akane stop my research");
+            adapter.say("guest", "@akane stop my research");
+            adapter.say("admin", "@akane stop my research", "other");
+            await read();
+            expect(aborted).toBe(false);
+            adapter.say("guest", "unrelated private details");
+            adapter.say("admin", "try Playwright");
+            await read();
+            const view = runtime.researchSessions()[0];
+            expect(view?.entries.at(-1)).toMatchObject({ kind: "guide", text: "Try Playwright" });
+            expect(JSON.stringify(view)).not.toContain("unrelated private details");
+            adapter.say("admin", "@akane how's it going?");
+            await read();
+            expect(reply.calls.at(-1)?.volatile).toContain("research is running");
+            adapter.say("admin", "@akane stop my research");
+            await read();
+            expect(aborted).toBe(true);
+            expect(runtime.researchSessions()[0]?.state).toBe("stopped");
+            expect(catalog.researchReports()).toHaveLength(0);
+            expect(trace.ofKind("learning.control").map((e) => e.detail?.action)).toEqual(["guide", "status", "stop"]);
+            catalog.close();
+        });
+        it("resumes a completed task from chat, keeps only requested preferences and forgets derived work", async () => {
+            const { adapter, settle, learning, runtime, catalog } = await school(
+                {},
+                {
+                    intent: (req) => {
+                        const { line } = JSON.parse(req.transcript);
+                        if (line.includes("Steam")) return JSON.stringify(intent);
+                        return JSON.stringify({
+                            request: line.includes("remember") ? "remember" : "resume",
+                            session: 1,
+                            guidance: line.includes("remember") ? "Use Playwright" : "Focus on tags",
+                            subject: "",
+                            skill: "none",
+                            interested: true,
+                        });
+                    },
+                },
+            );
+            adapter.say("admin", text);
+            await settle();
+            const preference = adapter.say("admin", "remember to use Playwright");
+            await settle();
+            let context = "";
+            if (learning.review)
+                learning.review.research = async (_, __, ___, key) => {
+                    if (!key) throw new Error("Missing key");
+                    const live = catalog.sessions.connect(key);
+                    context = live.context;
+                    for (const note of live.pending()) live.accepted(note.id);
+                    return { ...reportFixture, evidence: "new evidence" };
+                };
+            adapter.say("admin", "@akane continue, focus on tags");
+            await settle();
+            expect(context).toContain("Use Playwright");
+            expect(context).toContain(reportFixture.evidence);
+            expect(runtime.researchSessions()[0]).toMatchObject({ run: 2, state: "completed" });
+            expect(catalog.researchReports()[0]?.evidence).toBe("new evidence");
+            adapter.remove([preference]);
+            expect(runtime.researchSessions()).toHaveLength(0);
+            expect(catalog.researchReports()).toHaveLength(0);
+            catalog.close();
+        });
         it("still limits self-initiated learning when nobody asked her to learn", async () => {
             const { adapter, settle, topics, runtime, catalog } = await school({ request: "missing" });
             catalog.reservePractice();

@@ -9,6 +9,7 @@ import { MAX_MUTE_MINUTES } from "../control/admin.ts";
 import { isShareable } from "../memory/reach.ts";
 import type { MemoryView } from "../memory/store.ts";
 import type { Runtime } from "../runtime.ts";
+import { controlSchema, guidanceSchema } from "../skills/sessions.ts";
 import type { ActivityPage, ImageEdit, MemoryDetail, MemoryItem } from "./api-types.ts";
 import { presentTraceEvent } from "./trace-view.ts";
 
@@ -308,6 +309,30 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
             }),
         },
         { method: "GET", path: /^\/api\/learning\/worker$/, handle: () => runtime.learningWorker() },
+        { method: "GET", path: /^\/api\/learning\/sessions$/, handle: () => ({ sessions: runtime.researchSessions() }) },
+        {
+            method: "POST",
+            path: /^\/api\/learning\/sessions$/,
+            handle: ({ body }) => {
+                const { id, run, action, text } = z
+                    .strictObject({
+                        id: z.number().int().positive(),
+                        run: z.number().int().positive(),
+                        action: controlSchema,
+                        text: z.string().trim().default(""),
+                    })
+                    .parse(body);
+                if (
+                    action === "status" ||
+                    (action === "stop" && text) ||
+                    (action === "guide" && !text) ||
+                    (text && !guidanceSchema.safeParse(text).success)
+                )
+                    throw new HttpError(400, "Use a short public instruction without credentials, account IDs or links.");
+                if (!runtime.steerResearch({ id, run }, action, text))
+                    throw new HttpError(409, "Research changed or is unavailable. Refresh and try again.");
+            },
+        },
         {
             method: "POST",
             path: /^\/api\/learning\/lookups$/,

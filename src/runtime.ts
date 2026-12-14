@@ -97,6 +97,7 @@ import { Lessons } from "./skills/lessons.ts";
 import type { WorkerStatus } from "./skills/practice.ts";
 import { cropFor, selectScene } from "./skills/recipe.ts";
 import { blackBorders, type SourceLearning } from "./skills/scene.ts";
+import { type Control, publicSession, reference, type SessionKey, origin as sessionOrigin } from "./skills/sessions.ts";
 
 export type ControlOptions = {
     commandPrefix: string;
@@ -335,13 +336,28 @@ export class Runtime {
 
     constructor(options: RuntimeOptions) {
         this.#options = options;
-        if (options.learning?.review)
+        if (options.learning?.review) {
+            const rooms = new Map<string, Map<string, string>>();
+            const learning = options.learning;
+            learning.catalog.importResearchSessions((owner, source) => {
+                const account = learning.operators.find((id) => reference(id) === owner && options.control.admins.includes(id));
+                if (!account) return;
+                if (!rooms.has(owner))
+                    rooms.set(
+                        owner,
+                        new Map(
+                            options.memoryStore.attendedReferences(account).map((m) => [reference(m.channel, m.messageId), reference(m.channel)]),
+                        ),
+                    );
+                return rooms.get(owner)?.get(source);
+            });
             this.#lessons = new Lessons({
                 learning: options.learning,
                 llm: options.llm,
                 trace: options.trace,
                 background: (work) => this.#inBackground(work),
             });
+        }
         this.#adapters = new Map(options.adapters.map((adapter) => [adapter.platform, adapter]));
         this.#gateRng = options.rng.fork("gate");
         this.#competenceRng = options.rng.fork("competence");
@@ -861,9 +877,24 @@ export class Runtime {
     }
 
     #cancelRetries(onlyStale = false) {
+        if (onlyStale) this.#lessons?.conversations.prune();
         for (const job of this.#researchRetries.values()) {
             if (!onlyStale || !job.current()) job.controller.abort();
         }
+    }
+
+    researchSessions() {
+        const learning = this.#options.learning;
+        if (!learning?.review || !this.#lessons) return [];
+        return learning.catalog.sessions.list().map(publicSession);
+    }
+
+    steerResearch(key: SessionKey, action: Control, text: string) {
+        if (this.#state.killed || !this.#options.learning?.review?.research) return false;
+        const accepted = this.#lessons?.conversations.control(key, action, text);
+        if (!accepted) return false;
+        this.noteOperatorAction(`research_${action}`, { id: key.id, run: key.run });
+        return true;
     }
 
     async retryResearch(id: number, created: number) {
@@ -876,8 +907,7 @@ export class Runtime {
         this.#researchRetries.set(id, { controller, current: draft.current });
         this.noteOperatorAction("learning_retry", { id });
         try {
-            const report = await research(draft.topic, controller.signal, "operator");
-            if (controller.signal.aborted || !draft.save(report)) return "unavailable";
+            if (!(await this.#lessons?.conversations.retry(id, draft, controller.signal))) return "unavailable";
             return "updated";
         } catch {
             return controller.signal.aborted ? "unavailable" : "failed";
@@ -2046,11 +2076,19 @@ export class Runtime {
                     if (!catalog.practiceAvailable()) return skip("limit");
                     trace.record("learning.discovering", fields);
                     this.#inBackground(
-                        review
-                            .discover(signal)
-                            .then((proposal) => {
-                                if (!current() || catalog.selected()) return trace.record("learning.cancelled", fields);
-                                const id = catalog.stageProvider(proposal);
+                        (this.#lessons
+                            ? this.#lessons.conversations.start(
+                                  "image_source",
+                                  undefined,
+                                  sessionOrigin(channel, userKey(message), message.messageId),
+                                  "automatic",
+                                  signal,
+                                  () => current() && !catalog.selected(),
+                              )
+                            : review.discover(signal).then((p) => (current() && !catalog.selected() ? catalog.stageProvider(p) : undefined))
+                        )
+                            .then((id) => {
+                                if (!id) return trace.record("learning.cancelled", fields);
                                 trace.record("learning.provider_proposed", { ...fields, detail: { id } });
                             })
                             .catch(() => fail("discovery_failed")),
@@ -2083,11 +2121,19 @@ export class Runtime {
                     if (!catalog.practiceAvailable()) return skip("limit");
                     trace.record("learning.requested", fields);
                     this.#inBackground(
-                        learning
-                            .practice(signal)
-                            .then((proposal) => {
-                                if (!current()) return trace.record("learning.cancelled", fields);
-                                const id = learning.catalog.stage(proposal);
+                        (this.#lessons
+                            ? this.#lessons.conversations.start(
+                                  "anime_scene",
+                                  undefined,
+                                  sessionOrigin(channel, userKey(message), message.messageId),
+                                  "automatic",
+                                  signal,
+                                  current,
+                              )
+                            : learning.practice(signal).then((p) => (current() ? catalog.stage(p) : undefined))
+                        )
+                            .then((id) => {
+                                if (!id) return trace.record("learning.cancelled", fields);
                                 trace.record("learning.proposed", { ...fields, detail: { id } });
                             })
                             .catch(() => fail("learning_failed")),

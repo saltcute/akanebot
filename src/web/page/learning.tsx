@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { ActivityEvent, LearningAction, LearningReview, LearningWorker } from "../api-types.ts";
 import type { Tab } from "./app.tsx";
 import { learningSummary, showDecisions } from "./dialogs.tsx";
+import { ResearchConversations } from "./research.tsx";
 import { act, api, confirm, Facts, Loading, Pill, Time, tick, useStore } from "./ui.tsx";
 
 type Review = NonNullable<LearningReview>;
@@ -398,6 +399,7 @@ function View() {
                     </button>
                 </header>
                 <Worker refreshId={refreshId} />
+                {review && <ResearchConversations refreshId={refreshId} onResult={refresh} />}
                 <RecentLearning refreshId={refreshId} />
                 {review === undefined ? (
                     <Loading />

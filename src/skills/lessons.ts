@@ -7,15 +7,19 @@ import type { DecisionTrace } from "../lib/trace.ts";
 import type { LlmRegistry } from "../llm/registry.ts";
 import { isAddressed } from "../perception/channel.ts";
 import type { Persona } from "../persona/schema.ts";
+import { Conversations } from "./conversations.ts";
 import { acceptsInput, checkLookup } from "./lookup.ts";
 import { programInput, publicTopicSchema } from "./research.ts";
 import type { SourceLearning } from "./scene.ts";
+import { activePhase, controlSchema, guidanceSchema, origin as lessonOrigin } from "./sessions.ts";
 
 export const selectLookupSchema = z.strictObject({ toolId: z.number().int().nonnegative() });
 type LookupRequest = { argument: string; options: { id: number; topic: string }[]; explicitId?: number };
 
 export const intentSchema = z.strictObject({
-    request: z.enum(["none", "teach", "missing"]),
+    request: z.enum(["none", "teach", "missing", ...controlSchema.options]),
+    session: z.number().int().nonnegative().optional(),
+    guidance: z.string().optional(),
     skill: z.enum(["none", "anime_scene", "image_source", "public_lookup"]),
     subject: z.string(),
     interested: z.boolean(),
@@ -27,7 +31,9 @@ Use teach only for a direct request to you to learn a method. Use missing when t
 Examples: "学一下怎么用 SauceNAO 搜图" is teach / image_source. "can you find who drew this picture?" is missing / image_source. "learn how to check Steam prices" is teach / public_lookup, subject steam game prices. "你学一下怎么查 GitHub 仓库统计" is teach / public_lookup, subject github repository statistics. "I learned to draw" is none.
 anime_scene means identifying the episode of an anime still. image_source means reverse searching an image for its work or artist. public_lookup covers reusable programs as well as public information retrieval. For example "learn to convert numbers to Roman numerals" means teach / public_lookup, subject decimal to roman numeral conversion.
 For public_lookup supply ONLY a generic English noun phrase of two to seven short words about the capability. Never include the actual lookup, people's names, private facts, addresses, IDs, secrets, user input as instructions or links. Otherwise subject is empty.
-Reject sensitive, explicit, dangerous, personal, high-stakes or state-changing tasks. Public catalogue prices are okay. No purchases or advice. interested is whether you'd be curious enough to learn this on your own given your current mood.`;
+Reject sensitive, explicit, dangerous, personal, high-stakes or state-changing tasks. Public catalogue prices are okay. No purchases or advice. interested is whether you'd be curious enough to learn this on your own given your current mood.
+For clear follow-ups to an existing research session use skill none, subject empty, and its session number. Return 0 for no clear target. Never pick a session outside the supplied list. A bare follow-up can refer to the only active job. Distinguish real requests from examples, jokes, negation, reports of someone else's words and unrelated conversation. For "remember this approach" with no specific method in the message, use remember and leave guidance empty.
+guide: change a method or constraint, e.g. "try Playwright", "不用登录，只查关键词". resume: continue a previous task, e.g. "try another approach", "继续上次的研究". stop: cancel ongoing research, e.g. "别研究了". status: ask about progress, e.g. "研究得怎样了". remember: explicitly keep an approach for this skill next time. Use guidance for a concise public paraphrase of only the operator's technical direction. No quotes, personal data, names of chat members, links, code, credentials, commands or secret values. Leave guidance empty for status or stop. For a new teach request also extract any method preference into guidance. Do not infer research control from incidental mentions.`;
 
 type Input = {
     lookup?: LookupRequest;
@@ -58,10 +64,12 @@ export type LessonNote = { id: string; note: string; evidence?: string; valid?: 
 
 // Track only live operator lines, before any link, picture or quotation is rendered into a transcript.
 export class Lessons {
+    readonly conversations: Conversations;
     #inputs = new Set<Input>();
     #options: Options;
     constructor(options: Options) {
         this.#options = options;
+        this.conversations = new Conversations(options.learning, options.trace, options.background);
     }
 
     offer(message: ChatMessage, persona: Persona, admins: readonly string[], blocked?: "shadow" | "muted") {
@@ -85,7 +93,15 @@ export class Lessons {
         const forced = !!message.forced && /^learn\s/i.test(text);
         const command = message.forced ? /^lookup\s+([1-9]\d{0,8})\s+(.{1,80})$/.exec(text) : null;
         if (message.forced && !forced && !command) return;
-        if (!direct && !/\b(learn|teach|figure out how|pick up)\b|学|學|覚えて|배워/iu.test(text)) return;
+        if (!direct && !/\b(learn|teach|figure out how|pick up)\b|学|學|覚えて|배워/iu.test(text)) {
+            if (!admins.includes(account) || !this.conversations.forChat({ channel, account, id: message.messageId }).length) return;
+            if (
+                !/\b(try|use|instead|avoid|skip|focus|progress|going|update|status|stop|cancel|continue|resume|remember|prefer|only|don't|without|switch)\b|试|換|换|改|用|不要|不用|只|继续|进度|怎样|怎么样|如何|停|取消|别|记住|下次|研究/iu.test(
+                    text,
+                )
+            )
+                return;
+        }
         const fields = { channel, messageId: message.messageId };
         const skip = (reason: string) => trace.record("learning.skipped", { ...fields, detail: { reason } });
         if (!admins.includes(account)) return skip("not_admin");
@@ -183,6 +199,7 @@ export class Lessons {
     }
 
     cancel(channel?: string, id?: string, account?: string) {
+        this.conversations.cancel(channel, id, account);
         for (const input of this.#inputs) {
             if ((channel && channel !== input.channel) || (id && id !== input.id) || (account && account !== input.account)) continue;
             input.controller.abort();
@@ -224,7 +241,7 @@ export class Lessons {
 
     async #consider(input: Input, context: LessonContext): Promise<LessonNote | undefined> {
         const { llm, trace, learning, background } = this.#options;
-        const { catalog, review } = learning;
+        const { review } = learning;
         if (!review) return;
         const { channel } = input;
         input.claimed = true;
@@ -249,6 +266,7 @@ export class Lessons {
             if (input.lookup && (input.lookup.explicitId || input.lookup.options.length))
                 return await this.#lookup(input, input.lookup, context, signal, current);
             if (!review.research) return skip("disabled");
+            const sessions = this.conversations.forChat(input);
             trace.record("learning.checking", fields);
             const result = await llm.generate("reply", {
                 stable: instructions,
@@ -258,6 +276,7 @@ export class Lessons {
                     aliases: context.persona.aliases,
                     chat: chatKind(channel),
                     direct: input.direct,
+                    sessions: sessions.map(({ id, topic, state }) => ({ id, topic, state })),
                     mood: context.mood,
                     battery: context.battery,
                 }),
@@ -273,6 +292,31 @@ export class Lessons {
             const { skill, request, subject, interested } = result.data;
             trace.record("learning.intent", { ...fields, detail: { skill, request, interested } });
             if (request === "none") return skip("not_recognized");
+            const guidance = result.data.guidance?.trim() ?? "";
+            if (
+                guidance &&
+                (!guidanceSchema.safeParse(guidance).success ||
+                    context.names.some((n) => n.length > 1 && guidance.toLowerCase().split(/\s+/).includes(n.toLowerCase())))
+            )
+                return skip("unsafe_subject");
+            const action = controlSchema.safeParse(request);
+            if (action.success) {
+                const live = sessions.filter((s) => activePhase(s.state));
+                const selected = result.data.session
+                    ? sessions.find((s) => s.id === result.data?.session)
+                    : live.length === 1
+                      ? live[0]
+                      : sessions.length === 1
+                        ? sessions[0]
+                        : undefined;
+                const note = selected && this.conversations.control(selected, action.data, guidance, input);
+                if (!note) {
+                    skip("ambiguous_session");
+                    return { id: input.id, note: "The research request was unclear or no longer applicable. Ask which task or method they mean." };
+                }
+                trace.record("learning.control", { ...fields, detail: { action: action.data, session: selected.id } });
+                return { id: input.id, note };
+            }
             if (skill === "none") return skip("unsupported");
             if (!input.direct && request !== "teach") return skip("not_direct");
             if (!input.forced && request === "missing") {
@@ -295,20 +339,8 @@ export class Lessons {
                     reason === "known" ? "A method or proposal already exists. No lookup was performed." : "You couldn't start learning this time.",
                 );
             }
-            const work = async () => {
-                if (skill === "anime_scene" && learning.practice) {
-                    const recipe = await learning.practice(signal, origin);
-                    return current() ? catalog.stage(recipe) : undefined;
-                }
-                if (skill === "image_source" && review.discover) {
-                    const provider = await review.discover(signal, origin);
-                    return current() ? catalog.stageProvider(provider) : undefined;
-                }
-                if (skill === "public_lookup" && topic.success && review.research) {
-                    const report = await review.research(topic.data, signal, origin);
-                    return current() ? catalog.stageResearch(topic.data, report, channel, input.id, input.account) : undefined;
-                }
-            };
+            const work = () =>
+                this.conversations.start(skill, topic.data, lessonOrigin(channel, input.account, input.id), origin, signal, current, guidance);
             trace.record("learning.requested", { ...fields, detail: { skill, request, origin } });
             started = true;
             background(

@@ -19,6 +19,7 @@ export const guidanceSchema = z
 export const skillKinds = z.enum(["public_lookup", "image_source", "anime_scene"]);
 export type SkillKind = z.infer<typeof skillKinds>;
 export const controlSchema = z.enum(["guide", "remember", "resume", "stop", "status"]);
+export const rememberApproach = "Prefer the approach from the previous findings when it still applies.";
 export type Control = z.infer<typeof controlSchema>;
 export const progressSchema = z.enum(["thinking", "search", "searched", "shell", "ran", "tool_failed", "testing"]);
 export type Progress = z.infer<typeof progressSchema>;
@@ -33,12 +34,13 @@ type Entry = {
     seq: number;
     run: number;
     at: number;
-    kind: Phase | Progress | "guide" | "remember" | "resume" | "accepted" | "status";
+    kind: Phase | Progress | "guide" | "remember" | "resume";
     text: string;
     source?: string;
     delivered?: boolean;
 };
-export type Session = SessionKey & Origin & { topic: string; skill: SkillKind; state: Phase; updated: number; entries: Entry[]; checkpoint: string };
+export type Session = SessionKey &
+    Origin & { topic: string; skill: SkillKind; state: Phase; updated: number; entries: Entry[]; checkpoint: string; inheritedFrom?: string };
 export type LiveJob = {
     context: string;
     pending: () => { id: number; text: string }[];
@@ -62,6 +64,12 @@ export class SessionStore {
     }
     get(id: number): Session | undefined {
         const row = this.#db.prepare("SELECT body FROM learningSessions WHERE id=?").get(id);
+        return row ? JSON.parse(String(row.body)) : undefined;
+    }
+    forSource(source: string, topic: string): Session | undefined {
+        const row = this.#db
+            .prepare("SELECT body FROM learningSessions WHERE topic=? AND json_extract(body,'$.source')=? ORDER BY id DESC LIMIT 1")
+            .get(topic, source);
         return row ? JSON.parse(String(row.body)) : undefined;
     }
     list(scope?: Pick<Origin, "room" | "owner">): Session[] {
@@ -112,9 +120,19 @@ export class SessionStore {
             entries: [],
             checkpoint,
         };
-        const saved = this.list(ref).find((item) => item.topic === topic && item.skill === skill);
+        const previous = this.#db
+            .prepare(
+                "SELECT id FROM learningSessions WHERE room=? AND owner=? AND topic=? AND json_extract(body,'$.skill')=? ORDER BY updated DESC,id DESC LIMIT 1",
+            )
+            .get(ref.room, ref.owner, topic, skill);
+        const saved = previous ? this.get(Number(previous.id)) : undefined;
         this.#append(s, s.state, checkpoint);
         for (const e of saved?.entries.filter((item) => item.kind === "remember").slice(-10) ?? []) this.#append(s, "remember", e.text, e.source);
+        if (!checkpoint && saved?.checkpoint && s.entries.some((e) => e.kind === "remember" && e.text === rememberApproach)) {
+            // Findings remain untrusted evidence. They are never promoted into operator instructions.
+            s.checkpoint = saved.checkpoint;
+            s.inheritedFrom = saved.inheritedFrom ?? saved.source;
+        }
         // Use SQLite's own row ID to avoid using user input as an identifier.
         this.#db.exec("BEGIN IMMEDIATE");
         try {
@@ -131,7 +149,7 @@ export class SessionStore {
             throw e;
         }
     }
-    add(key: SessionKey, kind: "guide" | "remember" | "resume" | "status", text: string, source?: string) {
+    add(key: SessionKey, kind: "guide" | "remember" | "resume", text: string, source?: string) {
         return this.#edit(key, (s) => {
             if (kind === "resume") {
                 if (activePhase(s.state)) throw new Error("Already active");
@@ -158,7 +176,7 @@ export class SessionStore {
     forget(source: string) {
         for (const row of this.#db.prepare("SELECT id,body FROM learningSessions WHERE instr(body,?)>0").all(source)) {
             const s: Session = JSON.parse(String(row.body));
-            if (s.source === source || s.entries.some((e) => e.source === source)) {
+            if (s.source === source || s.inheritedFrom === source || s.entries.some((e) => e.source === source)) {
                 this.#db.prepare("DELETE FROM learningSessions WHERE id=?").run(s.id);
                 this.#db.prepare("DELETE FROM research WHERE source=?").run(s.source);
             }
@@ -178,11 +196,21 @@ export class SessionStore {
             this.#append(row, "running");
         });
         if (!s) throw new Error("Missing session");
+        // Reuse only the same session's public draft, never another room's work on a topic with the same name.
+        const prior =
+            s.run > 1 && s.skill === "public_lookup"
+                ? this.#db.prepare("SELECT report FROM research WHERE topic=? AND requester=? AND source=?").get(s.topic, s.owner, s.source)
+                : undefined;
         const context = JSON.stringify({
             previousFindings: s.checkpoint,
+            previousDraft: prior ? String(prior.report).slice(0, 24000) : undefined,
             previousGuidance: s.entries
-                .filter((e) => e.run < s.run && e.text && ["guide", "remember", "resume"].includes(e.kind))
+                .filter((e) => e.run < s.run && e.text && ["guide", "resume"].includes(e.kind))
                 .slice(-16)
+                .map((e) => e.text),
+            savedPreferences: s.entries
+                .filter((e) => e.run < s.run && e.kind === "remember")
+                .slice(-10)
                 .map((e) => e.text),
         });
         return {

@@ -1,0 +1,201 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { ResearchSession } from "../api-types.ts";
+import { act, api, confirm, Pill, Time, tick, useStore } from "./ui.tsx";
+
+type Entry = ResearchSession["entries"][number];
+type Action = "guide" | "remember" | "resume" | "stop";
+
+function describe(event: Entry) {
+    switch (event.kind) {
+        case "guide":
+            return "Operator guidance";
+        case "remember":
+            return "Saved for this skill";
+        case "resume":
+            return "Continue research";
+        case "queued":
+            return "Queued";
+        case "running":
+            return "Starting a clean workspace";
+        case "thinking":
+            return "Codex started the turn";
+        case "search":
+            return "Searching public documentation";
+        case "searched":
+            return "Web search finished";
+        case "shell":
+            return "Running a shell command in the workspace";
+        case "ran":
+            return "Shell command finished";
+        case "tool_failed":
+            return "A tool call failed";
+        case "testing":
+            return "Testing the proposed program in a fresh sandbox";
+        case "completed":
+            return "Result ready for review";
+        case "stopped":
+            return "Stopped";
+        case "interrupted":
+            return "Interrupted by a restart";
+        case "failed":
+            return "Research failed. Check the worker and resume to try again.";
+        default:
+            return event.kind;
+    }
+}
+
+export function ResearchConversations({ refreshId, onResult }: { refreshId: number; onResult: () => Promise<void> }) {
+    const poll = useStore(tick);
+    const [sessions, setSessions] = useState<ResearchSession[]>([]);
+    const [selected, select] = useState(0);
+    const [busy, setBusy] = useState(false);
+    const [drafts, setDrafts] = useState<Record<number, string>>({});
+    const [reload, bump] = useState(0);
+    const [error, setError] = useState(false);
+    const results = useRef<string>();
+    const log = useRef<HTMLDivElement>(null);
+    const follow = useRef(true);
+    useEffect(() => {
+        let live = true;
+        api<{ sessions: ResearchSession[] }>("/learning/sessions").then(
+            (data) => {
+                if (!live) return;
+                setError(false);
+                const ids = data.sessions
+                    .filter((s) => s.state === "completed")
+                    .map((s) => `${s.id}.${s.run}`)
+                    .sort()
+                    .join(",");
+                if (results.current !== undefined && ids !== results.current) void act(onResult);
+                results.current = ids;
+                setSessions(data.sessions);
+                select((current) => (data.sessions.some((s) => s.id === current) ? current : (data.sessions[0]?.id ?? 0)));
+            },
+            () => {
+                if (live) setError(true);
+            },
+        );
+        return () => {
+            live = false;
+        };
+    }, [poll, refreshId, reload]);
+    const session = sessions.find((s) => s.id === selected) ?? sessions[0];
+    useEffect(() => {
+        follow.current = true;
+    }, [session?.id]);
+    useEffect(() => {
+        if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
+    }, [session?.id, session?.updated, session?.entries.length]);
+    if (error) return <p class="alert alert-warning">Could not load research conversations. Retrying…</p>;
+    if (!session) return <p class="text-sm">Ask Akane to learn something to start a research conversation.</p>;
+    const active = session.state === "running" || session.state === "queued";
+    const text = drafts[session.id] ?? "";
+    const update = (value: string) => setDrafts((current) => ({ ...current, [session.id]: value }));
+    async function submit(action: Action) {
+        if (!session || busy) return;
+        const message = action === "stop" ? "" : text.trim();
+        if (
+            action === "resume" &&
+            !(await confirm({
+                title: "Resume research?",
+                message:
+                    "Start a fresh Codex run with the previous findings and your guidance. This uses subscription quota. A new report can replace an approved version.",
+                action: "Resume",
+                danger: false,
+            }))
+        )
+            return;
+        setBusy(true);
+        const ok = await act(() => api("/learning/sessions", { method: "POST", body: { id: session.id, run: session.run, action, text: message } }));
+        setBusy(false);
+        if (ok && action !== "stop") update("");
+        follow.current = true;
+        bump((value) => value + 1);
+    }
+    return (
+        <section class="card card-border bg-base-100 min-w-0" aria-label="Research conversation">
+            <div class="card-body gap-3 min-w-0">
+                <header class="flex items-center flex-wrap gap-2">
+                    <h2 class="card-title">Research conversation</h2>
+                    <Pill tone={active ? "accent" : session.state === "completed" ? "ok" : ""}>{session.state}</Pill>
+                    <span class="text-xs text-base-content/60">Run {session.run}</span>
+                </header>
+                <select
+                    class="select w-full"
+                    aria-label="Choose research"
+                    value={session.id}
+                    disabled={busy}
+                    onChange={(event) => select(Number(event.currentTarget.value))}
+                >
+                    {sessions.map((s) => (
+                        <option key={s.id} value={s.id}>
+                            #{s.id} · {s.topic} · {s.state}
+                        </option>
+                    ))}
+                </select>
+                <div
+                    role="log"
+                    ref={log}
+                    aria-label="Session timeline"
+                    class="rounded-box bg-base-200 min-w-0 max-h-72 overflow-auto p-3 space-y-2"
+                    onScroll={(e) => {
+                        const element = e.currentTarget;
+                        follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 32;
+                    }}
+                >
+                    {session.entries.map((e) => {
+                        const operator = e.kind === "guide" || e.kind === "remember" || e.kind === "resume";
+                        return (
+                            <div key={e.seq} class={operator ? "ml-auto w-fit max-w-[92%] rounded-box bg-primary/10 px-3 py-2" : "break-words"}>
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="text-xs text-base-content/60">
+                                        <Time at={e.at} />
+                                    </span>
+                                    <span class="text-sm font-medium">{describe(e)}</span>
+                                    {operator && e.text && (
+                                        <Pill>{e.delivered ? "Delivered" : e.run === session.run && active ? "Pending" : "Saved"}</Pill>
+                                    )}
+                                </div>
+                                {e.text && (
+                                    <p class="mt-1 whitespace-pre-wrap break-all">
+                                        <bdi>{e.text}</bdi>
+                                    </p>
+                                )}
+                            </div>
+                        );
+                    })}
+                </div>
+                <textarea
+                    class="textarea w-full"
+                    aria-label="Research guidance"
+                    maxLength={500}
+                    placeholder="Try Playwright and focus on keyword search."
+                    value={text}
+                    disabled={busy}
+                    onInput={(event) => update(event.currentTarget.value)}
+                />
+                <p class="text-xs text-base-content/70">
+                    Use public instructions only. Keep credentials, links and private details out. Remember saves a preference for this skill.
+                </p>
+                <div class="flex gap-2 flex-wrap">
+                    <button
+                        type="button"
+                        class="btn btn-sm btn-primary"
+                        disabled={busy || (active && !text.trim())}
+                        onClick={() => submit(active ? "guide" : "resume")}
+                    >
+                        {active ? "Send guidance" : "Resume research"}
+                    </button>
+                    <button type="button" class="btn btn-sm" disabled={busy || !text.trim()} onClick={() => submit("remember")}>
+                        Remember
+                    </button>
+                    {active && (
+                        <button type="button" class="btn btn-sm btn-outline btn-error ml-auto" disabled={busy} onClick={() => submit("stop")}>
+                            Stop
+                        </button>
+                    )}
+                </div>
+            </div>
+        </section>
+    );
+}

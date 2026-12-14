@@ -332,6 +332,14 @@ export class MemoryStore {
         for (const id of messageIds) this.#run("UPDATE rawLog SET attended = 1 WHERE channel = ? AND messageId = ?", channel, id);
     }
 
+    /** Only for matching the provenance of older learning drafts. No chat contents leave the store. */
+    attendedReferences(account: string) {
+        return this.#all<{ channel: string; messageId: string }>(
+            "SELECT channel,messageId FROM rawLog WHERE userKey=? AND isSelf=0 AND attended=1",
+            account,
+        );
+    }
+
     recentAttended(channel: string, limit: number): ChatMessage[] {
         const rows = this.#all<LoggedRow>(
             "SELECT * FROM rawLog WHERE channel = ? AND attended = 1 ORDER BY sentAt DESC, rowid DESC LIMIT ?",

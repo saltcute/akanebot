@@ -4,10 +4,80 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { ManualClock } from "../src/lib/clock.ts";
+import { DecisionTrace } from "../src/lib/trace.ts";
 import { Catalog } from "../src/skills/catalog.ts";
+import { Conversations } from "../src/skills/conversations.ts";
 import { researchTopic, serveLearning } from "../src/skills/practice.ts";
 import { type LiveJob, origin, publicSession } from "../src/skills/sessions.ts";
 import { reportFixture } from "./fixtures.ts";
+
+it("carries remembered findings into a later job only in the original scope", () => {
+    const clock = new ManualClock();
+    const catalog = new Catalog(":memory:", clock);
+    const coordinator = new Conversations({ operators: ["cli:admin"], catalog, review: { install: true } }, new DecisionTrace(clock), () => {});
+    const s = catalog.sessions.create(origin("group", "cli:admin", "original"), "public_lookup", "artwork search", "Known technique");
+    expect(coordinator.control(s, "remember", "")).toBeTruthy();
+    const fresh = catalog.sessions.create(origin("group", "cli:admin", "later"), s.skill, s.topic);
+    expect(catalog.sessions.connect(fresh).context).toContain("Known technique");
+    const elsewhere = catalog.sessions.create(origin("other", "cli:admin", "later"), s.skill, s.topic);
+    expect(catalog.sessions.connect(elsewhere).context).not.toContain("Known technique");
+    catalog.forgetResearchSource("group", "original");
+    expect(catalog.sessions.get(fresh.id)).toBeUndefined();
+    catalog.close();
+});
+
+it("routes a late correction to a continuation before publishing the result", async () => {
+    const clock = new ManualClock();
+    const catalog = new Catalog(":memory:", clock);
+    const scope = origin("room", "cli:admin", "m1");
+    const inputs: string[] = [];
+    const coordinator = new Conversations(
+        {
+            operators: ["cli:admin"],
+            catalog,
+            review: {
+                install: true,
+                research: async (_, __, ___, key) => {
+                    if (!key) throw Error("Missing key");
+                    const live = catalog.sessions.connect(key);
+                    inputs.push(live.context);
+                    if (key.run === 1) {
+                        live.event("testing");
+                        catalog.sessions.add(key, "guide", "Check duplicate tags");
+                    }
+                    return { ...reportFixture, evidence: `Pass ${key.run}` };
+                },
+            },
+        },
+        new DecisionTrace(clock),
+        () => {},
+    );
+    await coordinator.start("public_lookup", "artwork search", scope, "operator", new AbortController().signal, () => true);
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1]).toContain("Check duplicate tags");
+    expect(inputs[1]).toContain("Pass 1");
+    expect(catalog.researchReports()[0]?.evidence).toBe("Pass 2");
+    expect(catalog.sessions.list()[0]).toMatchObject({ run: 2, state: "completed" });
+    catalog.close();
+});
+
+it("binds prior reports to verified references only, without sharing the draft across operators or rooms", () => {
+    const catalog = new Catalog(":memory:", new ManualClock());
+    const scope = origin("room", "cli:admin", "m1");
+    catalog.stageResearch("artwork search", reportFixture, "room", "m1", "cli:admin");
+    catalog.importResearchSessions((owner, source) => (owner === scope.owner && source === scope.source ? scope.room : undefined));
+    catalog.importResearchSessions();
+    expect(catalog.sessions.list(scope)).toHaveLength(1);
+    expect(catalog.sessions.list(origin("room", "cli:other", "other"))).toHaveLength(0);
+    const first = catalog.sessions.list(scope)[0];
+    if (!first) throw Error();
+    const run = catalog.sessions.add(first, "resume", "New method");
+    if (!run) throw Error();
+    expect(catalog.sessions.connect(run).context).toContain(reportFixture.mockTests);
+    const next = catalog.sessions.create(origin("room", "cli:second", "m2"), "public_lookup", "artwork search");
+    expect(catalog.sessions.connect(next).context).not.toContain(reportFixture.evidence);
+    catalog.close();
+});
 
 it("shares live guidance and typed progress across processes and resumes from durable findings", async () => {
     const root = mkdtempSync(join(tmpdir(), "akane-guidance-"));

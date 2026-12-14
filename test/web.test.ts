@@ -136,6 +136,49 @@ async function setup(options: { people?: People; configView?: () => unknown; lea
 }
 
 describe("web console access", () => {
+    it("offers authenticated research conversations and audits only the session and run IDs", async () => {
+        const catalog = new Catalog(":memory:", new ManualClock(100));
+        catalog.stageResearch("artwork search", { ...reportFixture, decision: "unresolved" }, CHANNEL, "input", "cli:alice");
+        const started = Promise.withResolvers<void>();
+        const done = Promise.withResolvers<typeof reportFixture>();
+        const learning: SourceLearning = {
+            operators: ["cli:alice"],
+            catalog,
+            review: {
+                install: true,
+                research: async (_, signal, __, key) => {
+                    if (!key) throw new Error("Missing session");
+                    catalog.sessions.connect(key).event("search");
+                    signal.addEventListener("abort", () => done.resolve(reportFixture));
+                    started.resolve();
+                    return done.promise;
+                },
+            },
+        };
+        const { runtime, call, json, post, trace } = await setup({ learning });
+        const path = "/api/learning/sessions";
+        expect((await call(path, {}, null)).status).toBe(401);
+        expect((await call(path, { method: "POST" }, null)).status).toBe(401);
+        const { sessions } = await json(path);
+        const { id, run } = sessions[0];
+        expect(sessions[0]).toMatchObject({ topic: "artwork search", state: "completed" });
+        expect(sessions[0]).not.toHaveProperty("owner");
+        const change = (body: unknown) => call(path, { method: "POST", body: JSON.stringify(body) });
+        expect((await change({ id, run, action: "resume", text: "secret token" })).status).toBe(400);
+        await post(path, { id, run, action: "resume", text: "Focus on tags" });
+        await started.promise;
+        expect((await change({ id, run, action: "stop" })).status).toBe(409);
+        await post(path, { id, run: 2, action: "guide", text: "Try Playwright" });
+        const updated = (await json(path)).sessions[0];
+        expect(updated.state).toBe("running");
+        expect(updated.entries.at(-1)).toMatchObject({ kind: "guide", text: "Try Playwright" });
+        await post(path, { id, run: 2, action: "stop" });
+        await runtime.whenIdle();
+        expect((await json(path)).sessions[0].state).toBe("stopped");
+        expect(JSON.stringify(trace.ofKind("control.web"))).not.toMatch(/Playwright|tags|artwork/);
+        expect(trace.ofKind("control.web")).toHaveLength(3);
+        catalog.close();
+    });
     it("approves only reviewed public lookups, checks the revision and audits each operator decision", async () => {
         const catalog = new Catalog(":memory:", new ManualClock());
         const id = catalog.stageResearch("repository statistics", lookupFixture, CHANNEL, "m1", "cli:alice");

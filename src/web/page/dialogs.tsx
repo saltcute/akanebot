@@ -3,6 +3,7 @@ import type { PersonImpact, TraceEvent } from "../api-types.ts";
 import { act, api, confirm, count, Events, forgotten, ModalTitle, showModal, tick, toast, useStore } from "./ui.tsx";
 
 const reasons = new Map<string, string>([
+    ["ambiguous_session", "Name the research task, or choose a conversation on the Learning tab."],
     ["lookup_unavailable", "No approved lookup matched this request, or this message was ineligible."],
     ["invalid_identifier", "The supplied public identifier does not fit this lookup."],
     ["public_lookup_failed", "The approved lookup failed."],
@@ -43,6 +44,8 @@ export function learningSummary(event: TraceEvent) {
     const reason = event.detail?.reason;
     if (typeof reason === "string") return reasons.get(reason) ?? reason;
     switch (event.kind) {
+        case "learning.control":
+            return "The operator's research instruction was accepted.";
         case "learning.considered":
             return "Waiting for Akane to read the message.";
         case "learning.checking":

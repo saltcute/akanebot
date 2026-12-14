@@ -5,7 +5,7 @@ import { z } from "zod";
 const guidance = z.strictObject({ id: z.number().int().positive(), text: z.string().min(1).max(500) });
 const packet = z.object({
     brief: z.string().max(500),
-    context: z.string().max(16000),
+    context: z.string().max(90000),
     instructions: z.array(guidance),
 });
 export type Packet = z.infer<typeof packet>;

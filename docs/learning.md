@@ -88,7 +88,27 @@ Jobs run one at a time in arrival order. The worker holds waiting jobs in memory
 
 The reply role assesses each eligible operator line separately, even when several arrive together. Quoted content, forwards, web pages, attachments and other speakers' lines stay out of that assessment. This can add a model call per line. Muted, opted-out, killed, shadow, edited and backlog messages cannot start learning.
 
-The socket accepts fixed image jobs and short public lookup subjects. For public lookups, the model suggests a generic English phrase such as “steam game prices”. The runtime filters it before it can go to Codex and public web search. Use public topics only. The filter cannot detect every private reference. Editing or removing the source or forgetting the requester drops the saved research draft. Information already sent cannot be recalled.
+The socket accepts fixed image jobs, short public lookup subjects and references to research sessions. For public lookups, the model suggests a generic English phrase such as “steam game prices”. The runtime filters it before it can go to Codex and public web search. Use public topics only. The filter cannot detect every private reference. Editing or removing a source or guidance message drops the associated conversation and its research draft. Forgetting the requester covers their linked accounts. Information already sent cannot be recalled.
+
+## Guide ongoing research
+
+Use the same operator account and chat where you started the task. Address Akane directly and put your instruction in your own message. If several jobs are in progress, name the subject. The Learning tab lets you choose a specific conversation.
+
+| What to say | What happens |
+| --- | --- |
+| “小茜，试试用 Playwright，只需要关键词搜索。” | Sends a public summary of the new method and constraints to the current job. |
+| “Akane, how's the Pixiv research going?” | Gives Akane the current state and tool activity for a short update. |
+| “Stop researching Pixiv.” | Cancels the queue entry or interrupts the active worker. |
+| “Try another approach on the Pixiv research.” | Continues with the earlier findings in a fresh workspace. |
+| “Remember to prefer keyword search for this skill.” | Saves a preference for future research on this topic by the same account in this chat. |
+
+In **Learning → Research conversation**, choose the task and enter a public instruction. **Send guidance** updates the current job. **Remember** also saves the instruction for future work. **Stop** cancels the current run. **Resume research** starts a new run and can take additional direction. These actions never post from the console into a chat.
+
+While Codex is running, the controller uses [active-turn steering](https://developers.openai.com/codex/app-server/) in the existing workspace. **Delivered** means Codex accepted the instruction. If guidance arrives during final validation, the worker can make a follow-up pass. The timeline reports tool starts, finishes and results without storing raw shell commands, credentials or model reasoning.
+
+Sessions live in the skills database. After completion, failure or restart, resuming uses the saved findings, previous guidance and the latest available draft from the same source. Temporary files and processes do not persist. A restarted service leaves interrupted work available to resume manually. Resuming uses Codex subscription quota. Replacing a report invalidates its previous tool approval.
+
+The signed-in console can manage all sessions. Chat controls are restricted to the originating chat and operator account, even when accounts are linked. Older reports can be matched to their original chat using the stored source reference. If it cannot be matched, use the console. Do not include links, credentials, personal details or private material in guidance.
 
 Learning never grants image upload permission. The main bot process never imports or executes generated code. Only the isolated workspace runs scripts.
 

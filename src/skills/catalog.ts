@@ -77,6 +77,20 @@ export class Catalog {
         this.sessions = new SessionStore(this.#db, clock);
     }
 
+    importResearchSessions(resolveRoom?: (owner: string, source: string) => string | undefined) {
+        for (const row of this.#db.prepare("SELECT topic,source,requester,report FROM research").all()) {
+            if (this.#db.prepare("SELECT 1 FROM learningSessions WHERE topic=? AND instr(body,?)>0").get(String(row.topic), String(row.source)))
+                continue;
+            const report = reportSchema.parse(JSON.parse(String(row.report)));
+            // A missing source leaves a pre-session report available only from the console.
+            this.sessions.create(
+                { room: resolveRoom?.(String(row.requester), String(row.source)) ?? "", owner: String(row.requester), source: String(row.source) },
+                "public_lookup",
+                String(row.topic),
+                [report.service, report.decision, report.evidence, report.unresolved].filter(Boolean).join(" · ").slice(0, 1800),
+            );
+        }
+    }
     hasResearch(topic: string) {
         return !!this.#db.prepare("SELECT 1 FROM research WHERE topic=?").get(publicTopicSchema.parse(topic));
     }
@@ -103,6 +117,7 @@ export class Catalog {
         const where = "id=? AND created=? AND topic=? AND source=? AND requester=? AND report=?";
         return {
             topic,
+            source: String(row.source),
             current: () => !!this.#db.prepare(`SELECT 1 FROM research WHERE ${where}`).get(...args),
             save: (report: Report) =>
                 this.#db
