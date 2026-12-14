@@ -107,7 +107,7 @@ import {
     timezoneNote,
 } from "./reply/prompt.ts";
 import { type ContextGroup, copiesExcerpt, RecentConversations } from "./reply/recent-context.ts";
-import { type Pacing, readingDelay, thinkingDelay, typingDelay } from "./reply/timing.ts";
+import { type Pacing, readingDelay, thinkingDelay, typingDelay, typingTime } from "./reply/timing.ts";
 import { changeBranch, checkoutState, commitToBranch, fastForward, stackChange } from "./skills/apply.ts";
 import { type ActiveSkill, type Catalog, evaluate, type ProviderAction, type SkillAction } from "./skills/catalog.ts";
 import type { Verification } from "./skills/change.ts";
@@ -1502,7 +1502,11 @@ export class Runtime {
                     const held = withheldNote(withheld);
                     const told = held ? { ...update, facts: { ...update.facts, pictures: held } } : update;
                     const said = saidAbout(channel, source, update.id);
-                    const text = await composeUpdate(this.#options.llm, this.#persona, told, source.text, lease.signal, pictures, said);
+                    const writingStart = clock.now();
+                    const text = await this.#typingWhile(
+                        channel,
+                        composeUpdate(this.#options.llm, this.#persona, told, source.text, lease.signal, pictures, said),
+                    );
                     if (!target() || lease.signal.aborted) return;
                     if (!text) {
                         trace.record("alert", {
@@ -1512,7 +1516,8 @@ export class Runtime {
                         });
                         return;
                     }
-                    if (pacing && !(await this.#type(channel, typingDelay(pacing, text, this.#pacingRng, true), lease.signal))) return;
+                    const typing = pacing && typingDelay(pacing, text, this.#pacingRng, true, clock.now() - writingStart);
+                    if (typing && !(await this.#type(channel, typing, lease.signal))) return;
                     if (!target() || lease.signal.aborted) return;
                     lease.setState("sending");
                     attempted = true;
@@ -1963,7 +1968,9 @@ export class Runtime {
                 signal: lease.signal,
             });
         };
-        let result = await write(pictures);
+        // She's typing while the reply is written and checked, and that time counts towards her typing it.
+        const writingStart = clock.now();
+        let result = await this.#typingWhile(channel, write(pictures));
         if (lostContext()) return;
         let sawPictures = pictures.length > 0;
         if (pictures.length > 0) {
@@ -1972,7 +1979,7 @@ export class Runtime {
             if (rejected && !lease.signal.aborted) {
                 // A picture may be what it choked on, such as a link that has expired. She answers from the descriptions and doesn't try those again.
                 perception.forgetSeenImages(pictures.map((picture) => picture.messageId));
-                result = await write([]);
+                result = await this.#typingWhile(channel, write([]));
                 if (lostContext()) return;
                 sawPictures = false;
             }
@@ -2039,16 +2046,19 @@ export class Runtime {
         // A picture on its own was already judged when it was picked. Words are judged once they're written, all of them or none,
         // on what they say, never on whether she should be talking.
         if (bursts.length > 0) {
-            const held = await this.#audit(
-                key,
-                messageId,
-                {
-                    kind,
-                    transcript: `${renderPeople(people)}${memories}${recent?.block ?? ""}${replyTranscript}`,
-                    draft: renderDraft(bursts, answered ? replyingTo : undefined, going?.description),
-                    context: { explicitAllowed: this.#everyoneAllowsExplicit(window) },
-                },
-                lease.signal,
+            const held = await this.#typingWhile(
+                channel,
+                this.#audit(
+                    key,
+                    messageId,
+                    {
+                        kind,
+                        transcript: `${renderPeople(people)}${memories}${recent?.block ?? ""}${replyTranscript}`,
+                        draft: renderDraft(bursts, answered ? replyingTo : undefined, going?.description),
+                        context: { explicitAllowed: this.#everyoneAllowsExplicit(window) },
+                    },
+                    lease.signal,
+                ),
             );
             if (held === undefined || lostContext()) return;
             if (held.length > 0) {
@@ -2059,17 +2069,26 @@ export class Runtime {
             }
         }
 
+        // Writing ran in place of reading, thinking and typing. Whatever of it went past the time to read and think is typing
+        // she's already done, and comes off her lines. Time spent before writing, like running a skill, isn't typing.
+        let typed = 0;
         if (pacing) {
             const chars = newMessages.reduce((total, message) => total + message.text.length, 0);
             const planned = readingDelay(pacing, chars) + thinkingDelay(pacing, features.difficulty, technical, this.#pacingRng);
-            if (!(await sleep(clock, planned - (clock.now() - attendStart), lease.signal))) return;
+            const elapsed = clock.now() - attendStart;
+            typed = Math.min(clock.now() - writingStart, Math.max(0, elapsed - planned));
+            if (!(await sleep(clock, planned - elapsed, lease.signal))) return;
         }
 
         // The model says which message it answered. Without that, only someone who spoke to her is a safe guess.
         const answering = chosen ? answered : decision.addressed ? asker : undefined;
         lease.setState("sending");
         for (const [index, { text, mention }] of resolveMentions(bursts, mentionablePeople(window)).entries()) {
-            if (pacing && !(await this.#type(channel, typingDelay(pacing, text, this.#pacingRng, index === 0), lease.signal))) return;
+            if (pacing) {
+                const delay = typingDelay(pacing, text, this.#pacingRng, index === 0, typed);
+                typed = Math.max(0, typed - typingTime(pacing, text));
+                if (!(await this.#type(channel, delay, lease.signal))) return;
+            }
             if (lostContext()) return;
             const overtakenBy = perception.newSince(seenSeq);
             if (overtakenBy.length >= ABANDON_AFTER_NEW_MESSAGES && !decision.addressed) {
@@ -2997,6 +3016,23 @@ export class Runtime {
     }
 
     /** Shows the typing indicator for the given time. Resolves false if attention was pulled away. */
+    /** Shows her typing while a reply is written, the way anyone writing one would be. Only when she's paced like a person. */
+    async #typingWhile<T>(channel: Channel, work: Promise<T>): Promise<T> {
+        if (!this.#options.pacing) return work;
+        const done = new AbortController();
+        void (async () => {
+            while (!done.signal.aborted) {
+                await this.guard.typing(channel.adapter, channel.ref);
+                await sleep(this.#options.clock, TYPING_REFRESH_MS, done.signal);
+            }
+        })();
+        try {
+            return await work;
+        } finally {
+            done.abort();
+        }
+    }
+
     async #type(channel: Channel, durationMs: number, signal: AbortSignal): Promise<boolean> {
         let remaining = durationMs;
         while (remaining > 0) {

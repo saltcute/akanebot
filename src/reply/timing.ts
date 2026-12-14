@@ -23,7 +23,16 @@ export function thinkingDelay(pacing: Pacing, difficulty: number, technical: boo
     return technical ? base + Math.max(1, difficulty) * pacing.thinkMsPerDifficulty : base;
 }
 
-export function typingDelay(pacing: Pacing, text: string, rng: Rng, isFirst: boolean): number {
+/** How long typing a line takes, without the pause before it. */
+export function typingTime(pacing: Pacing, text: string): number {
+    return Math.min(pacing.maxTypingMs, text.length * pacing.typingMsPerChar);
+}
+
+/**
+ * The pause before a line that isn't the first, then the time to type it. `alreadyTyped` is time she already spent writing it,
+ * while the model wrote the reply, which comes off the typing but never off the pause.
+ */
+export function typingDelay(pacing: Pacing, text: string, rng: Rng, isFirst: boolean, alreadyTyped = 0): number {
     const pause = isFirst ? 0 : rng.between(pacing.betweenBurstsMs[0], pacing.betweenBurstsMs[1]);
-    return pause + Math.min(pacing.maxTypingMs, text.length * pacing.typingMsPerChar);
+    return pause + Math.max(0, typingTime(pacing, text) - alreadyTyped);
 }

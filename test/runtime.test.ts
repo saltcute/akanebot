@@ -12,7 +12,7 @@ import { MemoryControlStore } from "../src/control/state.ts";
 import type { GateFeatures } from "../src/gate/features.ts";
 import type { ImageFetcher } from "../src/images/download.ts";
 import { type ImageLook, REFUSED_LOOK } from "../src/images/look.ts";
-import { ManualClock } from "../src/lib/clock.ts";
+import { ManualClock, sleep } from "../src/lib/clock.ts";
 import { CostMeter } from "../src/lib/cost.ts";
 import { Rng } from "../src/lib/rng.ts";
 import { DecisionTrace } from "../src/lib/trace.ts";
@@ -3725,6 +3725,61 @@ describe("living like a person", () => {
             adapter.say("alice", "hi");
             await clock.advance(30_000);
             expect(typed).toBeGreaterThan(0);
+        });
+
+        /** A model that takes `ms` of the test clock to answer. */
+        function slow(backend: FakeBackend, clock: ManualClock, ms: number) {
+            const answer = backend.generate.bind(backend);
+            backend.generate = async <T>(request: LlmRequest<T>) => {
+                await sleep(clock, ms);
+                return answer(request);
+            };
+        }
+        const long = "这是一个比较长的回复"; // 10 characters, 1.7 s to type
+
+        it("counts the time spent writing as typing, rather than typing it all again afterwards", async () => {
+            const { adapter, clock, reply } = await setup({ pacing, reply: () => long });
+            slow(reply, clock, 10_000);
+            adapter.say("alice", "hi");
+            // A second to settle, ten to write, and the typing was done meanwhile.
+            await clock.advance(11_200);
+            expect(adapter.sent.map((s) => s.text)).toEqual([long]);
+        });
+
+        it("still pauses between lines when writing took longer than typing them", async () => {
+            const { adapter, clock, reply } = await setup({ pacing, reply: () => JSON.stringify({ messages: ["一", "二"] }) });
+            slow(reply, clock, 10_000);
+            adapter.say("alice", "hi");
+            await clock.advance(11_200);
+            expect(adapter.sent.map((s) => s.text)).toEqual(["一"]);
+            await clock.advance(500);
+            expect(adapter.sent.map((s) => s.text)).toEqual(["一", "二"]);
+        });
+
+        it("doesn't count time spent before writing as typing", async () => {
+            const { adapter, clock, gate } = await setup({ pacing, reply: () => long });
+            slow(gate, clock, 10_000);
+            adapter.say("alice", "hi");
+            await clock.advance(12_000);
+            expect(adapter.sent).toEqual([]);
+            await clock.advance(1000);
+            expect(adapter.sent).toHaveLength(1);
+        });
+
+        it("shows the typing indicator while the reply is being written", async () => {
+            let typed = 0;
+            const { adapter, clock, reply } = await setup({ pacing });
+            slow(reply, clock, 20_000);
+            adapter.sendTyping = async () => {
+                typed++;
+            };
+            adapter.say("alice", "hi");
+            await clock.advance(2000);
+            expect(typed).toBe(1);
+            // Kept up while it takes, as when typing.
+            await clock.advance(16_000);
+            expect(typed).toBe(3);
+            expect(adapter.sent).toEqual([]);
         });
 
         it("abandons what it was going to say if it was only joining in and the chat moved on", async () => {
