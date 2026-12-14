@@ -168,7 +168,7 @@ describe("web console access", () => {
         expect(sessions[0]).toMatchObject({ topic: "artwork search", state: "completed" });
         expect(sessions[0]).not.toHaveProperty("owner");
         const change = (body: unknown) => call(path, { method: "POST", body: JSON.stringify(body) });
-        expect((await change({ id, run, action: "resume", text: "secret token" })).status).toBe(400);
+        expect((await change({ id, run, action: "resume", text: "Focus on tags\nand ratings" })).status).toBe(400);
         await post(path, { id, run, action: "resume", text: "Focus on tags" });
         await started.promise;
         expect((await change({ id, run, action: "stop" })).status).toBe(409);

@@ -337,7 +337,7 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
                     (action === "guide" && !text) ||
                     (text && !guidanceSchema.safeParse(text).success)
                 )
-                    throw new HttpError(400, "Use a short public instruction without credentials, account IDs or links.");
+                    throw new HttpError(400, "Write one line of 2 to 500 characters, or nothing to stop.");
                 if (!runtime.steerResearch({ id, run }, action, text))
                     throw new HttpError(409, "Research changed or is unavailable. Refresh and try again.");
             },

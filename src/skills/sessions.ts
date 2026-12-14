@@ -8,18 +8,14 @@ import { plainResult, type SkillStatus, type SkillTask, taskSchema, topicSchema 
 export function reference(...ids: string[]) {
     return createHash("sha256").update(JSON.stringify(ids)).digest("hex");
 }
-// Guidance goes to the worker as the operator wrote it, links included. Only things that look like secrets are refused.
+// Guidance goes to the worker as the operator wrote it, unscreened: keeping secrets and personal details out of it is the operator's call.
+// Only its shape is checked, since the worker's steering channel takes one line of at most 500 characters.
 export const guidanceSchema = z
     .string()
     .trim()
     .min(2)
     .max(500)
-    .refine(
-        (text) =>
-            !/[\p{Cc}\p{Cf}]|[\w.+-]+@[\w-]+\.[\w.]+|[A-Za-z\d_-]{32,}|\b(?:token|password|secret|api[ _-]?key|credential|bearer|cookie)s?\b/iu.test(
-                text,
-            ),
-    );
+    .refine((text) => !/[\p{Cc}\p{Cf}]/u.test(text));
 export const skillKinds = z.enum(["program", "change", "image_source", "anime_scene"]);
 export type SkillKind = z.infer<typeof skillKinds>;
 export const controlSchema = z.enum(["guide", "remember", "resume", "stop", "status"]);

@@ -2087,6 +2087,21 @@ describe("Runtime", () => {
                 catalog.close();
             }
         });
+        it("passes an operator's guidance on unscreened, even when it mentions keys or someone in the chat", async () => {
+            const guidance = "Use the API admin deployed from https://github.com/example/pixiv-web-api; admin can provide an API key";
+            const guide = { request: "guide", skill: "none", guidance, subject: "", interested: true };
+            const { adapter, settle, catalog, runtime, learning } = await school({}, { intent: () => JSON.stringify(guide) });
+            const s = catalog.sessions.create(origin("cli:group", "cli:admin", "first"), "program", "pixiv search", {
+                task: "Search Pixiv illustrations by keyword.",
+            });
+            catalog.sessions.finish(s, "completed", "Search works");
+            if (learning.review) learning.review.build = async () => reportFixture;
+            const id = adapter.say("admin", "@akane 看一下这个 repo，如果需要密钥我可以给你");
+            await settle();
+            expect(runtime.decisionsAbout(id).find((e) => e.kind === "learning.skipped")).toBeUndefined();
+            expect(runtime.researchSessions()[0]?.entries).toContainEqual(expect.objectContaining({ text: guidance }));
+            catalog.close();
+        });
         it("ties classifier failures and worker failures to the triggering message", async () => {
             for (const reason of ["learning_intent_failed", "learning_failed"]) {
                 const { adapter, settle, catalog, runtime, learning } = await school(
