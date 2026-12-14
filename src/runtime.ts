@@ -99,7 +99,7 @@ import { type Pacing, readingDelay, thinkingDelay, typingDelay } from "./reply/t
 import { changeBranch, checkoutState, commitToBranch, fastForward, stackChange } from "./skills/apply.ts";
 import { type ActiveSkill, type Catalog, evaluate, type ProviderAction, type SkillAction } from "./skills/catalog.ts";
 import type { Verification } from "./skills/change.ts";
-import { Lessons } from "./skills/lessons.ts";
+import { type LessonNote, Lessons } from "./skills/lessons.ts";
 import type { WorkerStatus } from "./skills/practice.ts";
 import { cropFor, selectScene } from "./skills/recipe.ts";
 import { acceptsInput, plainResult, type SkillOutput, skillOutputSchema } from "./skills/research.ts";
@@ -1847,7 +1847,7 @@ export class Runtime {
                 : []),
             ...(lesson
                 ? [
-                      `For message #${replyNumbers.get(lesson.id)} only. ${lesson.note} Stay in character. No image has been submitted for source lookup. Never discuss worker details, approvals or credentials.`,
+                      `For message #${replyNumbers.get(lesson.id)} only. ${this.#lessonNote(lesson)} Stay in character. No image has been submitted for source lookup. Never discuss worker details, approvals or credentials.`,
                   ]
                 : []),
             ...(searchAsked && !lookup && !source && !lesson && !skillRun
@@ -2335,6 +2335,14 @@ export class Runtime {
         if (!review?.run || !review.install || this.#shadowChannels.has(key)) return [];
         if (!newMessages.some((message) => !message.forwarded && !message.sender.isBot && this.#mayUseSkills(userKey(message)))) return [];
         return this.#options.learning?.catalog.activeSkills() ?? [];
+    }
+
+    /** A run she just started can fail before she replies. Then she says so, rather than that she's on it. */
+    #lessonNote(lesson: LessonNote): string {
+        const key = lesson.started ? lesson.session : undefined;
+        const s = key && this.#options.learning?.catalog.sessions.get(key.id);
+        if (!s || s.run !== key.run || (s.state !== "failed" && s.state !== "interrupted")) return lesson.note;
+        return "You started on this, but the attempt fell over at once, before it got anywhere, and you don't know why. Say so plainly. Don't claim you're working on it or that you'll follow up.";
     }
 
     /** Everything she can already do, so she doesn't set out to learn it again. */

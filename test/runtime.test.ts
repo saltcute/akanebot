@@ -1898,6 +1898,31 @@ describe("Runtime", () => {
             expect(JSON.stringify(events)).not.toMatch(/secret chat|Steam|steam game prices/);
             catalog.close();
         });
+        it("doesn't say she's on it when the run she started has already failed", async () => {
+            for (const how of ["start", "resume"]) {
+                const guide = { request: "guide", skill: "none", guidance: "Find out why it fails", subject: "", interested: true };
+                const { adapter, settle, catalog, learning, reply } = await school(
+                    {},
+                    how === "start" ? {} : { intent: () => JSON.stringify(guide) },
+                );
+                if (how === "resume") {
+                    const s = catalog.sessions.create(origin("cli:group", "cli:admin", "first"), "program", "steam game prices", {
+                        task: "Check Steam game prices.",
+                    });
+                    catalog.sessions.finish(s, "completed", "Regional prices available");
+                }
+                if (learning.review)
+                    learning.review.build = async () => {
+                        throw new Error("Cannot find module");
+                    };
+                adapter.say("admin", how === "start" ? text : "@akane 看一下为什么失败");
+                await settle();
+                const answer = reply.calls.at(-1)?.volatile;
+                expect(answer).toContain("fell over at once");
+                expect(answer).not.toMatch(/There's no result yet|another attempt/);
+                catalog.close();
+            }
+        });
         it("ties classifier failures and worker failures to the triggering message", async () => {
             for (const reason of ["learning_intent_failed", "learning_failed"]) {
                 const { adapter, settle, catalog, runtime, learning } = await school(

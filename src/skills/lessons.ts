@@ -90,6 +90,8 @@ export type LessonNote = {
     failed?: boolean;
     /** A learned skill to run for this line, and its input. */
     use?: { skill: number; input: string };
+    /** The note says she just started `session` on a run, which can still fail before she replies. */
+    started?: boolean;
 };
 
 // Track only live operator lines, before any link, picture or quotation is rendered into a transcript.
@@ -411,7 +413,7 @@ export class Lessons {
                             },
                         };
                 }
-                return { id: input.id, note, session: key };
+                return { id: input.id, note, session: key, ...(resumed ? { started: true } : {}) };
             }
             if (skill === "none") return skip("unsupported");
             if (!input.direct && request !== "teach") return skip("not_direct");
@@ -473,7 +475,7 @@ export class Lessons {
             );
             const opened = origin === "operator" && store.focused(ref);
             return {
-                ...(opened && opened.source === ref.source ? { session: { id: opened.id, run: opened.run } } : {}),
+                ...(opened && opened.source === ref.source ? { session: { id: opened.id, run: opened.run }, started: true } : {}),
                 ...note(
                     skill === "change"
                         ? "Doing this needs a change to how you yourself work, so you've started writing that change to your own code in the background, for the operator to review. There's no result yet, and even a finished change does nothing until they review it, apply it and restart you. Don't claim you've run anything or how close it is. You'll follow up here when you have news."
