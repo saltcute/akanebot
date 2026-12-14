@@ -3,7 +3,9 @@
 # Optional scene learning. Only a listed admin in their own disclosed private chat can use /akanebot do source with a still.
 # practice asks the local learning worker to train a missing recipe. traceMoe permits one image upload after recipe approval.
 # learning:
-#   operator: "discord:REPLACE_WITH_ADMIN_ID"
+#   operators:
+#     - "discord:REPLACE_WITH_DISCORD_ID"
+#     - "qq:REPLACE_WITH_QQ_ID"
 #   practice: false
 #   traceMoe: false
 

@@ -93,7 +93,7 @@ const runtime = new Runtime({
         ? {
               learning: {
                   catalog,
-                  operator: config.learning.operator,
+                  operators: config.learning.operators,
                   ...(config.learning.practice ? { practice } : {}),
                   ...(config.learning.traceMoe ? { match: traceMoe } : {}),
               },

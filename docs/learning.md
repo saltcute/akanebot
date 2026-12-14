@@ -50,14 +50,18 @@ Only the active recipe's numeric and enum fields and a fixed category go to Code
 
 ## Private chat
 
-Add the operator account to both `control.admins` and `control.privateChats` with disclosure enabled for that private chat. Set the following in your untracked config, replacing the placeholder with the actual account key. The operator must be that same account on the platform. Linked accounts do not inherit admin rights.
+List each account you want to use under `learning.operators`, `control.admins` and `control.privateChats`. Merge these entries into your existing config and replace the placeholders. Each private chat needs `disclosed: true` and effective `shadow: false` for live use. Granting admin rights also enables other admin commands on that account.
 
 ```yaml
 learning:
-    operator: "discord:REPLACE_WITH_ADMIN_ID"
+    operators:
+        - "discord:REPLACE_WITH_DISCORD_ID"
+        - "qq:REPLACE_WITH_QQ_ID"
     practice: true
     traceMoe: false
 ```
+
+The original `learning.operator` setting still works for one account. Use only one of the two spellings. Linking accounts under `people` shares person-level protections such as opt-out. It grants no additional access. Each account submits its own pictures in its own chat. All accounts share the approved recipe, the worker login and the daily limits.
 
 Restart after config changes. Each switch is independent.
 

@@ -298,7 +298,7 @@ const LINK_SHARE_PER_PERSON = 0.4;
 
 /** Wires adapters to perception, the body, the gate and the send guards. */
 export class Runtime {
-    #sourceGrant?: { channel: string; id: string; controller: AbortController; spent: boolean };
+    #sourceGrants = new Map<string, { id: string; controller: AbortController; spent: boolean }>();
     readonly body: BodyActor;
     readonly guard: SendGuard;
     readonly memory: MemorySystem;
@@ -420,8 +420,13 @@ export class Runtime {
         this.#inBackground(fingerprintSavedImages(this.memory.store).then(() => {}));
     }
 
+    #cancelSources() {
+        for (const grant of this.#sourceGrants.values()) grant.controller.abort();
+        this.#sourceGrants.clear();
+    }
+
     async stop(): Promise<void> {
-        this.#sourceGrant?.controller.abort();
+        this.#cancelSources();
         this.memory.stop();
         this.#routine?.stop();
         await Promise.all(this.#options.adapters.map((adapter) => adapter.stop()));
@@ -441,7 +446,8 @@ export class Runtime {
         const channel = this.#channel(message);
         const command = runCommand(message, { prefix: control.commandPrefix, admins: control.admins, state: this.#state });
         if (command.handled) {
-            if (this.#state.killed || (this.#state.isMuted(key) && this.#sourceGrant?.channel === key)) this.#sourceGrant?.controller.abort();
+            if (this.#state.killed) this.#cancelSources();
+            else if (this.#state.isMuted(key)) this.#sourceGrants.get(key)?.controller.abort();
             trace.record("control.command", { channel: key, messageId: message.messageId });
             if (command.bodyEffect === "stop") this.body.goAway(KILL_REASON);
             if (command.bodyEffect === "resume") this.body.comeBack(KILL_REASON);
@@ -474,7 +480,7 @@ export class Runtime {
         this.#options.trace.record("control.forced", { channel: key, messageId: message.messageId });
         this.#noticeRename(channel, message);
         const source =
-            this.#options.learning?.operator === userKey(message) &&
+            this.#options.learning?.operators.includes(userKey(message)) &&
             privatePartnerKey(key) === userKey(message) &&
             !message.sender.isBot &&
             !message.forwarded &&
@@ -484,8 +490,8 @@ export class Runtime {
             message.images?.length === 1 &&
             /^source\s*\[image\]$/.test(task);
         if (source) {
-            this.#sourceGrant?.controller.abort();
-            this.#sourceGrant = { channel: key, id: message.messageId, controller: new AbortController(), spent: false };
+            this.#sourceGrants.get(key)?.controller.abort();
+            this.#sourceGrants.set(key, { id: message.messageId, controller: new AbortController(), spent: false });
         }
         this.#admit(channel, {
             ...this.#withoutOptedOut(message),
@@ -525,7 +531,9 @@ export class Runtime {
     #forgetUser(user: string): number {
         const removed = this.memory.forgetUser(user);
         for (const account of this.#people.accountsOf(user)) {
-            if (account === this.#options.learning?.operator) this.#sourceGrant?.controller.abort();
+            for (const [key, grant] of this.#sourceGrants) {
+                if (privatePartnerKey(key) === account) grant.controller.abort();
+            }
             for (const channel of this.#channels.values()) {
                 channel.perception.purge((message) => userKey(message) === account || Boolean(message.groupEvent?.involves.includes(account)));
                 channel.perception.purgeReactionsBy(account);
@@ -740,7 +748,7 @@ export class Runtime {
     }
 
     muteConversation(key: string, minutes: number): void {
-        if (this.#sourceGrant?.channel === key) this.#sourceGrant.controller.abort();
+        this.#sourceGrants.get(key)?.controller.abort();
         const clamped = Math.min(minutes, MAX_MUTE_MINUTES);
         this.#state.mute(key, clamped * 60_000);
         this.#options.trace.record("control.web", { channel: key, detail: { action: "mute", minutes: clamped } });
@@ -766,7 +774,7 @@ export class Runtime {
     }
 
     kill(): void {
-        this.#sourceGrant?.controller.abort();
+        this.#cancelSources();
         this.#state.setKilled(true);
         this.body.goAway(KILL_REASON);
         this.#options.trace.record("control.web", { detail: { action: "kill" } });
@@ -819,7 +827,7 @@ export class Runtime {
      * The log stays, and what she already read still becomes memories as usual.
      */
     clearConversation(key: string): void {
-        if (this.#sourceGrant?.channel === key) this.#sourceGrant.controller.abort();
+        this.#sourceGrants.get(key)?.controller.abort();
         this.memory.store.clearWindow(key);
         this.#channels.get(key)?.perception.clear();
         this.#options.trace.record("control.web", { channel: key, detail: { action: "clear_context" } });
@@ -827,7 +835,8 @@ export class Runtime {
 
     /** Also drops what shows part of it: the preview above a reply, and the line saying it was pinned. */
     #unsee(channel: string, messageId: string): void {
-        if (this.#sourceGrant?.channel === channel && this.#sourceGrant.id === messageId) this.#sourceGrant.controller.abort();
+        const grant = this.#sourceGrants.get(channel);
+        if (grant?.id === messageId) grant.controller.abort();
         const perception = this.#channels.get(channel)?.perception;
         perception?.purge((message) => message.messageId === messageId || message.groupEvent?.quotes === messageId);
         perception?.purgeQuotesOf(messageId);
@@ -984,7 +993,8 @@ export class Runtime {
     /** Only rewrites a message she can already see, so it never wakes her and anyone opted out stays out. */
     #onRevised({ message, edited }: MessageRevision): void {
         const key = channelKey(message);
-        if (edited && this.#sourceGrant?.channel === key && this.#sourceGrant.id === message.messageId) this.#sourceGrant.controller.abort();
+        const grant = this.#sourceGrants.get(key);
+        if (edited && grant?.id === message.messageId) grant.controller.abort();
         const perception = this.#channels.get(key)?.perception;
         const current = perception?.window().find((candidate) => candidate.messageId === message.messageId);
         if (edited && !current && this.#allowedChannels.has(key)) this.memory.store.dropCapturesOfMessage(key, message.messageId);
@@ -1213,7 +1223,7 @@ export class Runtime {
         // Only a request made to her counts, as with pictures. Asked, she skips the curiosity roll, but not the cap or the privacy check.
         const searchAsked = features.asksToSearch && decision.addressed;
         const source = forced?.sourceRequest ? forced : undefined;
-        const grant = this.#sourceGrant;
+        const grant = this.#sourceGrants.get(key);
         const sourceValid = () =>
             !source ||
             (grant?.id === source.messageId &&
@@ -1806,11 +1816,12 @@ export class Runtime {
         current: () => boolean,
     ): Promise<{ note: string; valid: () => boolean } | undefined> {
         const { learning, clock, trace } = this.#options;
-        const grant = this.#sourceGrant;
+        const channel = channelKey(message);
+        const grant = this.#sourceGrants.get(channel);
         if (!learning || !grant || grant.spent || image.link || !current()) return;
         const fetched = await this.#fetched(message.platform, image);
         if (!fetched.inline || fetched.animated || !current()) return;
-        const fields = { channel: grant.channel, messageId: grant.id };
+        const fields = { channel, messageId: grant.id };
         const signal = AbortSignal.any([lease.signal, grant.controller.signal]);
         grant.spent = true;
         const deadline = new AbortController();

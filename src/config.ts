@@ -11,17 +11,20 @@ import { searchConfigSchema } from "./llm/search.ts";
 import { pacingSchema } from "./reply/timing.ts";
 
 const contextPoolSchema = z.union([contextPoolLabel, z.array(contextPoolLabel).min(1)]).optional();
+const learningAccount = z.string().regex(/^(discord|qq):[0-9]+$/);
+const learningSwitches = { practice: z.boolean().default(false), traceMoe: z.boolean().default(false) };
 
 export const appConfigSchema = z.strictObject({
     ...llmConfigSchema.shape,
     prices: pricesSchema,
     persona: z.string().min(1),
     learning: z
-        .strictObject({
-            operator: z.string().regex(/^(discord|qq):[0-9]+$/),
-            practice: z.boolean().default(false),
-            traceMoe: z.boolean().default(false),
-        })
+        .union([
+            z.strictObject({ operators: z.array(learningAccount).min(1), ...learningSwitches }),
+            z
+                .strictObject({ operator: learningAccount, ...learningSwitches })
+                .transform(({ operator, ...settings }) => ({ ...settings, operators: [operator] })),
+        ])
         .optional(),
     /** Reads and decides, but never posts anything. Applies to any group that doesn't set its own `shadow`. */
     shadow: z.boolean().default(true),

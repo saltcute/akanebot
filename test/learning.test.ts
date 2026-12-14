@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
+import { appConfigSchema } from "../src/config.ts";
 import { ManualClock } from "../src/lib/clock.ts";
 import { workerArgs } from "../src/llm/learning.ts";
 import { Catalog, evaluate } from "../src/skills/catalog.ts";
@@ -18,6 +19,15 @@ const proposal: Proposal = {
 };
 
 describe("learning jobs", () => {
+    it("accepts Discord and QQ operators together and preserves single-account configurations", () => {
+        const settings = appConfigSchema.shape.learning;
+        const operators = ["discord:123", "qq:123", "qq:456"];
+        expect(settings.parse({ operators, traceMoe: true })).toEqual({ operators, practice: false, traceMoe: true });
+        expect(settings.parse({ operator: "qq:123" })).toEqual({ operators: ["qq:123"], practice: false, traceMoe: false });
+        for (const invalid of [{ operators: [] }, { operators: ["qq:123", "123"] }, { operator: "qq:123", operators }]) {
+            expect(settings.safeParse(invalid).success).toBe(false);
+        }
+    });
     it("tests targeted corrections against the incumbent and never forwards free text", () => {
         const catalog = new Catalog(":memory:", new ManualClock());
         const original = { ...proposal, recipe: { ...proposal.recipe, crop: "never" as const } };

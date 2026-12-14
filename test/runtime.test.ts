@@ -191,7 +191,7 @@ describe("Runtime", () => {
             const catalog = new Catalog(":memory:", new ManualClock());
             const calls: string[] = [];
             const learning: SourceLearning = {
-                operator: "cli:admin",
+                operators: ["cli:admin"],
                 catalog,
                 practice: async (signal) => {
                     calls.push("practice");
@@ -218,6 +218,29 @@ describe("Runtime", () => {
             });
             return { ...env, learning, catalog, calls };
         }
+        it("keeps concurrent requests separate and checks both lists per linked account", async () => {
+            const accounts = ["admin", "second", "unlisted", "nonadmin"];
+            const { adapter, settle, learning, catalog, calls } = await sceneSetup({
+                people: new People([{ name: "operator", ids: accounts.map((id) => `cli:${id}`), note: "" }]),
+                control: {
+                    admins: ["cli:admin", "cli:second", "cli:unlisted"],
+                    groups: accounts.map((id) => ({ platform: "cli", channelId: `private:${id}`, disclosed: true })),
+                },
+            });
+            learning.operators = ["cli:admin", "cli:second", "cli:nonadmin"];
+            catalog.activate(catalog.stage(candidate));
+            adapter.say("admin", request, channelId);
+            adapter.say("second", request, "private:second");
+            await settle();
+            expect(calls).toHaveLength(2);
+            expect(adapter.sent.map((x) => x.channelId).sort()).toEqual([channelId, "private:second"]);
+            adapter.say("second", request, channelId);
+            adapter.say("unlisted", request, "private:unlisted");
+            adapter.say("nonadmin", request, "private:nonadmin");
+            await settle();
+            expect(calls).toHaveLength(2);
+            catalog.close();
+        });
         it("practices without uploading, then reuses only the approved method", async () => {
             const { adapter, reply, settle, catalog, calls, memoryStore, trace } = await sceneSetup({
                 gate: { asksToSearch: true, lookUp: "ignore" },
@@ -252,7 +275,7 @@ describe("Runtime", () => {
                     reason === "shadow",
                 );
                 catalog.activate(catalog.stage(candidate));
-                if (reason === "mismatch") learning.operator = "cli:other";
+                if (reason === "mismatch") learning.operators = ["cli:other"];
                 const text =
                     reason === "multiple"
                         ? `${request} [img:https://example.org/a]`

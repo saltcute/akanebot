@@ -138,7 +138,7 @@ A matching page may be a repost. Only credit an original creator when a checked 
 
 ### Upload and setup rules
 
-Start disabled. For the pilot, name one operator account in config and limit external lookup to its disclosed private chat. Require an explicit per-provider grant and one fresh still attached by that account to the lookup request. Reserve the exact task `source` in `/akanebot do source` for this opt-in. Check the authenticated admin account, task and attachment in code, independently of the gate. Natural-language questions can use visible clues and suggest the command. Group uploads would need a separate design for the poster's consent.
+Start disabled. List each operator account in config and limit external lookup to its own disclosed private chat. Require an explicit per-provider grant and one fresh still attached by that account to the lookup request. Reserve the exact task `source` in `/akanebot do source` for this opt-in. Check the authenticated admin account, task and attachment in code, independently of the gate. Natural-language questions can use visible clues and suggest the command. Group uploads would need a separate design for the poster's consent.
 
 [`seenImage`](../src/reply/pictures.ts) means she looked. A [vision assessment](../src/images/look.ts) can still mark it sensitive. Require a successful assessment of that same image with both sensitive and explicit flags clear, verified still bytes and a live message. Fail closed for unknowns, multiple images, forwards, quotes, backlog, picker links and animations. Send one resized, metadata-stripped copy through a fixed provider endpoint. Never send a platform URL, chat text or identity. Shadow mode uses fakes for these tools.
 

@@ -5,7 +5,7 @@ import type { Catalog } from "./catalog.ts";
 import type { Proposal, Scene } from "./recipe.ts";
 
 export type SourceLearning = {
-    operator: string;
+    operators: readonly string[];
     catalog: Pick<Catalog, "active" | "stage">;
     practice?: (signal: AbortSignal) => Promise<Proposal>;
     match?: SceneMatcher;
