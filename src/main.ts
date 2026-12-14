@@ -21,7 +21,7 @@ import { loadPersona } from "./persona/loader.ts";
 import { watchPersona } from "./persona/watch.ts";
 import { Runtime } from "./runtime.ts";
 import { Catalog, SKILL_PATH } from "./skills/catalog.ts";
-import { discover, practice, workerStatus } from "./skills/practice.ts";
+import { discover, practice, researchTopic, workerStatus } from "./skills/practice.ts";
 import { createUpload } from "./skills/provider.ts";
 import { traceMoe } from "./skills/scene.ts";
 import { createConfigView } from "./web/config-view.ts";
@@ -105,7 +105,9 @@ const runtime = new Runtime({
                       ? {
                             review: {
                                 install: permissions.installTools === "approval",
-                                ...(permissions.research === "automatic" && permissions.createSkills === "automatic" ? { discover } : {}),
+                                ...(permissions.research === "automatic" && permissions.createSkills === "automatic"
+                                    ? { discover, research: researchTopic }
+                                    : {}),
                                 ...(permissions.externalUploads === "approval"
                                     ? { upload: createUpload({ blockedHosts: config.links.blockedHosts }) }
                                     : {}),

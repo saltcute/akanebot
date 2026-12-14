@@ -22,7 +22,10 @@ const DEFAULT_MUTE_MINUTES = 60;
 export const MAX_MUTE_MINUTES = 10_080;
 
 /** Identity comes from the platform's sender ID. Display names are never trusted here. */
-export function runCommand(message: ChatMessage, options: { prefix: string; admins: readonly string[]; state: ControlState }): CommandResult {
+export function runCommand(
+    message: ChatMessage,
+    options: { prefix: string; admins: readonly string[]; state: ControlState; learningOperators?: readonly string[] | undefined },
+): CommandResult {
     const [prefix, command, argument] = message.text.trim().split(/\s+/);
     if (prefix !== options.prefix) return { handled: false };
     const { state } = options;
@@ -62,8 +65,14 @@ export function runCommand(message: ChatMessage, options: { prefix: string; admi
         case "unmute":
             state.unmute(channel);
             return { handled: true, urgent: true, ack: "[akanebot] Unmuted here." };
+        case "learn":
         case "do": {
             const task = message.text.trim().slice(options.prefix.length).trimStart().slice(command.length).trim();
+            if (command === "learn") {
+                if (!options.learningOperators?.includes(user)) return { handled: true, urgent: false };
+                if (!task) return { handled: true, urgent: true, ack: `[akanebot] Usage: ${options.prefix} learn <skill>` };
+                return { handled: true, urgent: false, force: `learn ${task}` };
+            }
             if (!task) return { handled: true, urgent: true, ack: `[akanebot] Usage: ${options.prefix} do <what she should do>` };
             return { handled: true, urgent: false, force: task };
         }

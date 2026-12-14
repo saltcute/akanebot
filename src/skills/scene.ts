@@ -5,12 +5,14 @@ import type { Catalog } from "./catalog.ts";
 import type { Discovery } from "./discovery.ts";
 import type { Upload } from "./provider.ts";
 import type { Proposal, Scene } from "./recipe.ts";
+import type { Report } from "./research.ts";
 
 export type SourceLearning = {
     operators: readonly string[];
     catalog: Catalog;
     review?: {
         discover?: (signal: AbortSignal) => Promise<Discovery>;
+        research?: (topic: string, signal: AbortSignal) => Promise<Report>;
         install: boolean;
         upload?: Upload;
     };

@@ -1,5 +1,18 @@
 import type { GateFeatures } from "../src/gate/features.ts";
 import type { Persona } from "../src/persona/schema.ts";
+import type { Report } from "../src/skills/research.ts";
+export const reportFixture: Report = {
+    service: "Public index",
+    decision: "candidate",
+    sources: ["https://example.com/docs"],
+    evidence: "Generic result",
+    requiredAccess: "none",
+    dataSent: "query",
+    costAndRetention: "unknown",
+    unresolved: "quota",
+    connector: "example",
+    mockTests: "test",
+};
 
 export const providerFixture = {
     service: "Test index",

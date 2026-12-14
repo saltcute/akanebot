@@ -1,6 +1,7 @@
 # Copy to config.yaml to customize. config.yaml is ignored by git.
 # Secrets stay in .env; this file only names models and limits.
-# Optional scene learning. Only a listed admin in their own disclosed private chat can use /akanebot do source with a still.
+# Listed operators who are also admins can ask Akane to learn in any disclosed live group or their listed private chat.
+# Only /akanebot do source in their own private chat can authorize a still for upload.
 # Approve individual services and uploads in the Learning tab. See docs/learning.md.
 # learning:
 #   enabled: true

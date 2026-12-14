@@ -10,12 +10,12 @@ import { appConfigSchema } from "../src/config.ts";
 import { ManualClock } from "../src/lib/clock.ts";
 import { workerArgs } from "../src/llm/learning.ts";
 import { Catalog, evaluate } from "../src/skills/catalog.ts";
-import { discover, practice, serveLearning, workerStatus } from "../src/skills/practice.ts";
+import { discover, practice, researchTopic, serveLearning, workerStatus } from "../src/skills/practice.ts";
 import { createUpload, credentialName, possibleTitle, validateDiscovery } from "../src/skills/provider.ts";
 import { improvementPrompt, type Proposal } from "../src/skills/recipe.ts";
 import { reportSchema, researchPrompt } from "../src/skills/research.ts";
 import { blackBorders, sceneMatches, traceMoe } from "../src/skills/scene.ts";
-import { providerFixture } from "./fixtures.ts";
+import { providerFixture, reportFixture } from "./fixtures.ts";
 
 const proposal: Proposal = {
     recipe: { tool: "scene_match", crop: "black_borders", minimum: 90, margin: 4 },
@@ -23,6 +23,50 @@ const proposal: Proposal = {
 };
 
 describe("learning jobs", () => {
+    it("sends a bounded public subject through the socket and shares the daily allowance with scene jobs", async () => {
+        const root = mkdtempSync(join(tmpdir(), "akane-research-"));
+        const path = join(root, "worker.sock");
+        const clock = new ManualClock();
+        const catalog = new Catalog(":memory:", clock);
+        const briefs: string[] = [];
+        const server = serveLearning(
+            path,
+            catalog,
+            clock,
+            async () => proposal,
+            undefined,
+            async (_clock, _signal, brief) => {
+                briefs.push(brief);
+                return reportFixture;
+            },
+        );
+        await once(server, "listening");
+        try {
+            const signal = new AbortController().signal;
+            for (const topic of [
+                "my private email",
+                "track people",
+                "steam price\nsecret",
+                "@Bob price",
+                "secret key",
+                "123456",
+                "https://example.com/",
+            ]) {
+                expect(() => researchTopic(topic, signal, path)).toThrow();
+            }
+            expect(catalog.practiceAvailable()).toBe(true);
+            expect(await researchTopic("Steam game prices", signal, path)).toEqual(reportFixture);
+            expect(briefs).toHaveLength(1);
+            expect(briefs[0]).toContain("steam game prices");
+            expect((await workerStatus(clock, path))?.last).toMatchObject({ kind: "research", result: "completed" });
+            await expect(practice(signal, path)).rejects.toThrow();
+        } finally {
+            server.close();
+            server.closeAllConnections();
+            catalog.close();
+            rmSync(root, { recursive: true });
+        }
+    });
     it("reports socket health, running jobs and failures without consuming a run or disclosing job data", async () => {
         const root = mkdtempSync(join(tmpdir(), "akane-health-"));
         const path = join(root, "worker.sock");

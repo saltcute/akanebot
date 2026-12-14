@@ -6,10 +6,11 @@ import type { Catalog } from "./catalog.ts";
 import type { Discovery } from "./discovery.ts";
 import { validateDiscovery } from "./provider.ts";
 import { type Proposal, proposalSchema } from "./recipe.ts";
+import { publicTopicSchema, type Report, reportSchema } from "./research.ts";
 
 export type Train = (clock: Clock, signal: AbortSignal) => Promise<Proposal>;
 export const LEARNING_SOCKET = "data/learn.sock";
-const jobInfo = z.strictObject({ kind: z.enum(["discovery", "training"]), startedAt: z.number().int() });
+const jobInfo = z.strictObject({ kind: z.enum(["discovery", "training", "research"]), startedAt: z.number().int() });
 const statusSchema = z.strictObject({
     startedAt: z.number().int(),
     available: z.boolean(),
@@ -31,21 +32,24 @@ export async function workerStatus(clock: Clock, socketPath = LEARNING_SOCKET): 
     }
 }
 
-// Only a fixed job can cross this boundary. There is no parameter for chat text, images or commands.
+// The worker accepts fixed jobs and short public subjects. It never accepts a transcript, file or shell command.
+export function researchTopic(topic: string, signal: AbortSignal, socketPath = LEARNING_SOCKET) {
+    return callWorker("/research", signal, socketPath, publicTopicSchema.parse(topic)).then((value) => reportSchema.parse(value));
+}
 export function practice(signal: AbortSignal, socketPath = LEARNING_SOCKET) {
     return callWorker("/scene", signal, socketPath).then((value) => proposalSchema.parse(value));
 }
 export function discover(signal: AbortSignal, socketPath = LEARNING_SOCKET) {
     return callWorker("/discover", signal, socketPath).then(validateDiscovery);
 }
-function callWorker(path: "/status" | "/scene" | "/discover", signal: AbortSignal, socketPath: string) {
+function callWorker(path: "/status" | "/scene" | "/discover" | "/research", signal: AbortSignal, socketPath: string, topic?: string) {
     return new Promise<unknown>((resolve, reject) => {
         const req = request({ socketPath, method: path === "/status" ? "GET" : "POST", path, signal }, (response) => {
             let data = "";
             response.setEncoding("utf8");
             response.on("data", (chunk) => {
                 data += chunk;
-                if (data.length > 16000) response.destroy(new Error("Invalid learning report"));
+                if (data.length > (path === "/research" ? 80000 : 16000)) response.destroy(new Error("Invalid learning report"));
             });
             response.on("error", reject);
             response.on("end", () => {
@@ -58,7 +62,7 @@ function callWorker(path: "/status" | "/scene" | "/discover", signal: AbortSigna
             });
         });
         req.on("error", reject);
-        req.end();
+        req.end(topic);
     });
 }
 
@@ -68,6 +72,7 @@ export function serveLearning(
     clock: Clock,
     train: Train,
     discoverJob?: (clock: Clock, signal: AbortSignal) => Promise<Discovery>,
+    researchJob?: (clock: Clock, signal: AbortSignal, brief: string) => Promise<Report>,
 ) {
     const startedAt = clock.now();
     let current: WorkerStatus["current"] = null;
@@ -82,9 +87,25 @@ export function serveLearning(
             }
             return;
         }
-        if (req.method !== "POST" || (req.url !== "/scene" && !(req.url === "/discover" && discoverJob))) {
+        if (
+            req.method !== "POST" ||
+            (req.url !== "/scene" && !(req.url === "/discover" && discoverJob) && !(req.url === "/research" && researchJob))
+        ) {
             res.writeHead(404).end();
             return;
+        }
+        let topic = "";
+        if (req.url === "/research") {
+            try {
+                for await (const part of req) {
+                    topic += part;
+                    if (topic.length > 140) throw new Error("Invalid subject");
+                }
+                topic = publicTopicSchema.parse(topic);
+            } catch {
+                res.writeHead(400).end();
+                return;
+            }
         }
         if (current) {
             res.writeHead(429).end();
@@ -97,11 +118,19 @@ export function serveLearning(
                 res.writeHead(429).end();
                 return;
             }
-            current = { kind: req.url === "/discover" ? "discovery" : "training", startedAt: clock.now() };
+            current = { kind: topic ? "research" : req.url === "/discover" ? "discovery" : "training", startedAt: clock.now() };
             const proposal =
-                req.url === "/discover" && discoverJob
-                    ? validateDiscovery(await discoverJob(clock, job.signal))
-                    : proposalSchema.parse(await train(clock, job.signal));
+                topic && researchJob
+                    ? reportSchema.parse(
+                          await researchJob(
+                              clock,
+                              job.signal,
+                              `Read-only public information lookup for ${topic}. Research only the reusable method. Do not look up specific people or take actions.`,
+                          ),
+                      )
+                    : req.url === "/discover" && discoverJob
+                      ? validateDiscovery(await discoverJob(clock, job.signal))
+                      : proposalSchema.parse(await train(clock, job.signal));
             job.signal.throwIfAborted();
             last = { ...current, finishedAt: clock.now(), result: "completed" };
             res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(proposal));

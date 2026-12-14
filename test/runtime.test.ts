@@ -24,12 +24,14 @@ import type { Persona } from "../src/persona/schema.ts";
 import { type Pacing, pacingSchema } from "../src/reply/timing.ts";
 import { type ControlOptions, Runtime } from "../src/runtime.ts";
 import { Catalog } from "../src/skills/catalog.ts";
+import { intentSchema } from "../src/skills/lessons.ts";
 import type { SourceLearning } from "../src/skills/scene.ts";
-import { features, PERSONA, providerFixture } from "./fixtures.ts";
+import { features, PERSONA, providerFixture, reportFixture } from "./fixtures.ts";
 
 const USAGE: Usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
 
 type Setup = {
+    intent?: FakeResponder;
     learning?: SourceLearning;
     people?: People;
     reply?: FakeResponder;
@@ -104,7 +106,11 @@ async function setup(options: Setup) {
     const vision = new FakeBackend(asLook(options.vision ?? (() => "一只橘猫")));
     const consolidateBackend = new FakeBackend(() => JSON.stringify({ replaced: [] }));
     const memoryStore = options.memoryStore ?? new MemoryStore(":memory:");
-    const reply = new FakeBackend(asMessages(options.reply ?? (() => "哈哈")), options.replyIsBlind ? { vision: false } : {});
+    const respond = asMessages(options.reply ?? (() => "哈哈"));
+    const reply = new FakeBackend(
+        (req) => (req.schema === intentSchema && options.intent ? options.intent(req) : respond(req)),
+        options.replyIsBlind ? { vision: false } : {},
+    );
     const technical = new FakeBackend(asMessages(options.technical ?? (() => "技术回复")));
     const explicit = new FakeBackend(asMessages(() => "explicit reply"));
     const cost = new CostMeter({ clock, prices: { m: { input: 1_000_000, cachedInput: 0, output: 0 } }, dailyBudgetUsd: options.budget ?? 1000 });
@@ -180,6 +186,159 @@ async function setup(options: Setup) {
 }
 
 describe("Runtime", () => {
+    describe("natural language learning", () => {
+        const groups = ["group", "other", "private:admin", "shadow"].map((channelId) => ({
+            platform: "cli" as const,
+            channelId,
+            disclosed: true,
+            shadow: channelId === "shadow",
+        }));
+        const text = "@akane 能不能学一下怎么查 Steam 游戏价格";
+        const intent = { request: "teach", skill: "public_lookup", subject: "steam game prices", interested: true };
+        async function school(override: Partial<typeof intent> = {}, options: Setup = {}) {
+            const catalog = new Catalog(":memory:", new ManualClock());
+            const topics: string[] = [];
+            const learning: SourceLearning = {
+                operators: ["cli:admin", "cli:noadmin"],
+                catalog,
+                review: {
+                    install: true,
+                    discover: async () => {
+                        topics.push("discover");
+                        return providerFixture;
+                    },
+                    research: async (topic) => {
+                        topics.push(topic);
+                        return reportFixture;
+                    },
+                    upload: async () => {
+                        topics.push("upload");
+                        return "Unexpected";
+                    },
+                },
+                practice: async () => {
+                    topics.push("practice");
+                    return { recipe: { tool: "scene_match", crop: "never", minimum: 90, margin: 4 }, rationale: "test" };
+                },
+            };
+            const env = await setup({
+                control: { groups, admins: ["cli:admin", "cli:otheradmin"] },
+                learning,
+                captureReplies: true,
+                intent: () => JSON.stringify({ ...intent, ...override }),
+                ...options,
+            });
+            return { ...env, topics, learning, catalog };
+        }
+        it.each(["group", "other", "private:admin"])("allows the operator to teach without a command in %s", async (channel) => {
+            const { adapter, settle, topics, reply, catalog, memoryStore, runtime } = await school();
+            adapter.say("admin", text, channel);
+            await settle();
+            expect(topics).toEqual(["steam game prices"]);
+            expect(reply.calls[0]?.transcript).toContain("Steam");
+            expect(runtime.learningReview()?.reports[0]).toMatchObject({ topic: "steam game prices", service: "Public index" });
+            expect(memoryStore.replyCaptures()).toHaveLength(0);
+            adapter.say("admin", text, channel);
+            await settle();
+            expect(topics).toHaveLength(1);
+            catalog.close();
+        });
+        it("isolates the authenticated line from other speakers, images and quoted content", async () => {
+            const { adapter, settle, topics, reply, catalog } = await school({ skill: "image_source", request: "missing", subject: "" });
+            adapter.say("admin", "@akane who drew this? [img:https://example.com/p.png]");
+            adapter.say("guest", "@akane secret other request");
+            await settle();
+            expect(reply.calls[0]?.transcript).toBe(JSON.stringify({ line: "@akane who drew this?" }));
+            expect(reply.calls[0]?.images).toBeUndefined();
+            expect(topics).toEqual(["discover"]);
+            expect(catalog.selected()).toBeUndefined();
+            catalog.close();
+        });
+        it("accepts direct teaching without a mention and the explicit override without forcing uploads", async () => {
+            const { adapter, settle, topics, catalog } = await school({ skill: "anime_scene", subject: "", interested: false });
+            adapter.say("admin", "learn to recognize anime scenes");
+            await settle();
+            expect(topics).toEqual(["practice"]);
+            expect(catalog.active()).toBeUndefined();
+            adapter.say("admin", "/akanebot learn to recognize anime scenes");
+            await settle();
+            expect(topics).toEqual(["practice"]);
+            catalog.close();
+        });
+        it.each([
+            "guest",
+            "otheradmin",
+            "noadmin",
+            "shadow",
+            "elsewhere",
+            "edited",
+            "quoted",
+            "forward",
+            "muted",
+            "killed",
+            "optedout",
+            "explicit",
+            "budget",
+            "disabled",
+        ])("prevents %s from starting learning", async (why) => {
+            const { adapter, settle, topics, learning, catalog } = await school({}, { gate: { isExplicit: why === "explicit" } });
+            if (why === "muted") adapter.say("admin", "/akanebot mute");
+            if (why === "killed") adapter.say("admin", "/akanebot kill");
+            if (why === "optedout") adapter.say("admin", "/akanebot opt-out");
+            if (why === "budget") catalog.reservePractice();
+            if (why === "disabled") learning.review = { install: false };
+            const id = adapter.say(
+                ["guest", "otheradmin", "noadmin"].includes(why) ? why : "admin",
+                why === "elsewhere" ? "@alice learn to check prices" : text,
+                why === "shadow" ? "shadow" : "group",
+                why === "quoted" ? { by: "guest", byUser: "cli:guest", messageId: "abc", text, isSelf: false } : undefined,
+                why === "forward" ? [{ text }] : undefined,
+            );
+            if (why === "edited") adapter.revise(id, "changed");
+            await settle();
+            expect(topics).toEqual([]);
+            catalog.close();
+        });
+        it.each([
+            { request: "none" },
+            { request: "missing", interested: false },
+            { subject: "https://example.com" },
+            { subject: "admin private data" },
+            { subject: "admin game prices" },
+        ])("rejects unsuitable intent %j", async (override) => {
+            const { adapter, settle, topics, catalog } = await school(override);
+            adapter.say("admin", text);
+            await settle();
+            expect(topics).toEqual([]);
+            catalog.close();
+        });
+        it.each(["delete", "edit", "forget"])("removes reports on %s", async (why) => {
+            const { adapter, settle, runtime, catalog } = await school();
+            const id = adapter.say("admin", text);
+            await settle();
+            expect(catalog.researchReports()).toHaveLength(1);
+            if (why === "delete") adapter.remove([id]);
+            if (why === "edit") adapter.revise(id, "changed");
+            if (why === "forget") runtime.forgetPerson("cli:admin");
+            expect(catalog.researchReports()).toEqual([]);
+            catalog.close();
+        });
+        it("aborts ongoing research and discards a withdrawn result", async () => {
+            const { adapter, settle, learning, catalog } = await school();
+            let cancelled = false;
+            const id = adapter.say("admin", text);
+            if (learning.review)
+                learning.review.research = async (_, signal) => {
+                    adapter.remove([id]);
+                    cancelled = signal.aborted;
+                    return reportFixture;
+                };
+            await settle();
+            expect(cancelled).toBe(true);
+            expect(catalog.researchReports()).toHaveLength(0);
+            catalog.close();
+        });
+    });
     describe("private scene learning", () => {
         const channelId = "private:admin";
         const request = "/akanebot do source [img:https://cdn.example/still.png]";

@@ -93,6 +93,7 @@ import {
 import { type ContextGroup, copiesExcerpt, RecentConversations } from "./reply/recent-context.ts";
 import { type Pacing, readingDelay, thinkingDelay, typingDelay } from "./reply/timing.ts";
 import { evaluate, type ProviderAction } from "./skills/catalog.ts";
+import { Lessons } from "./skills/lessons.ts";
 import type { WorkerStatus } from "./skills/practice.ts";
 import { cropFor, selectScene } from "./skills/recipe.ts";
 import { blackBorders, type SourceLearning } from "./skills/scene.ts";
@@ -301,6 +302,7 @@ const LINK_SHARE_PER_PERSON = 0.4;
 
 /** Wires adapters to perception, the body, the gate and the send guards. */
 export class Runtime {
+    #lessons?: Lessons;
     #sourceGrants = new Map<string, { id: string; controller: AbortController; spent: boolean }>();
     readonly body: BodyActor;
     readonly guard: SendGuard;
@@ -332,6 +334,13 @@ export class Runtime {
 
     constructor(options: RuntimeOptions) {
         this.#options = options;
+        if (options.learning?.review?.research)
+            this.#lessons = new Lessons({
+                learning: options.learning,
+                llm: options.llm,
+                trace: options.trace,
+                background: (work) => this.#inBackground(work),
+            });
         this.#adapters = new Map(options.adapters.map((adapter) => [adapter.platform, adapter]));
         this.#gateRng = options.rng.fork("gate");
         this.#competenceRng = options.rng.fork("competence");
@@ -429,6 +438,7 @@ export class Runtime {
     }
 
     async stop(): Promise<void> {
+        this.#lessons?.cancel();
         this.#cancelSources();
         this.memory.stop();
         this.#routine?.stop();
@@ -447,10 +457,20 @@ export class Runtime {
         if (observation !== "new") return;
 
         const channel = this.#channel(message);
-        const command = runCommand(message, { prefix: control.commandPrefix, admins: control.admins, state: this.#state });
+        const command = runCommand(message, {
+            prefix: control.commandPrefix,
+            admins: control.admins,
+            state: this.#state,
+            learningOperators: this.#lessons ? this.#options.learning?.operators : undefined,
+        });
         if (command.handled) {
-            if (this.#state.killed) this.#cancelSources();
-            else if (this.#state.isMuted(key)) this.#sourceGrants.get(key)?.controller.abort();
+            if (this.#state.killed) {
+                this.#cancelSources();
+                this.#lessons?.cancel();
+            } else if (this.#state.isMuted(key)) {
+                this.#sourceGrants.get(key)?.controller.abort();
+                this.#lessons?.cancel(key);
+            }
             trace.record("control.command", { channel: key, messageId: message.messageId });
             if (command.bodyEffect === "stop") this.body.goAway(KILL_REASON);
             if (command.bodyEffect === "resume") this.body.comeBack(KILL_REASON);
@@ -534,6 +554,8 @@ export class Runtime {
     #forgetUser(user: string): number {
         const removed = this.memory.forgetUser(user);
         for (const account of this.#people.accountsOf(user)) {
+            this.#lessons?.cancel(undefined, undefined, account);
+            this.#options.learning?.catalog.forgetResearchAccount(account);
             for (const [key, grant] of this.#sourceGrants) {
                 if (privatePartnerKey(key) === account) grant.controller.abort();
             }
@@ -751,6 +773,7 @@ export class Runtime {
     }
 
     muteConversation(key: string, minutes: number): void {
+        this.#lessons?.cancel(key);
         this.#sourceGrants.get(key)?.controller.abort();
         const clamped = Math.min(minutes, MAX_MUTE_MINUTES);
         this.#state.mute(key, clamped * 60_000);
@@ -777,6 +800,7 @@ export class Runtime {
     }
 
     kill(): void {
+        this.#lessons?.cancel();
         this.#cancelSources();
         this.#state.setKilled(true);
         this.body.goAway(KILL_REASON);
@@ -808,6 +832,7 @@ export class Runtime {
             install: review.install,
             uploads: Boolean(review.upload),
             automatic: Boolean(review.discover),
+            reports: catalog.researchReports(),
             providers: catalog.providers(),
             recipes: catalog.list().map((row) => ({ ...row, ...evaluate(row.recipe) })),
         };
@@ -869,6 +894,7 @@ export class Runtime {
      * The log stays, and what she already read still becomes memories as usual.
      */
     clearConversation(key: string): void {
+        this.#lessons?.cancel(key);
         this.#sourceGrants.get(key)?.controller.abort();
         this.memory.store.clearWindow(key);
         this.#channels.get(key)?.perception.clear();
@@ -877,6 +903,8 @@ export class Runtime {
 
     /** Also drops what shows part of it: the preview above a reply, and the line saying it was pinned. */
     #unsee(channel: string, messageId: string): void {
+        this.#lessons?.cancel(channel, messageId);
+        this.#options.learning?.catalog.forgetResearchSource(channel, messageId);
         const grant = this.#sourceGrants.get(channel);
         if (grant?.id === messageId) grant.controller.abort();
         const perception = this.#channels.get(channel)?.perception;
@@ -976,6 +1004,10 @@ export class Runtime {
         if (muted) channel.perception.recordOverheard(message);
         else {
             channel.perception.ingest(message);
+            if (this.#lessons && !this.#shadowChannels.has(channelKey(message))) {
+                this.#lessons.prune(channelKey(message), channel.perception.window());
+                this.#lessons.offer(message, this.#persona, this.#options.control.admins);
+            }
             if (isAddressed(message)) this.#routine?.noteMention();
         }
     }
@@ -1035,6 +1067,10 @@ export class Runtime {
     /** Only rewrites a message she can already see, so it never wakes her and anyone opted out stays out. */
     #onRevised({ message, edited }: MessageRevision): void {
         const key = channelKey(message);
+        if (edited && this.#allowedChannels.has(key)) {
+            this.#lessons?.cancel(key, message.messageId);
+            this.#options.learning?.catalog.forgetResearchSource(key, message.messageId);
+        }
         const grant = this.#sourceGrants.get(key);
         if (edited && grant?.id === message.messageId) grant.controller.abort();
         const perception = this.#channels.get(key)?.perception;
@@ -1204,6 +1240,23 @@ export class Runtime {
             forced: forced !== undefined,
         };
         const decision = decideToSpeak(features, persona, mentioned, this.#gateRng, speakContext);
+        // Learning depends on what the operator asked in their own line. The room cannot supply arguments.
+        const lesson =
+            !features.isExplicit && !cost.overBudget() && !this.#shadowChannels.has(key)
+                ? await this.#lessons?.attend(key, newMessages, {
+                      persona,
+                      mood: day.mood,
+                      battery,
+                      interest: features.interest,
+                      signal: lease.signal,
+                      valid: (id) =>
+                          !this.#state.killed &&
+                          !this.#state.isMuted(key) &&
+                          perception.window().some((m) => m.messageId === id && !m.edited && !this.#state.isOptedOut(userKey(m))),
+                      names: window.flatMap((m) => [m.sender.displayName, ...(m.sender.accountName ? [m.sender.accountName] : [])]),
+                  })
+                : undefined;
+        if (lease.signal.aborted || this.#state.killed || this.#state.isMuted(key)) return;
         // Answering her counts as talking to her, but only a direct ask gets chased up when she ignores it.
         const talkedTo = decision.addressed || decision.followUp;
         const overruled = features === gate.data ? {} : { addressOverruled: gate.data.addressedToMe };
@@ -1277,7 +1330,7 @@ export class Runtime {
             if (!lease.signal.aborted) perception.settle(seenSeq);
             return;
         }
-        const lookup = source ? "" : await this.#maybeLookUp(key, features.lookUp, newMessages, searchAsked, lease.signal);
+        const lookup = source || lesson ? "" : await this.#maybeLookUp(key, features.lookUp, newMessages, searchAsked, lease.signal);
         const assessment = looked.find((item) => item.message.messageId === source?.messageId && item.image === source?.seenImage);
         const evidence =
             source &&
@@ -1323,7 +1376,14 @@ export class Runtime {
                           : "They want the source of the attached picture. You couldn't check it. Only mention visible clues as guesses.",
                   ]
                 : []),
-            ...(searchAsked && !lookup && !source ? ["If someone wanted you to search online, you couldn't just now. Don't pretend you did."] : []),
+            ...(lesson
+                ? [
+                      `For message #${replyNumbers.get(lesson.id)} only. ${lesson.note} Stay in character. No image has been submitted for source lookup. Never discuss worker details, approvals or credentials.`,
+                  ]
+                : []),
+            ...(searchAsked && !lookup && !source && !lesson
+                ? ["If someone wanted you to search online, you couldn't just now. Don't pretend you did."]
+                : []),
             ...(requested && !technical ? [pictureRequestNote(declined)] : []),
             ...(forced ? [forcedNote(persona)] : []),
             ...(explicit ? [EXPLICIT_NOTE] : []),
@@ -1409,7 +1469,7 @@ export class Runtime {
             feeling.reply = { change: result.data.affinityChange, user: answered ? userKey(answered) : askerKey };
         }
         const shouldReply = forced !== undefined || result.data.shouldReply;
-        if (this.#options.captureReplies && !source) {
+        if (this.#options.captureReplies && !source && !lesson) {
             this.#captureReply(key, messageId, window, {
                 role,
                 stable,

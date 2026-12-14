@@ -36,7 +36,7 @@ async function main() {
     try {
         switch (command) {
             case "serve": {
-                const server = serveLearning(LEARNING_SOCKET, catalog, clock, runWorker, discoverWorker);
+                const server = serveLearning(LEARNING_SOCKET, catalog, clock, runWorker, discoverWorker, research);
                 await new Promise<void>((resolve, reject) => {
                     server.once("error", reject);
                     server.once("listening", () => console.log("Ready for one automatic practice job per UTC day."));

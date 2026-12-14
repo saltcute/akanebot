@@ -132,7 +132,8 @@ function Worker({ refreshId }: { refreshId: number }) {
     }, [poll, refreshId]);
 
     const status = worker && worker !== "error" && worker.state === "online" ? worker.status : null;
-    const jobName = (kind: "discovery" | "training") => (kind === "discovery" ? "Provider discovery" : "Scene training");
+    const jobName = (kind: "discovery" | "training" | "research") =>
+        ({ discovery: "Provider discovery", training: "Scene training", research: "Capability research" })[kind];
     return (
         <section class="card card-border bg-base-100" aria-label="Learning worker">
             <div class="card-body gap-3">
@@ -199,7 +200,7 @@ function View() {
         <main class="scroll bg-base-200">
             <div class="mx-auto max-w-4xl p-4 sm:p-6 grid gap-4">
                 <header class="flex items-center justify-between gap-2">
-                    <h1 class="text-xl font-bold">Image source tools</h1>
+                    <h1 class="text-xl font-bold">Learning</h1>
                     <button
                         class="btn btn-sm"
                         type="button"
@@ -218,6 +219,53 @@ function View() {
                     <p>Set learning.enabled and learning.operators in config.yaml to review providers here. Restart the bot after changing config.</p>
                 ) : (
                     <>
+                        <h2 class="text-lg font-semibold">Capability research</h2>
+                        {review.reports.length === 0 && (
+                            <p>No research drafts yet. Ask Akane to learn a public lookup, then refresh after the job finishes.</p>
+                        )}
+                        {review.reports.map((report) => (
+                            <article key={report.id} class="card card-border bg-base-100">
+                                <div class="card-body gap-3">
+                                    <h3 class="card-title break-words">
+                                        {report.topic} <Pill>{report.decision}</Pill>
+                                    </h3>
+                                    <p>
+                                        Draft for review · <Time at={report.created} /> · No code has been installed
+                                    </p>
+                                    <p class="whitespace-pre-wrap break-words">
+                                        <bdi>{report.evidence}</bdi>
+                                    </p>
+                                    <Facts
+                                        rows={[
+                                            ["Service", report.service],
+                                            ["Access", report.requiredAccess],
+                                            ["Data sent", report.dataSent],
+                                            ["Cost and retention", report.costAndRetention],
+                                            ["Unresolved", report.unresolved],
+                                            [
+                                                "Sources",
+                                                <div class="break-all">
+                                                    {report.sources.map((source) => (
+                                                        <div key={source}>{source}</div>
+                                                    ))}
+                                                </div>,
+                                            ],
+                                        ]}
+                                    />
+                                    {(report.connector || report.mockTests) && (
+                                        <details>
+                                            <summary class="cursor-pointer">Review untrusted connector and mock tests</summary>
+                                            <pre class="max-h-96 overflow-auto bg-base-200 p-3 text-xs">
+                                                {report.connector}
+                                                {"\n\n"}
+                                                {report.mockTests}
+                                            </pre>
+                                        </details>
+                                    )}
+                                </div>
+                            </article>
+                        ))}
+                        <h2 class="text-lg font-semibold">Image source tools</h2>
                         <p>
                             Only one service can receive images. Revoke its access before switching. Review the destination and provider terms
                             independently.

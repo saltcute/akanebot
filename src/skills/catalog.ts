@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Clock } from "../lib/clock.ts";
 import type { Discovery } from "./discovery.ts";
 import { credentialName, validateDiscovery } from "./provider.ts";
 import { type Correction, cropFor, type Proposal, proposalSchema, type Recipe, selectScene } from "./recipe.ts";
+import { publicTopicSchema, type Report, reportSchema } from "./research.ts";
 
 // These fixtures stay with the evaluator. Scores measure policy behaviour on synthetic examples only.
 const cases = [
@@ -28,6 +30,9 @@ export function evaluate(recipe: Recipe) {
 }
 
 export const SKILL_PATH = "data/skills.db";
+function reference(...ids: string[]) {
+    return createHash("sha256").update(JSON.stringify(ids)).digest("hex");
+}
 export type ProviderAction = "install" | "allow" | "revoke" | "dismiss";
 export type Provider = Discovery & {
     id: number;
@@ -53,11 +58,43 @@ export class Catalog {
             CREATE UNIQUE INDEX IF NOT EXISTS one_active ON versions(active) WHERE active=1;
             CREATE TABLE IF NOT EXISTS activations (at INTEGER NOT NULL, version INTEGER);
             CREATE TABLE IF NOT EXISTS practice (day INTEGER PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS research (
+                id INTEGER PRIMARY KEY, topic TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, report TEXT NOT NULL,
+                source TEXT NOT NULL, requester TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS providers (
                 id INTEGER PRIMARY KEY, proposal TEXT UNIQUE NOT NULL, state TEXT NOT NULL
             );
             CREATE UNIQUE INDEX IF NOT EXISTS one_provider ON providers(state) WHERE state='active';
         `);
+    }
+
+    hasResearch(topic: string) {
+        return !!this.#db.prepare("SELECT 1 FROM research WHERE topic=?").get(publicTopicSchema.parse(topic));
+    }
+    stageResearch(topic: string, report: Report, channel: string, messageId: string, account: string) {
+        const subject = publicTopicSchema.parse(topic);
+        this.#db
+            .prepare("INSERT OR IGNORE INTO research(topic,created,report,source,requester) VALUES(?,?,?,?,?)")
+            .run(subject, this.#clock.now(), JSON.stringify(reportSchema.parse(report)), reference(channel, messageId), reference(account));
+        return Number(this.#db.prepare("SELECT id FROM research WHERE topic=?").get(subject)?.id);
+    }
+    researchReports() {
+        return this.#db
+            .prepare("SELECT id,topic,created,report FROM research ORDER BY id DESC LIMIT 20")
+            .all()
+            .map((row) => ({
+                id: Number(row.id),
+                topic: String(row.topic),
+                created: Number(row.created),
+                ...reportSchema.parse(JSON.parse(String(row.report))),
+            }));
+    }
+    forgetResearchSource(channel: string, id: string) {
+        this.#db.prepare("DELETE FROM research WHERE source=?").run(reference(channel, id));
+    }
+    forgetResearchAccount(account: string) {
+        this.#db.prepare("DELETE FROM research WHERE requester=?").run(reference(account));
     }
 
     enableProviderReview() {

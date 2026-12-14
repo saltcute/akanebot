@@ -48,9 +48,9 @@ To suggest a correction, use one of the following commands.
 
 Only the active recipe's numeric and enum fields and a fixed category go to Codex. Changes have to address that category and preserve benchmark hits. Review and approve the new ID separately. To roll back, approve a previous ID. `pnpm learn disable` clears the active recipe. Versions and activation history live in `data/skills.db`.
 
-## Private chat
+## Operator accounts
 
-List each account you want to use under `learning.operators`, `control.admins` and `control.privateChats`. Merge these entries into your existing config and replace the placeholders. Each private chat needs `disclosed: true` and effective `shadow: false` for live use. Granting admin rights also enables other admin commands on that account.
+List each operator account in both `learning.operators` and `control.admins`. It can request learning in any group where the bot is active. For DMs also list that account in `control.privateChats`. The group or private chat must have `disclosed: true` and effective `shadow: false`. Granting admin rights also enables other admin commands on that account.
 
 ```yaml
 learning:
@@ -71,12 +71,31 @@ The four permissions shown are the defaults. You can omit the whole `permissions
 
 Linking accounts under `people` shares person-level protections such as opt-out. It grants no additional access. Each account submits its own pictures in its own chat. All accounts share the same service grant, recipes, worker login and daily limits.
 
+## Ask in chat
+
+In any enabled group or private chat, ask Akane directly in a single message. You can mention her, call her by name, or use a clear teaching request. No command or image is required.
+
+| Example | What can happen |
+| --- | --- |
+| “小茜，学一下怎么用 SauceNAO 找插画出处” | Research a reverse image search service for review. |
+| “Learn how to identify the episode from an anime screenshot” | Propose a scene recipe if none exists. |
+| “Akane, could you learn to check Steam game prices?” | Research the public lookup and save a draft under **Learning → Capability research**. |
+| “Akane, can you find who drew this?” | An unmet request can trigger research when she is interested and has enough energy. |
+
+The optional `/akanebot learn <skill>` command asks for an explicit attempt and answer. It still respects permissions, eligibility, existing work and the daily cap. Natural requests use her usual conversation choices. She can learn without replying. Check the Learning tab for job status and refresh for new results.
+
+The reply role assesses an eligible operator's own line separately. Quoted content, forwards, web pages, attachments and other speakers' lines stay out of that assessment. This can add a model call. Only the latest eligible line per read is considered, with forced requests taking precedence. Muted, opted-out, killed, shadow, edited and backlog messages cannot start learning.
+
+The socket accepts fixed image jobs and short public lookup subjects. For public lookups, the model suggests a generic English phrase such as “steam game prices”. The runtime filters it before it can go to Codex and public web search. Use public topics only. The filter cannot detect every private reference. Editing or removing the source or forgetting the requester drops the saved research draft. Information already sent cannot be recalled.
+
+Learning never grants upload permission or sends a group picture to a search provider. Only approved image connectors and scene recipes are executable. Other research drafts contain untrusted suggestions and possible code for review. They require integration before Akane can actually perform those lookups.
+
 ## Discover and approve a service
 
 The **Learning worker** panel on the Learning tab checks the local socket every three seconds while the tab is visible. It shows the current automatic job, the last outcome since startup and whether the UTC day's run is available. Checking status consumes no allowance. This measures worker reachability. Use `pnpm learn status` separately to verify ChatGPT sign-in. Manual CLI jobs run outside this listener.
 
-1. Start `pnpm learn serve` and `pnpm start` in separate terminals. Use the operator console's **Learning** tab. To use the built-in [trace.moe](https://github.com/soruly/trace.moe-api/blob/master/swagger.yaml) service, allow uploads on its card and approve a scene recipe. You can skip unrelated provider discovery.
-2. For a new service, send an eligible source request while no service has upload permission and no earlier discovery report exists. Codex receives a fixed public research task for reverse illustration search. The local socket accepts only fixed jobs. An automatic attempt, including failure, uses the single shared daily allowance for discovery and training. To request another proposal yourself run `pnpm learn discover`. CLI jobs use subscription quota separately.
+1. Run both the worker and the bot. If your systemd service starts both, avoid starting a second worker. Otherwise use `pnpm learn serve` and `pnpm start` in separate terminals. To use the built-in [trace.moe](https://github.com/soruly/trace.moe-api/blob/master/swagger.yaml) service, allow uploads on its card and approve a scene recipe.
+2. Ask Akane to learn reverse image search. She can also start discovery on a private source request when no service has upload permission and no discovery report exists. Codex receives a fixed public research task for reverse illustration search. Automatic research, discovery and training share one attempt per UTC day, including failures. For another manual proposal use `pnpm learn discover`. CLI jobs use subscription quota separately.
 3. Refresh **Learning**. Inspect the service's documentation, terms, exact destination, request fields and result mapping. Verify them independently. The test checks a synthetic JSON response supplied by Codex. It cannot prove the actual API works. Unsupported APIs produce a report without an install button.
 4. Select **Install tool** to accept a mapping. If a key is needed, the panel shows a service-specific environment variable. Put its value in the untracked `.env` and restart the bot. Keys never go in chat, config, worker prompts or the console.
 5. Select **Allow uploads** and confirm. Only one destination can be active. To switch, choose **Revoke uploads** first. Changed mappings require fresh approvals. Ask again with a new attachment after approval. Decisions survive restarts in `data/skills.db`. No worker is needed for approved lookups.
