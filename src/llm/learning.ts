@@ -22,7 +22,10 @@ export function buildWorker() {
         const cli = createRequire(sdk).resolve("@openai/codex/package.json");
         const platform = createRequire(cli).resolve(`@openai/codex-linux-${process.arch}/package.json`);
         const target = process.arch === "x64" ? "x86_64" : "aarch64";
-        copyFileSync(join(dirname(platform), "vendor", `${target}-unknown-linux-musl`, "bin/codex"), join(root, "codex"));
+        // Search uses the CLI's sibling code-mode host, even with command execution disabled.
+        const bin = join(dirname(platform), "vendor", `${target}-unknown-linux-musl`, "bin");
+        mkdirSync(join(root, "bin"));
+        for (const name of ["codex", "codex-code-mode-host"]) copyFileSync(join(bin, name), join(root, "bin", name));
         const app = join(root, "app");
         mkdirSync(join(app, "llm"), { recursive: true });
         mkdirSync(join(app, "skills"));
@@ -39,7 +42,7 @@ export function buildWorker() {
         writeFileSync(
             join(root, "Dockerfile"),
             `FROM node:24-bookworm-slim
-COPY codex /usr/local/bin/codex
+COPY bin/ /usr/local/bin/
 COPY app /app
 RUN mkdir /account && chown node:node /account && chmod 700 /account
 RUN node -e 'require("node:fs").writeFileSync("/app/roots.pem",require("node:tls").rootCertificates.join("\\n")+"\\n")'

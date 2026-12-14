@@ -26,6 +26,8 @@ async function run() {
     const action = process.argv[2];
     if (action === "verify") {
         const cli = spawnSync(binary, ["--version"], { env, encoding: "utf8" });
+        const host = spawnSync(`${binary}-code-mode-host`, ["--help"], { env, encoding: "utf8" });
+        if (host.status !== 0) throw new Error("Codex search helper is missing or cannot start. Rebuild the learning worker.");
         if (cli.stderr?.includes("PATH aliases")) throw new Error("Codex helper setup failed");
         if (readFileSync(env.SSL_CERT_FILE, "utf8") !== `${rootCertificates.join("\n")}\n`) throw new Error("Missing or invalid CA bundle");
         if (
