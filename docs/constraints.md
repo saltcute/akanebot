@@ -2,9 +2,9 @@
 
 Every setting in the persona file, and whether code acts on it yet. "Validated" means the value is checked when the file loads but nothing uses it so far.
 
-When she reads a new message that @-mentions her or calls her by name, she always writes a reply. This skips both the gate's random choice and the chance of just reacting with an emoji. The audit can still hold the draft, for butting into someone else's exchange or breaking a limit. Only an admin's `/akanebot do` request can't be held for butting in.
+When she reads a new message that @-mentions her or calls her by name, the reply model always decides whether to speak. This skips both the gate's random choice and the chance of just reacting with an emoji. The model can still choose silence. Only an admin's `/akanebot do` request requires an answer. Either way, the audit holds a reply whose content breaks a limit.
 
-For other messages, `talkativeness` and `ignoreDirectAsks` affect the gate's decision. Once the gate says she speaks, the reply model only writes, and the audit decides whether the draft goes out.
+For other messages, `talkativeness` and `ignoreDirectAsks` affect the gate's first decision. Whenever the reply model gets a turn, it reads the conversation before deciding whether to draft anything.
 
 | Knob | Controls | Status |
 |---|---|---|

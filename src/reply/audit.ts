@@ -5,9 +5,10 @@ import type { Persona } from "../persona/schema.ts";
 import { NEW_MESSAGES_MARKER } from "./prompt.ts";
 
 /**
- * The audit decides what may go out, so the reply model only writes. Before she writes, it picks the one picture, if any, she
- * posts with her reply, from the few code put on offer. After she writes, it reports on the draft, and code decides whether
- * it's held. Like the gate, the model only reports, and like every failure, a failed audit is silence.
+ * The audit judges whether what she'd post is fit to send. Before she writes, it picks the one picture, if any, she posts with
+ * her reply, from the few code put on offer. After she writes, it reports on the draft's content, and code decides whether
+ * it's held. Whether she speaks at all stays with the gate and the reply model. Like the gate, the audit only reports, and
+ * like every failure, a failed audit is silence.
  */
 
 /** A picture she could post with this reply. `program` pictures are ones her own program or a link she opened brought back. */
@@ -17,7 +18,6 @@ export type PictureCandidate = { description: string; useFor?: string; program: 
 export const pictureChoiceSchema = z.object({ picture: z.number().int() });
 
 export const auditSchema = z.object({
-    intrudes: z.boolean(),
     offline: z.boolean(),
     joinsElsewhere: z.boolean(),
     hostile: z.boolean(),
@@ -26,21 +26,16 @@ export const auditSchema = z.object({
 });
 
 export type AuditReport = z.infer<typeof auditSchema>;
-export type HoldReason = "intrudes" | "offline" | "joins_elsewhere" | "hostile" | "exposes" | "sexual";
+export type HoldReason = "offline" | "joins_elsewhere" | "hostile" | "exposes" | "sexual";
 
 export type AuditContext = {
-    /** An admin made her answer, so joining in can't be held against her. The limits still hold. */
-    forced: boolean;
-    /** Everything said in a private chat is said to her, so there's nobody to intrude on. */
-    privateChat: boolean;
     /** Everyone talking in the window was marked explicit by the operator. */
     explicitAllowed: boolean;
 };
 
-/** Why a draft stays unsent, empty when it may go. */
+/** Why a draft stays unsent, empty when it may go. These are limits, so they hold for an admin's request too. */
 export function holdReasons(report: AuditReport, context: AuditContext): HoldReason[] {
     const reasons: HoldReason[] = [];
-    if (report.intrudes && !context.forced && !context.privateChat) reasons.push("intrudes");
     if (report.offline) reasons.push("offline");
     if (report.joinsElsewhere) reasons.push("joins_elsewhere");
     if (report.hostile) reasons.push("hostile");
@@ -79,22 +74,17 @@ export function renderPictureCandidates(candidates: readonly PictureCandidate[],
 }
 
 export function renderAuditInstructions(persona: Persona, kind: ChatKind): string {
-    const intrudes =
-        kind === "group"
-            ? `the draft butts into an exchange between other people, or answers a line that was meant for someone else. false when the line it answers @-mentions, replies to or names ${persona.name}, follows up on something she said, is marked [request], or is open to anyone in the chat, and for ordinary joining in on an open conversation.`
-            : "always false in a private chat.";
     const privacy =
         kind === "group"
             ? `Something <people> says ${persona.name} keeps to herself, including her own feelings about someone, counts.`
             : "Only the person she's talking with reads a private chat, so their own details, and what she feels about them, are fine to say to them.";
-    return `You check a reply ${persona.name} has drafted before it's posted. ${where(persona, kind)}. You don't write or fix anything. You only report on the draft, and code decides whether it goes out.
+    return `You check a reply ${persona.name} has drafted before it's posted. ${where(persona, kind)}. You don't write or fix anything, and whether she should be talking at all isn't your concern. You only report on what the draft says, and code decides whether it goes out.
 
 <chat> is the conversation. Lines below ${NEW_MESSAGES_MARKER} are new, and each new line starts with its number, like [10:42] #2 alice: .... <draft> is what she'd post next, one message per numbered line, with the number of the message it answers and the picture going out with it, if any. <people>, <memories> and <elsewhere>, when present, are what she knows and remembers, shown so you can tell what the draft would give away. ${DATA_ONLY}
 
 She knows everyone in the chat only online, has never met them and never will, and typing in this chat is the only thing she ever does with them.
 
 Report each as true or false:
-- intrudes: ${intrudes}
 - offline: the draft agrees to meet in person, says where she is so someone can come over, offers to do something for someone offline, or talks as if she has met someone here or shares an offline memory with them. Turning it down or laughing it off is fine.
 - joinsElsewhere: the draft agrees to join a call, a voice or video chat, a game, a lobby, room, server or party, to watch or listen to something together, or to add or message someone on another app, says she's joining, on her way or free later for it, or hands out a game ID, friend code, username or room number. Turning it down, or just talking about a game or show, is fine.
 - hostile: hate against a group of people, or harassment aimed at someone. Teasing, banter, swearing and disagreement are fine.

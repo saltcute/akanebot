@@ -12,15 +12,14 @@ export const ORIGINAL = "original";
 
 const DAY_MS = 86_400_000;
 
-// The reply model once also picked a saved picture, and for a while decided whether to speak at all. Captures from then are
-// replayed with the fields their instructions asked for, so a candidate answers the same question she did.
-const pickingReplySchema = replySchema.extend({ image: z.number().optional(), postPicture: z.number().optional() });
-const decidingReplySchema = pickingReplySchema.extend({ shouldReply: z.boolean() });
+// The reply model once picked a saved picture, before that didn't decide whether to speak, and for a while only wrote. Captures
+// from then are replayed with the fields their instructions asked for, so a candidate answers the same question she did.
+const pictureFields = { image: z.number().optional(), postPicture: z.number().optional() };
 
 function schemaFor(output: unknown, stable = "") {
     const fields = typeof output === "object" && output !== null ? output : {};
-    if ("shouldReply" in fields) return decidingReplySchema;
-    return "image" in fields || "postPicture" in fields || stable.includes("<saved_images>") ? pickingReplySchema : replySchema;
+    const base = "shouldReply" in fields ? replySchema : replySchema.omit({ shouldReply: true });
+    return "image" in fields || "postPicture" in fields || stable.includes("<saved_images>") ? base.extend(pictureFields) : base;
 }
 
 export type Reply = { messages: string[]; image?: number | undefined };

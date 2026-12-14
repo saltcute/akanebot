@@ -105,7 +105,7 @@ type Setup = {
 };
 
 const EMPTY_EXTRACTION = JSON.stringify({ summary: "", importance: 0, emotion: 0, memories: [] });
-const PASSING_AUDIT: AuditReport = { intrudes: false, offline: false, joinsElsewhere: false, hostile: false, exposes: false, sexual: false };
+const PASSING_AUDIT: AuditReport = { offline: false, joinsElsewhere: false, hostile: false, exposes: false, sexual: false };
 const QUIET: Partial<GateFeatures> = { addressedToMe: "no", interest: 0 };
 const TALKING_TO_IT: Partial<GateFeatures> = { addressedToMe: "yes" };
 
@@ -115,7 +115,7 @@ function asMessages(respond: FakeResponder): FakeResponder {
         const response = respond(request);
         if (typeof response !== "string") return response;
         const reply = response.startsWith("{") ? JSON.parse(response) : { messages: [response] };
-        return JSON.stringify(reply);
+        return JSON.stringify({ shouldReply: true, ...reply });
     };
 }
 
@@ -2506,13 +2506,12 @@ describe("Runtime", () => {
     });
 
     it.each(["@茜 在吗", "小茜你看这个", "AKANE 在吗"])(
-        "leaves the decision on '%s' to the reply and its audit, even with an emoji available",
+        "leaves the decision on '%s' to the reply model, even with an emoji available",
         async (text) => {
             const { adapter, reply, audit, trace, settle } = await setup({
                 persona: { aliases: ["茜", "akane"], ignoreDirectAsks: 1, lowEffort: 1, talkativeness: 0 },
                 gate: { ...QUIET, quickReaction: "👍" },
-                reply: () => "嗯",
-                audit: () => ({ intrudes: true }),
+                reply: () => JSON.stringify({ shouldReply: false, messages: ["嗯"] }),
             });
             adapter.say("alice", text);
             adapter.say("bob", "今天好冷");
@@ -2520,8 +2519,9 @@ describe("Runtime", () => {
             expect(trace.ofKind("gate.decision")[0]?.detail).toMatchObject({ probability: 1, addressed: true, requiresReplyModel: true });
             expect(reply.calls).toHaveLength(1);
             expect(reply.calls[0]?.volatile).not.toContain("[request]");
-            expect(audit.calls[0]?.volatile).toContain("<draft>\nanswers: the chat in general\n1. 嗯\n</draft>");
-            expect(trace.ofKind("reply.held").map((event) => event.detail)).toEqual([{ reasons: "intrudes" }]);
+            expect(trace.ofKind("reply.chose_silence")).toHaveLength(1);
+            // Staying quiet is hers to decide, so there's nothing for the audit to look over.
+            expect(audit.calls).toEqual([]);
             expect(adapter.reactions).toEqual([]);
             expect(adapter.sent).toEqual([]);
         },
@@ -2647,16 +2647,6 @@ describe("Runtime", () => {
                     expect.objectContaining({ reason: "audit_failed", stage: "draft", result: failure.kind }),
                 ]);
             }
-        });
-
-        it("never holds an answer in a private chat for butting in", async () => {
-            const { adapter, settle } = await setup({
-                control: { groups: [{ platform: "cli", channelId: "private:alice", disclosed: true }] },
-                audit: () => ({ intrudes: true }),
-            });
-            adapter.say("alice", "在吗", "private:alice");
-            await settle();
-            expect(adapter.sent.map((s) => s.text)).toEqual(["哈哈"]);
         });
 
         it("keeps how she took the message even when her words are held", async () => {
@@ -2991,11 +2981,11 @@ describe("control plane", () => {
     });
 
     describe("do", () => {
-        it("keeps the admin's request compulsory even if the audit thinks she's butting in", async () => {
-            const { adapter, reply, settle } = await setup({ reply: () => "喵", audit: () => ({ intrudes: true }) });
+        it("keeps the admin's request compulsory even if the reply model would sit it out", async () => {
+            const { adapter, reply, settle } = await setup({ reply: () => JSON.stringify({ shouldReply: false, messages: ["喵"] }) });
             adapter.say("admin", "/akanebot do 说喵");
             await settle();
-            expect(reply.calls[0]?.volatile).toContain("Don't refuse");
+            expect(reply.calls[0]?.volatile).toContain("Set shouldReply to true");
             expect(sentTexts(adapter)).toEqual(["喵"]);
         });
 
@@ -4675,6 +4665,25 @@ describe("senses", () => {
             const picksFirst = { pick: () => 1, reply: () => "草" };
             const picks = (audit: FakeBackend) => audit.calls.filter((call) => call.schema === pictureChoiceSchema);
 
+            it("sends neither words nor the picked picture when the reply model decides against joining in", async () => {
+                const memoryStore = new MemoryStore(":memory:");
+                memoryStore.saveImage(saved());
+                const { adapter, reply, audit, trace, settle } = await setup({
+                    memoryStore,
+                    persona: inMind,
+                    pick: () => 1,
+                    reply: () => JSON.stringify({ shouldReply: false, messages: ["草"] }),
+                });
+                adapter.say("alice", "我又挂科了");
+                await settle();
+                expect(reply.calls[0]?.transcript).toContain("<sending>");
+                expect(adapter.sent).toEqual([]);
+                expect(adapter.sentImages).toEqual([]);
+                expect(trace.ofKind("reply.chose_silence")).toHaveLength(1);
+                expect(picks(audit)).toHaveLength(1);
+                expect(audit.calls).toHaveLength(1);
+            });
+
             it("sends neither words nor the picked picture when the audit holds the draft", async () => {
                 const memoryStore = new MemoryStore(":memory:");
                 memoryStore.saveImage(saved());
@@ -5665,7 +5674,7 @@ describe("recent conversation from connected groups", () => {
         expect(gate.calls[1]?.transcript).not.toContain("TypeScript");
         expect(reply.calls).toHaveLength(1);
         const call = reply.calls[0];
-        expect(call?.stable).toContain("Decide replyingTo from <chat> alone");
+        expect(call?.stable).toContain("Decide shouldReply and replyingTo from <chat> alone");
         // The audit sees what she had in mind, so it can tell when the draft would repeat it.
         expect(audit.calls.at(-1)?.transcript).toContain("A: 我正在学 TypeScript");
         expect(call?.transcript).toContain("<elsewhere>\nA wrote new message 1 here.");

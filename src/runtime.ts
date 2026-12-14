@@ -1983,7 +1983,7 @@ export class Runtime {
         const chosen = replyingTo !== undefined;
         const answered = chosen ? answeredMessage(replyingTo, newMessages) : undefined;
         // The speaker's context was selected before the model picked a target. It cannot follow a reply to someone else.
-        if (recent && answered && !recent.samePerson(answered)) {
+        if (recent && result.data.shouldReply && answered && !recent.samePerson(answered)) {
             perception.settle(seenSeq);
             trace.record("reply.context_mismatch", { channel: key, ...idField });
             return;
@@ -1993,6 +1993,7 @@ export class Runtime {
             // She knows whose message she answered better than the gate did. Anyone else is no change.
             feeling.reply = { change: result.data.affinityChange, user: answered ? userKey(answered) : askerKey };
         }
+        const shouldReply = forced !== undefined || result.data.shouldReply;
         if (this.#options.captureReplies && !source && !lesson && !skillRun && !access.tools) {
             this.#captureReply(key, messageId, window, {
                 role,
@@ -2001,7 +2002,7 @@ export class Runtime {
                 volatile,
                 maxOutput: technical ? TECHNICAL_MAX_OUTPUT : REPLY_MAX_OUTPUT,
                 sawPictures,
-                output: result.data,
+                output: { ...result.data, shouldReply },
                 usage: result.usage,
                 memories: recalled.map(({ memory }) => memory.id),
                 images: going && !going.program ? [going.image.id] : [],
@@ -2009,9 +2010,11 @@ export class Runtime {
             });
         }
 
-        const bursts = toBursts(result.data.messages, lowBattery ? 1 : undefined);
-        const posting = going?.program && going.picture.post ? { ...going.picture.post, description: going.picture.description } : undefined;
-        const picked = going && !going.program ? going.image : undefined;
+        // Choosing silence leaves the picture the audit picked unsent too.
+        const bursts = shouldReply ? toBursts(result.data.messages, lowBattery ? 1 : undefined) : [];
+        const sent = shouldReply ? going : undefined;
+        const posting = sent?.program && sent.picture.post ? { ...sent.picture.post, description: sent.picture.description } : undefined;
+        const picked = sent && !sent.program ? sent.image : undefined;
         if (bursts.length === 0 && !picked && !posting) {
             perception.settle(seenSeq);
             trace.record("reply.chose_silence", { channel: key, ...idField });
@@ -2029,7 +2032,8 @@ export class Runtime {
             if (forced) this.#alert("forced_reply_too_long", { channel: key, ...idField });
             return;
         }
-        // A picture on its own was already judged when it was picked. Words are judged once they're written, all of them or none.
+        // A picture on its own was already judged when it was picked. Words are judged once they're written, all of them or none,
+        // on what they say, never on whether she should be talking.
         if (bursts.length > 0) {
             const held = await this.#audit(
                 key,
@@ -2038,7 +2042,7 @@ export class Runtime {
                     kind,
                     transcript: `${renderPeople(people)}${memories}${recent?.block ?? ""}${replyTranscript}`,
                     draft: renderDraft(bursts, answered ? replyingTo : undefined, going?.description),
-                    context: { forced: forced !== undefined, privateChat: kind === "private", explicitAllowed: this.#everyoneAllowsExplicit(window) },
+                    context: { explicitAllowed: this.#everyoneAllowsExplicit(window) },
                 },
                 lease.signal,
             );

@@ -466,15 +466,17 @@ describe("private chats in config", () => {
 });
 
 describe("renderReplyInstructions", () => {
-    it("only writes, leaving whether it goes out and which picture goes with it to the audit", () => {
+    it("requires the reply decision before any text, and leaves the picture to the audit", () => {
         const schema = z.toJSONSchema(replySchema);
-        expect(Object.keys(schema.properties ?? {})).toEqual(["mood", "affinityChange", "replyingTo", "messages"]);
-        expect(replySchema.safeParse({ messages: ["hi"] }).success).toBe(true);
+        expect(Object.keys(schema.properties ?? {})).toEqual(["shouldReply", "mood", "affinityChange", "replyingTo", "messages"]);
+        expect(replySchema.safeParse({ messages: ["hi"] }).success).toBe(false);
+        expect(replySchema.safeParse({ shouldReply: false, messages: [] }).success).toBe(true);
         const instructions = renderReplyInstructions(PERSONA);
-        expect(instructions).not.toMatch(/shouldReply|saved_images|postPicture|image field|choose silence/);
+        expect(instructions).toContain("read the whole <chat> and set shouldReply first");
+        expect(instructions).toContain("Stay out of exchanges between other people");
+        expect(instructions).not.toMatch(/saved_images|postPicture|image field/);
         expect(instructions).toContain("Without <sending> you aren't posting any picture");
-        expect(instructions).toContain("don't answer a line meant for someone else or butt into an exchange between other people");
-        expect(renderReplyInstructions(PERSONA, "private")).not.toContain("butt into");
+        expect(renderReplyInstructions(PERSONA, "private")).not.toContain("Stay out of exchanges between other people");
     });
 
     it("restricts the relationship to online friends, whatever the persona file says", () => {

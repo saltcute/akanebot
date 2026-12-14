@@ -38,7 +38,7 @@ const SHOWN_KEYS: Readonly<Record<string, readonly string[]>> = {
     "body.attend": ["seq"],
     "body.offer": ["priority", "seq"],
     "audit.picture": ["offered", "picked", "program"],
-    "audit.draft": ["intrudes", "offline", "joinsElsewhere", "hostile", "exposes", "sexual", "held"],
+    "audit.draft": ["offline", "joinsElsewhere", "hostile", "exposes", "sexual", "held"],
     "audit.failed": ["stage", "result", "category"],
     "body.preempt": ["by"],
     "body.skimmed": ["skipped"],

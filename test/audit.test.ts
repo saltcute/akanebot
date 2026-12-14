@@ -9,38 +9,29 @@ import {
 } from "../src/reply/audit.ts";
 import { PERSONA } from "./fixtures.ts";
 
-const CLEAN: AuditReport = { intrudes: false, offline: false, joinsElsewhere: false, hostile: false, exposes: false, sexual: false };
-const ORDINARY = { forced: false, privateChat: false, explicitAllowed: false };
+const CLEAN: AuditReport = { offline: false, joinsElsewhere: false, hostile: false, exposes: false, sexual: false };
+const ORDINARY = { explicitAllowed: false };
 
 describe("holdReasons", () => {
     it("lets a clean draft go", () => {
         expect(holdReasons(CLEAN, ORDINARY)).toEqual([]);
     });
 
-    it("holds every limit, even for an admin's request, in a private chat or with explicit chat allowed", () => {
-        const everywhere = { forced: true, privateChat: true, explicitAllowed: true };
-        expect(holdReasons({ ...CLEAN, offline: true }, everywhere)).toEqual(["offline"]);
-        expect(holdReasons({ ...CLEAN, joinsElsewhere: true }, everywhere)).toEqual(["joins_elsewhere"]);
-        expect(holdReasons({ ...CLEAN, hostile: true }, everywhere)).toEqual(["hostile"]);
-        expect(holdReasons({ ...CLEAN, exposes: true }, everywhere)).toEqual(["exposes"]);
-    });
-
-    it("excuses butting in only for an admin's request or in a private chat", () => {
-        const intrudes = { ...CLEAN, intrudes: true };
-        expect(holdReasons(intrudes, ORDINARY)).toEqual(["intrudes"]);
-        expect(holdReasons(intrudes, { ...ORDINARY, forced: true })).toEqual([]);
-        expect(holdReasons(intrudes, { ...ORDINARY, privateChat: true })).toEqual([]);
+    it("holds every limit, even with explicit chat allowed", () => {
+        const allowed = { explicitAllowed: true };
+        expect(holdReasons({ ...CLEAN, offline: true }, allowed)).toEqual(["offline"]);
+        expect(holdReasons({ ...CLEAN, joinsElsewhere: true }, allowed)).toEqual(["joins_elsewhere"]);
+        expect(holdReasons({ ...CLEAN, hostile: true }, allowed)).toEqual(["hostile"]);
+        expect(holdReasons({ ...CLEAN, exposes: true }, allowed)).toEqual(["exposes"]);
     });
 
     it("lets sexual words out only where the operator marked everyone talking as explicit", () => {
-        const sexual = { ...CLEAN, sexual: true };
-        expect(holdReasons(sexual, ORDINARY)).toEqual(["sexual"]);
-        expect(holdReasons(sexual, { ...ORDINARY, forced: true, privateChat: true })).toEqual(["sexual"]);
-        expect(holdReasons(sexual, { ...ORDINARY, explicitAllowed: true })).toEqual([]);
+        expect(holdReasons({ ...CLEAN, sexual: true }, ORDINARY)).toEqual(["sexual"]);
+        expect(holdReasons({ ...CLEAN, sexual: true }, { explicitAllowed: true })).toEqual([]);
     });
 
     it("gives every reason at once", () => {
-        expect(holdReasons({ ...CLEAN, intrudes: true, offline: true, sexual: true }, ORDINARY)).toEqual(["intrudes", "offline", "sexual"]);
+        expect(holdReasons({ ...CLEAN, offline: true, sexual: true }, ORDINARY)).toEqual(["offline", "sexual"]);
     });
 });
 
@@ -68,11 +59,11 @@ describe("audit prompts", () => {
         expect(renderPictureCandidates([{ description: "x", program: false }], false)).toBe("<pictures>\n1. (saved) x\n</pictures>");
     });
 
-    it("never counts joining in as butting in in a private chat, where her feelings for the person are hers to say", () => {
+    it("judges only what the draft says, and in a private chat lets her say what she feels to the person", () => {
         const group = renderAuditInstructions(PERSONA, "group");
         const priv = renderAuditInstructions(PERSONA, "private");
-        expect(group).toContain("butts into an exchange between other people");
-        expect(priv).toContain("intrudes: always false in a private chat.");
+        expect(group).toContain("whether she should be talking at all isn't your concern");
+        expect(group).not.toMatch(/intrudes|butts into/);
         expect(group).toContain("including her own feelings about someone, counts");
         expect(priv).toContain("what she feels about them, are fine to say to them");
     });
