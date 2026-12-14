@@ -22,7 +22,7 @@ import { watchPersona } from "./persona/watch.ts";
 import { Runtime } from "./runtime.ts";
 import { Catalog, SKILL_PATH } from "./skills/catalog.ts";
 import { createPublicLookup } from "./skills/lookup.ts";
-import { discover, practice, researchTopic, workerStatus } from "./skills/practice.ts";
+import { discover, invokeProgram, practice, researchTopic, workerStatus } from "./skills/practice.ts";
 import { createUpload } from "./skills/provider.ts";
 import { traceMoe } from "./skills/scene.ts";
 import { createConfigView } from "./web/config-view.ts";
@@ -109,7 +109,7 @@ const runtime = new Runtime({
                             review: {
                                 install: permissions.installTools === "approval",
                                 ...(permissions.installTools === "approval"
-                                    ? { lookup: createPublicLookup({ blockedHosts: config.links.blockedHosts }) }
+                                    ? { lookup: createPublicLookup({ blockedHosts: config.links.blockedHosts }), program: invokeProgram }
                                     : {}),
                                 ...(permissions.research === "automatic" && permissions.createSkills === "automatic"
                                     ? {

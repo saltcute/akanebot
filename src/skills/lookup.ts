@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { vetLink } from "../links/hygiene.ts";
 import { publicJson, type TransportOptions } from "./provider.ts";
-import { type LookupSpec, lookupSchema, type Report } from "./research.ts";
+import { type LookupSpec, lookupSchema, programInput, programOutput, type Report } from "./research.ts";
 
 const slug = /^[a-z\d][a-z\d_-]{0,38}$/i;
 const sensitive = /^(?:constructor|prototype|__proto__|token|secret|api_key|key|password|authorization|email|phone|address|url|html_url)$/i;
@@ -60,7 +60,18 @@ function values(spec: LookupSpec, data: unknown) {
 }
 
 export function checkLookup(report: Report) {
-    if (report.decision !== "candidate" || !report.lookup) return;
+    if (report.decision !== "candidate") return;
+    if (report.program) {
+        if (
+            report.lookup ||
+            report.programTest !== "passed" ||
+            !programInput.safeParse(report.program.exampleInput).success ||
+            !programOutput.safeParse(report.program.exampleOutput).success
+        )
+            return;
+        return { exampleUrl: "", credential: null, ready: true };
+    }
+    if (!report.lookup) return;
     try {
         const spec = lookupSchema.parse(report.lookup);
         const url = destination(spec, spec.exampleInput);

@@ -1,12 +1,12 @@
 # Learning with Codex
 
-Akane can research an image source service, test its response mapping and save it for review in the operator console. Once approved, a compatible service works without another config edit or deployment. For anime stills, the built-in trace.moe connector also learns when to crop and how to handle close matches.
+Akane has a disposable Linux workspace. She can write and run arbitrary shell programs, install packages, test ideas, and propose reusable tools. Approved tools work without another config edit or deployment. For anime stills, the built-in trace.moe connector also learns when to crop and how to handle close matches.
 
 The feature defaults to off. The operator can also ask Codex to research an unfamiliar task outside chat. The [design proposal](skill-learning-proposal.md) covers longer-term plans.
 
 ## Try it locally
 
-Use Node 24+, pnpm and a local Docker engine on Linux x64 or arm64. Run commands in the repository root. Prefer rootless Docker. Use a trusted local checkout and a private host.
+Use Node 24+, pnpm and a local Docker engine on Linux x64 or arm64 with [isolated bridge networking](https://docs.docker.com/engine/network/port-publishing/#gateway-modes) and multiple network attachments. This setup was exercised with rootless Docker 28.4. Run commands in the repository root. Use a trusted local checkout and a private host.
 
 ```sh
 pnpm install
@@ -15,7 +15,7 @@ pnpm learn build
 pnpm learn verify
 ```
 
-The demo uses an in-memory database and synthetic proposal. The build packages the installed SDK, CLI binary, worker and schema files. Rebuild after updating these files or dependencies. Verification runs the packaged CLI offline, without the account volume. None of these steps uses subscription quota.
+The demo uses an in-memory database and synthetic proposal. The build prepares the Codex controller and a separate execution image. Rebuild after updating the worker, workspace, schemas or dependencies. Verification runs the CLI offline, exercises Python and Node in a separate workspace, and checks that the login volume, bot files, Docker socket and direct network route are absent. None of these steps uses subscription quota.
 
 ### Sign in with ChatGPT
 
@@ -90,7 +90,23 @@ The reply role assesses each eligible operator line separately, even when severa
 
 The socket accepts fixed image jobs and short public lookup subjects. For public lookups, the model suggests a generic English phrase such as “steam game prices”. The runtime filters it before it can go to Codex and public web search. Use public topics only. The filter cannot detect every private reference. Editing or removing the source or forgetting the requester drops the saved research draft. Information already sent cannot be recalled.
 
-Learning never grants upload permission or sends a group picture to a search provider. Akane can run approved public lookups, image connectors and scene recipes. The bot never imports or runs generated scripts.
+Learning never grants image upload permission. The main bot process never imports or executes generated code. Only the isolated workspace runs scripts.
+
+## Use the sandbox
+
+For an open-ended task, run this on the operator machine while the worker is idle. It uses the dedicated ChatGPT login and prints a response and command count. Files disappear when the task ends.
+
+```sh
+pnpm learn sandbox "Write a Python program for Roman numerals, test it on 1984, and verify the answer independently using Node."
+```
+
+To keep a skill, ask Akane in a live chat, for example “Akane, learn to convert decimal numbers to Roman numerals.” The learning agent can freely run commands and test drafts within the job. It can propose a Bash script that uses Python, Node, package managers, public services or multiple steps. A fresh workspace runs that exact script on the proposed example before it is offered for approval. This check demonstrates one result. It does not establish safety or general accuracy.
+
+1. In **Learning → Capability research**, review the full script, packages, any potential network destinations and example output. A failed trial can be retried. A successful trial enables **Approve program**.
+2. Approval permits all configured learning operators to run that version. Use the number on its card, for example `/akanebot do lookup 3 1984`, or ask “Akane, convert `1984` to Roman numerals.” Only the public argument is sent to the script on standard input. Programs can transmit it to public sites. Never provide private details, keys or credentials.
+3. The worker reads the approved version from the catalog by ID. It runs in a fresh workspace with no login, with a 60-second program timeout, and returns one plain text line of up to 400 characters as evidence. The chat path waits up to 90 seconds including queue time. Use **Revoke program** to cancel permission. Approval is invalidated when the source report changes or is forgotten.
+
+Programs need a running worker. Saving the script preserves its instructions, dependencies declared in the script and example. Changes to the workspace filesystem do not persist. Script arguments are short public values up to 80 characters. Raw scripts, pictures and chat transcripts cannot be passed through the program invocation endpoint.
 
 ## Approve a public lookup
 
@@ -124,16 +140,16 @@ Search requires room under the persona's daily search limit and `pictures.maxEdg
 
 Under **Learning → Capability research**, choose **Retry research** on an unresolved report. Confirm the saved public topic to run another Codex search against your subscription. Refresh the page if you left the tab during the job. Failures leave the old draft intact. The retry cannot restore a deleted draft or overwrite a more recent request.
 
-An **unresolved** result means the worker could not verify a method. A **manual** result describes a workflow a person can perform. A **candidate** can be approved only when its read-only mapping passes validation. Source-code-only proposals still require separate implementation and review. For a supported reverse image provider, use **Image source tools** for installation and upload approval.
+An **unresolved** result means the worker could not verify a method. A **manual** result describes a workflow a person can perform. A **candidate** can be approved when its lookup mapping passes validation or its sandboxed program passes the example run. Older code-only proposals can be retried. For a supported reverse image provider, use **Image source tools** for installation and upload approval.
 
 ```sh
 pnpm learn research "Find an illustration's original artist using a documented reverse image search API"
 ```
 
-Supply a public, single-line goal of 5–400 characters. It goes to Codex with web search enabled. Keep chat details and credentials out of it. This command is available only from the operator CLI. Review the JSON file under `data/research/` for source links, authentication, cost, retention, uncertainties and any proposed connector and mock tests. Treat these as untrusted drafts. The runner never installs or executes them. A new service requires a reviewed integration.
+Supply a public, single-line goal of 5–400 characters. It goes to Codex with web search and the isolated shell available. Keep chat details and credentials out of it. This operator CLI command saves an untrusted draft in `data/research/` and does not install it. Use a chat learning request for in-console review.
 
 ## Isolation limits
 
-Each job has a fresh non-root container with a read-only root, temporary scratch space, dropped Linux capabilities and resource limits. No host checkout, personal Codex home, bot environment or Docker socket is mounted. The worker copies its dedicated login into temporary storage and preserves credential refreshes. The agent runs with read-only sandbox settings, shell tools, apps, plugins and hooks disabled. Only research jobs enable Codex web search. One named container runs at a time. The host gives inference jobs two minutes, with an additional container-side timeout.
+The controller handles Codex authentication and exposes a single workspace shell through MCP. Direct shell access to the controller stays disabled. The execution container runs as an unprivileged user with a read-only base, no Linux capabilities, no host mounts and no Docker socket. It gets two CPUs, 2 GiB memory, a 1 GiB temporary `/work` directory and 256 MiB in `/tmp`. Each shell call starts in `/work` and shares files within that job. A Python virtual environment, npm, git, compilers, curl and headless Chromium are available. Use a proxy-aware client for network requests.
 
-The container needs outbound connectivity to Codex. This pilot uses Docker networking without a destination firewall. It does not provide the proposed disposable VM, a credential relay, arbitrary MCP execution or a sandbox for running generated code. Keep unreviewed extensions and code outside the credentialed worker.
+The execution container has only a job-specific internal network. A proxy in the controller permits public HTTP and HTTPS on ports 80 and 443, checks every resolved address and connects to a checked IP. Raw internet routing, host services, local networks and metadata addresses stay outside the workspace. Docker containers share the host kernel. Code can still perform actions on the public internet. Treat downloaded code as untrusted and review all programs before allowing reuse. Each learning run has a ten-minute deadline and each shell call can run for up to three minutes. Reusable programs run without a ChatGPT login or model invocation in the executor.

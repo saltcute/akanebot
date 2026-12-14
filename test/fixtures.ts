@@ -14,6 +14,11 @@ export const reportFixture: Report = {
     mockTests: "test",
 };
 
+export const programFixture = {
+    ...reportFixture,
+    program: { script: "read -r value\nprintf '%s' \"$value\"", exampleInput: "public example", exampleOutput: "public example" },
+    programTest: "passed" as const,
+};
 export const lookupFixture = {
     ...reportFixture,
     decision: "candidate" as const,

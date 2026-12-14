@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { SystemClock } from "../lib/clock.ts";
-import { account, buildWorker, checkWorkspace, discoverWorker, research, runWorker, sandboxTask } from "../llm/learning.ts";
+import { account, buildWorker, checkWorkspace, discoverWorker, executeProgram, research, runWorker, sandboxTask } from "../llm/learning.ts";
 import { Catalog, evaluate, SKILL_PATH } from "../skills/catalog.ts";
 import { LEARNING_SOCKET, serveLearning } from "../skills/practice.ts";
 import { correctionSchema } from "../skills/recipe.ts";
@@ -48,7 +48,7 @@ async function main() {
     try {
         switch (command) {
             case "serve": {
-                const server = serveLearning(LEARNING_SOCKET, catalog, clock, runWorker, discoverWorker, research);
+                const server = serveLearning(LEARNING_SOCKET, catalog, clock, runWorker, discoverWorker, research, executeProgram);
                 await new Promise<void>((resolve, reject) => {
                     server.once("error", reject);
                     server.once("listening", () => console.log("Ready for operator requests and one self-initiated job per UTC day."));

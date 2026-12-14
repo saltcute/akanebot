@@ -26,7 +26,7 @@ import { type ControlOptions, Runtime } from "../src/runtime.ts";
 import { Catalog } from "../src/skills/catalog.ts";
 import { intentSchema, selectLookupSchema } from "../src/skills/lessons.ts";
 import type { SourceLearning } from "../src/skills/scene.ts";
-import { features, lookupFixture, PERSONA, providerFixture, reportFixture } from "./fixtures.ts";
+import { features, lookupFixture, PERSONA, programFixture, providerFixture, reportFixture } from "./fixtures.ts";
 
 const USAGE: Usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
 
@@ -187,6 +187,45 @@ async function setup(options: Setup) {
 
 describe("Runtime", () => {
     describe("approved public lookups", () => {
+        it("passes only the approved program ID and the operator's public argument to the worker", async () => {
+            const catalog = new Catalog(":memory:", new ManualClock());
+            const id = catalog.stageResearch("text conversion", programFixture, "room", "m1", "cli:admin");
+            const calls: unknown[] = [];
+            const { adapter, settle, runtime, reply, memoryStore } = await setup({
+                captureReplies: true,
+                intent: () => JSON.stringify({ toolId: 1 }),
+                learning: {
+                    operators: ["cli:admin"],
+                    catalog,
+                    review: {
+                        install: true,
+                        lookup: async () => {
+                            throw new Error("wrong path");
+                        },
+                        program: async (tool, input) => {
+                            calls.push([tool, input]);
+                            return "Sandbox result";
+                        },
+                    },
+                },
+            });
+            const revision = () => catalog.researchReports()[0]?.revision ?? "";
+            expect(runtime.decideLookup(id, revision(), "approve")).toBe(true);
+            adapter.say("admin", "@akane convert `hello world`");
+            await settle();
+            expect(reply.calls.at(-1)?.transcript).toContain("Sandbox result");
+            expect(memoryStore.replyCaptures()).toEqual([]);
+            adapter.say("admin", "/akanebot do lookup 1 一二 三");
+            await settle();
+            expect(runtime.decideLookup(id, revision(), "revoke")).toBe(true);
+            adapter.say("admin", "/akanebot do lookup 1 again");
+            await settle();
+            expect(calls).toEqual([
+                [1, "hello world"],
+                [1, "一二 三"],
+            ]);
+            catalog.close();
+        });
         const command = "/akanebot do lookup 1 demo/project";
         async function ready(options: Setup = {}) {
             const catalog = new Catalog(":memory:", new ManualClock());

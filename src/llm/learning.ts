@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import type { Clock } from "../lib/clock.ts";
 import { validateDiscovery } from "../skills/provider.ts";
 import { type Correction, type Proposal, proposalSchema } from "../skills/recipe.ts";
-import { briefSchema, reportSchema } from "../skills/research.ts";
+import { briefSchema, type Program, programInput, programOutput, type Report, reportSchema, workerReportSchema } from "../skills/research.ts";
 
 const image = "akanebot-learning:1";
 const workspaceImage = "akanebot-workspace:1";
@@ -101,7 +101,29 @@ export async function runWorker(clock: Clock, signal: AbortSignal, correction?: 
 }
 
 export async function research(clock: Clock, signal: AbortSignal, brief: string) {
-    return reportSchema.parse(await runJob(clock, signal, "research", briefSchema.parse(brief)));
+    const draft = workerReportSchema.parse(await runJob(clock, signal, "research", briefSchema.parse(brief)));
+    return testProgram(draft, signal, (program, input) => executeProgram(clock, signal, program, input));
+}
+
+export async function testProgram(
+    draft: Report,
+    signal: AbortSignal,
+    execute: (program: Program, input: string) => Promise<string>,
+): Promise<Report> {
+    if (!draft.program || draft.lookup || draft.decision !== "candidate") return reportSchema.parse(draft);
+    let passed = false;
+    try {
+        const actual = await execute(draft.program, programInput.parse(draft.program.exampleInput));
+        passed = actual === programOutput.parse(draft.program.exampleOutput);
+    } catch {
+        // A failed trial is visible for review, never executable.
+    }
+    signal.throwIfAborted();
+    return { ...draft, programTest: passed ? "passed" : "failed" };
+}
+
+export async function executeProgram(clock: Clock, signal: AbortSignal, program: Program, input: string) {
+    return programOutput.parse(await runJob(clock, signal, "execute", JSON.stringify({ program, input: programInput.parse(input) })));
 }
 
 export async function discoverWorker(clock: Clock, signal: AbortSignal) {

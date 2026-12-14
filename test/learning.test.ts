@@ -8,16 +8,16 @@ import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { appConfigSchema } from "../src/config.ts";
 import { ManualClock } from "../src/lib/clock.ts";
-import { workerArgs, workspaceArgs } from "../src/llm/learning.ts";
+import { testProgram, workerArgs, workspaceArgs } from "../src/llm/learning.ts";
 import { publicDestination } from "../src/llm/workspace.ts";
 import { Catalog, evaluate } from "../src/skills/catalog.ts";
 import { acceptsInput, checkLookup, createPublicLookup } from "../src/skills/lookup.ts";
-import { discover, practice, researchTopic, serveLearning, workerStatus } from "../src/skills/practice.ts";
+import { discover, invokeProgram, practice, researchTopic, serveLearning, workerStatus } from "../src/skills/practice.ts";
 import { createUpload, credentialName, possibleTitle, validateDiscovery } from "../src/skills/provider.ts";
 import { improvementPrompt, type Proposal } from "../src/skills/recipe.ts";
 import { reportSchema, researchPrompt } from "../src/skills/research.ts";
 import { blackBorders, sceneMatches, traceMoe } from "../src/skills/scene.ts";
-import { lookupFixture, providerFixture, reportFixture } from "./fixtures.ts";
+import { lookupFixture, programFixture, providerFixture, reportFixture } from "./fixtures.ts";
 
 const proposal: Proposal = {
     recipe: { tool: "scene_match", crop: "black_borders", minimum: 90, margin: 4 },
@@ -25,6 +25,66 @@ const proposal: Proposal = {
 };
 
 describe("learning jobs", () => {
+    it("only accepts a tested program when the actual isolated output matches its example", async () => {
+        const draft = { ...reportFixture, program: programFixture.program };
+        expect(checkLookup(draft)).toBeUndefined();
+        const signal = new AbortController().signal;
+        const valid = await testProgram(draft, signal, async (_, input) => input);
+        expect(valid.programTest).toBe("passed");
+        expect(checkLookup(valid)?.ready).toBe(true);
+        for (const result of [
+            await testProgram(draft, signal, async () => "different"),
+            await testProgram(draft, signal, async () => {
+                throw new Error("broken");
+            }),
+        ]) {
+            expect(result.programTest).toBe("failed");
+            expect(checkLookup(result)).toBeUndefined();
+        }
+        expect(checkLookup({ ...valid, lookup: lookupFixture.lookup })).toBeUndefined();
+        expect(checkLookup({ ...valid, decision: "unresolved" })).toBeUndefined();
+    });
+    it("fetches executable code only by the active ID and drops results revoked while running", async () => {
+        const root = mkdtempSync(join(tmpdir(), "akane-run-"));
+        const path = join(root, "test.sock");
+        const clock = new ManualClock();
+        const catalog = new Catalog(":memory:", clock);
+        const draft = catalog.stageResearch("text conversion", programFixture, "chat", "m1", "operator");
+        const revision = () => catalog.researchReports()[0]?.revision ?? "";
+        const calls: string[] = [];
+        const server = serveLearning(
+            path,
+            catalog,
+            clock,
+            async () => proposal,
+            undefined,
+            undefined,
+            async (_, __, program, input) => {
+                expect(program).toEqual(programFixture.program);
+                calls.push(input);
+                if (input === "revoke") catalog.decideLookup(draft, revision(), "revoke");
+                return input;
+            },
+        );
+        await once(server, "listening");
+        const invoke = (input: string) => invokeProgram(1, input, new AbortController().signal, path);
+        try {
+            await expect(invoke("before")).rejects.toThrow();
+            expect(catalog.decideLookup(draft, revision(), "approve")).toBe(true);
+            await expect(invoke("not a command; echo test")).rejects.toThrow();
+            expect(await invoke("hello world")).toBe("hello world");
+            expect((await workerStatus(clock, path))?.last?.kind).toBe("program");
+            await expect(invoke("revoke")).rejects.toThrow();
+            await expect(invoke("after")).rejects.toThrow();
+            expect(calls).toEqual(["hello world", "revoke"]);
+            expect(catalog.practiceAvailable()).toBe(true);
+        } finally {
+            server.close();
+            server.closeAllConnections();
+            catalog.close();
+            rmSync(root, { recursive: true });
+        }
+    });
     it("keeps the execution workspace off the host, account volume and external network", () => {
         const args = workspaceArgs("job");
         expect(args.filter((a) => a.startsWith("--network"))).toEqual(["--network=name=job,alias=workspace"]);

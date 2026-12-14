@@ -133,8 +133,8 @@ function Worker({ refreshId }: { refreshId: number }) {
     }, [poll, refreshId]);
 
     const status = worker && worker !== "error" && worker.state === "online" ? worker.status : null;
-    const jobName = (kind: "discovery" | "training" | "research") =>
-        ({ discovery: "Provider discovery", training: "Scene training", research: "Capability research" })[kind];
+    const jobName = (kind: "discovery" | "training" | "research" | "program") =>
+        ({ discovery: "Provider discovery", training: "Scene training", research: "Capability research", program: "Sandboxed program" })[kind];
     return (
         <section class="card card-border bg-base-100" aria-label="Learning worker">
             <div class="card-body gap-3">
@@ -227,81 +227,107 @@ function RecentLearning({ refreshId }: { refreshId: number }) {
 }
 
 function LookupReview({ report, allowed, refresh }: { report: Review["reports"][number]; allowed: boolean; refresh: () => Promise<void> }) {
-    const { lookup, validation, state, toolId, revision, id } = report;
+    const { lookup, program, validation, state, toolId, revision, id } = report;
     const active = state === "active";
     const [busy, setBusy] = useState(false);
     if (report.decision !== "candidate") return null;
     if (state === "rejected") return <p>This version was rejected. A new research request can propose a replacement.</p>;
-    if (!lookup || !validation)
-        return <p>No supported mapping passed validation. Retry research to request a new one. Generated scripts cannot be approved here.</p>;
+    const spec = program ?? lookup;
+    if (!spec || !validation)
+        return (
+            <p>
+                {program ? "The program did not pass its clean workspace test." : "No supported tool passed validation."} Retry research to request a
+                new version.
+            </p>
+        );
+    const noun = program ? "program" : "lookup";
     const decide = async (action: "approve" | "reject" | "revoke") => {
-        const title = { approve: "Approve lookup", reject: "Reject draft", revoke: "Revoke lookup" }[action];
+        const title = { approve: `Approve ${noun}`, reject: "Reject draft", revoke: `Revoke ${noun}` }[action];
         const message = {
-            approve: `Allow all configured learning operators to send one public ${lookup.input} identifier to ${lookup.endpoint} on request in any live chat. Results may appear in that chat. Approval covers this version only.`,
+            approve: lookup
+                ? `Allow all configured learning operators to send one public ${lookup.input} identifier to ${lookup.endpoint} on request in any live chat. Results may appear in that chat. Approval covers this version only.`
+                : "Allow all configured learning operators to run this exact program in a fresh container. It can install packages, contact public sites and send them its input. Its output may appear in chat. Review the entire script first.",
             reject: "This version will remain inactive. No network request will be made.",
             revoke: "Stop pending requests and remove permission for future lookups. Data already sent cannot be recalled.",
         }[action];
-        if (!(await confirm({ title: `${title}?`, action: title, message, danger: action !== "approve" }))) return;
+        if (!(await confirm({ title: `${title}?`, action: title, message, danger: action !== "approve" || !!program }))) return;
         setBusy(true);
-        await act(() => api("/learning/lookups", { method: "POST", body: { id, revision, action } }), "Lookup updated");
+        await act(() => api("/learning/lookups", { method: "POST", body: { id, revision, action } }), "Tool updated");
         await act(refresh);
         setBusy(false);
     };
     return (
         <section class="rounded-box bg-base-200 p-4 grid gap-3">
             <div class="flex flex-wrap gap-2 items-center">
-                <h4 class="font-semibold">Public lookup</h4>
+                <h4 class="font-semibold">{program ? "Sandboxed program" : "Public lookup"}</h4>
                 <Pill tone={active ? "ok" : ""}>{state}</Pill>
             </div>
-            <code class="text-xs break-all">GET {lookup.endpoint}</code>
-            <Facts
-                rows={[
-                    ["Input", lookup.input],
-                    ["Example request", <code class="text-xs break-all">{validation.exampleUrl}</code>],
-                    [
-                        "Response fields",
-                        <div>
-                            {lookup.fields.map((field) => (
-                                <div key={field.path}>
-                                    <code>{field.path}</code> → {field.label} = {field.expected}
-                                </div>
-                            ))}
-                        </div>,
-                    ],
-                    [
-                        "Authentication",
-                        validation.credential ? (
-                            validation.ready ? (
-                                "Bearer key configured"
-                            ) : (
-                                <span>
-                                    Set <code class="break-all">{validation.credential}</code> in .env and restart.
-                                </span>
-                            )
-                        ) : (
-                            "No key"
-                        ),
-                    ],
-                ]}
-            />
-            <details>
-                <summary class="cursor-pointer">Synthetic response test passed</summary>
-                <pre class="text-xs whitespace-pre-wrap break-all">{lookup.exampleJson}</pre>
-            </details>
+            {program && (
+                <>
+                    <p>Passed one example in a fresh workspace. Check the full script and its network use before approval.</p>
+                    <Facts
+                        rows={[
+                            ["Example input", program.exampleInput],
+                            ["Verified output", program.exampleOutput],
+                            ["Access", "Bash, temporary files, packages and public HTTP(S)"],
+                        ]}
+                    />
+                    <pre class="overflow-auto max-h-96 min-w-0 bg-base-100 rounded p-3 text-xs">{program.script}</pre>
+                </>
+            )}
+            {lookup && (
+                <>
+                    <code class="text-xs break-all">GET {lookup.endpoint}</code>
+                    <Facts
+                        rows={[
+                            ["Input", lookup.input],
+                            ["Example request", <code class="text-xs break-all">{validation.exampleUrl}</code>],
+                            [
+                                "Response fields",
+                                <div>
+                                    {lookup.fields.map((field) => (
+                                        <div key={field.path}>
+                                            <code>{field.path}</code> → {field.label} = {field.expected}
+                                        </div>
+                                    ))}
+                                </div>,
+                            ],
+                            [
+                                "Authentication",
+                                validation.credential ? (
+                                    validation.ready ? (
+                                        "Bearer key configured"
+                                    ) : (
+                                        <span>
+                                            Set <code class="break-all">{validation.credential}</code> in .env and restart.
+                                        </span>
+                                    )
+                                ) : (
+                                    "No key"
+                                ),
+                            ],
+                        ]}
+                    />
+                    <details>
+                        <summary class="cursor-pointer">Synthetic response test passed</summary>
+                        <pre class="text-xs whitespace-pre-wrap break-all">{lookup.exampleJson}</pre>
+                    </details>
+                </>
+            )}
             {active && (
                 <p>
-                    Ask Akane about <code>{`\`${lookup.exampleInput}\``}</code> or use{" "}
+                    Ask Akane about <code>{`\`${spec.exampleInput}\``}</code> or use{" "}
                     <code>
-                        /akanebot do lookup {toolId} {lookup.exampleInput}
+                        /akanebot do lookup {toolId} {spec.exampleInput}
                     </code>
-                    . Replace the example with a public identifier.
+                    . Replace the example with public input.
                 </p>
             )}
-            {!allowed && <p>Lookup execution is disabled in configuration.</p>}
+            {!allowed && <p>Tool execution is disabled in configuration.</p>}
             <div class="flex flex-wrap gap-2">
                 {active ? (
                     <button type="button" class="btn btn-error btn-outline btn-sm" disabled={busy} onClick={() => decide("revoke")}>
-                        Revoke lookup
+                        Revoke {noun}
                     </button>
                 ) : (
                     <>
@@ -311,7 +337,7 @@ function LookupReview({ report, allowed, refresh }: { report: Review["reports"][
                             disabled={busy || !allowed || !validation.ready}
                             onClick={() => decide("approve")}
                         >
-                            Approve lookup
+                            Approve {noun}
                         </button>
                         <button type="button" class="btn btn-ghost btn-sm" disabled={busy} onClick={() => decide("reject")}>
                             Reject draft
@@ -395,7 +421,7 @@ function View() {
                                             ? "No verified integration to approve."
                                             : report.decision === "manual"
                                               ? "Manual workflow only. No installation available."
-                                              : "Only the reviewed GET mapping can run. Check the service documentation before approving."}
+                                              : "Check the proposed tool and its access before approving."}
                                     </p>
                                     <p class="whitespace-pre-wrap break-words">
                                         <bdi>{report.evidence}</bdi>

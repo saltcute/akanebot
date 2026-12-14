@@ -6,7 +6,7 @@ import { Codex } from "@openai/codex-sdk";
 import { z } from "zod";
 import { discoveryPrompt, discoverySchema } from "../skills/discovery.ts";
 import { improvementPrompt, prompt, proposalSchema } from "../skills/recipe.ts";
-import { researchPrompt, workerReportSchema } from "../skills/research.ts";
+import { programInput, programOutput, programSchema, researchPrompt, workerReportSchema } from "../skills/research.ts";
 import { shell, startGateway } from "./workspace.ts";
 
 // Codex refuses to create its helper aliases under the system temporary directory.
@@ -62,6 +62,21 @@ node -e "if(require('fs').readFileSync('marker','utf8')!=='ok')process.exit(1)"
 git --version && npm --version`);
             if (probe.exitCode !== 0 || (await shell("cat marker")).output !== "ok") throw new Error("Workspace verification failed");
             console.log(JSON.stringify("Isolated workspace passed offline checks."));
+        } finally {
+            close();
+        }
+        return;
+    }
+    if (action === "execute") {
+        if (existsSync("/account/auth.json") || existsSync(auth)) throw new Error("Execution must be credential-free");
+        const close = await startGateway();
+        try {
+            const task = z.strictObject({ program: programSchema, input: programInput }).parse(JSON.parse(readFileSync(0, "utf8")));
+            const setup = await shell("python3 -m venv /work/venv");
+            if (setup.exitCode !== 0) throw new Error("Workspace setup failed");
+            const response = await shell(task.program.script, `${task.input}\n`, 60);
+            if (response.exitCode !== 0 || response.truncated) throw new Error("Program failed");
+            console.log(JSON.stringify(programOutput.parse(response.output)));
         } finally {
             close();
         }

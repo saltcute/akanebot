@@ -17,6 +17,7 @@ export type SourceLearning = {
         research?: (topic: string, signal: AbortSignal, origin?: JobOrigin) => Promise<Report>;
         install: boolean;
         lookup?: PublicLookup;
+        program?: (id: number, input: string, signal: AbortSignal) => Promise<string>;
         upload?: Upload;
     };
     practice?: (signal: AbortSignal, origin?: JobOrigin) => Promise<Proposal>;

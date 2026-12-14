@@ -6,7 +6,26 @@ export const briefSchema = z
     .min(5)
     .max(400)
     .regex(/^[^\r\n]+$/);
-// The only executable part of a reviewed report is this bounded description of one GET.
+// Keep the GET path narrow. Programs run only in the separate disposable execution image.
+export const programSchema = z.strictObject({
+    script: z.string().min(1).max(20000),
+    exampleInput: z.string().min(1).max(80),
+    exampleOutput: z.string().min(1).max(400),
+});
+export type Program = z.infer<typeof programSchema>;
+export const programInput = z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .regex(/^[\p{L}\p{M}\p{N} ._+,:/-]+$/u)
+    .refine((s) => !/https?:|www\.|\d{9}|[a-z\d_-]{24}/i.test(s));
+export const programOutput = z
+    .string()
+    .trim()
+    .min(1)
+    .max(400)
+    .refine((s) => !/https?:|www\.|[<>[\]@]|\p{Cc}|\p{Cf}/iu.test(s));
 export const lookupSchema = z.strictObject({
     endpoint: z.string().max(300),
     input: z.enum(["slug", "number", "repository"]),
@@ -31,9 +50,13 @@ export const reportSchema = z.strictObject({
     connector: z.string().max(10000),
     mockTests: z.string().max(10000),
     lookup: lookupSchema.nullable().optional(),
+    program: programSchema.nullable().optional(),
+    programTest: z.enum(["passed", "failed"]).optional(),
 });
-// Structured output requires all fields. Older database rows can lack a lookup.
-export const workerReportSchema = reportSchema.extend({ lookup: lookupSchema.nullable() });
+// Test status is supplied by the runner. The model cannot self-certify.
+export const workerReportSchema = reportSchema
+    .omit({ programTest: true })
+    .extend({ lookup: lookupSchema.nullable(), program: programSchema.nullable() });
 export type Report = z.infer<typeof reportSchema>;
 
 // A chat-triggered job can describe a public capability, never supply a prompt or concrete lookup arguments.
@@ -61,8 +84,9 @@ No user accounts, arbitrary text, URLs, private data, cookies, actions, credenti
 Select one to six short public values. Use simple English labels, dot-separated JSON object keys or array indices as paths,
 and expected scalar values as strings. Provide a synthetic exampleInput and exampleJson string that match those fields.
 Example: https://api.github.com/repos/{input} with repository input, path stargazers_count and expected "42".
-Leave connector and mockTests empty for a lookup. If a verified API cannot fit, set lookup to null and draft separate TypeScript and mocked Vitest examples for human review only.
-Write and run code in the workspace to validate your approach. Install dependencies as needed. Use synthetic inputs for tests. Never include actual secrets or send chat data.
-If the contract is uncertain return unresolved, or manual if only a human workflow exists. Set lookup to null and leave unsupported code fields empty.
+For other reusable tasks including local computations, conversions, scraping public pages when permitted, or multi-step tools, use program instead. Supply exactly one of program and lookup for an executable candidate. A local computation requires no service.
+Write and test the exact program with the workspace shell. The script is Bash in /work. It can run Python or Node via heredocs, install packages, and use any tools in the sandbox. Read one line from stdin as data, never as code. The caller supplies 1-80 public characters (letters, digits, spaces and ._+,:/-). Use no user credentials. Start from an empty /work with an activated Python venv every time. Pin dependency versions. Print only one short plain line, up to 400 characters, with no URLs, mentions or markup. Keep diagnostics quiet. Supply a deterministic exampleInput and exact exampleOutput. A fresh sandbox will rerun this example before review. Describe dependencies and any data that leaves the workspace.
+Leave connector and mockTests empty for an executable candidate. Install dependencies as needed. Use synthetic inputs for tests. Never send chat data or secrets.
+If automation permission is uncertain return unresolved, or manual if only a human workflow exists. Set both program and lookup to null in these cases.
 Public goal: ${JSON.stringify(briefSchema.parse(brief))}`;
 }
