@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
@@ -27,7 +27,7 @@ import { NoSearch, type SearchBackend } from "../src/llm/search.ts";
 import { MemoryStore, type SavedImageDraft } from "../src/memory/store.ts";
 import type { Persona } from "../src/persona/schema.ts";
 import { type Pacing, pacingSchema } from "../src/reply/timing.ts";
-import { type ControlOptions, Runtime } from "../src/runtime.ts";
+import { type ControlOptions, type Deploy, Runtime } from "../src/runtime.ts";
 import { Catalog } from "../src/skills/catalog.ts";
 import { intentSchema } from "../src/skills/lessons.ts";
 import type { WorkerStatus } from "../src/skills/practice.ts";
@@ -92,6 +92,7 @@ type Setup = {
     replyIsBlind?: boolean;
     links?: LinkOpener;
     repoDir?: string;
+    deploy?: Deploy;
     captureReplies?: boolean;
     maxShare?: number;
 };
@@ -216,6 +217,7 @@ async function setup(options: Setup) {
         ...(options.links ? { links: options.links } : {}),
         ...(options.captureReplies ? { captureReplies: true } : {}),
         ...(options.repoDir ? { repoDir: options.repoDir } : {}),
+        ...(options.deploy ? { deploy: options.deploy } : {}),
     });
     await runtime.start();
     const settle = async (ms = 1000) => {
@@ -863,6 +865,151 @@ describe("Runtime", () => {
             expect(run(dir, "rev-parse", "HEAD").trim()).toBe(base);
             expect(runtime.learningReview()?.changes[0]).toMatchObject({ state: "committed", branch: `akane/change-${change?.id}` });
             expect(trace.ofKind("control.web").map((event) => event.detail)).toEqual([{ action: "change_commit", id: change?.id }]);
+            catalog.close();
+            rmSync(dir, { recursive: true, force: true });
+        });
+        /** A change stored for review, as the worker would report it, written against `base`. */
+        function pendingChange(catalog: Catalog, base: string, diff: string) {
+            const session = catalog.sessions.create(origin("cli:group", "cli:admin", "m1"), "change", "hello twice", { task: "Say hello twice." });
+            const id = catalog.storeChange(session, {
+                decision: "ready",
+                title: "Say hello twice",
+                summary: "Changes hello.",
+                risks: "",
+                tests: "",
+                evidence: "",
+                blocker: "",
+                diff,
+                base,
+                verification: { passed: true, output: "ok" },
+            });
+            return { id, revision: catalog.changeRecord(id)?.revision ?? "" };
+        }
+        it("deploys a change written against what she runs by moving the checkout forward to it and restarting", async () => {
+            const { dir, base, diff, run } = repository();
+            const catalog = new Catalog(":memory:", new ManualClock());
+            const checks: string[][] = [];
+            let restarts = 0;
+            const deploy: Deploy = {
+                verify: async (from, commit) => {
+                    checks.push([from, commit]);
+                    return { passed: true, output: "" };
+                },
+                restart: () => {
+                    restarts++;
+                },
+            };
+            const { runtime, trace, settle } = await setup({
+                learning: { operators: ["cli:admin"], catalog, review: { install: true } },
+                repoDir: dir,
+                deploy,
+            });
+            const { id, revision } = pendingChange(catalog, base, diff);
+            expect(runtime.learningReview()).toMatchObject({ canDeploy: true, deploy: null });
+            expect(await runtime.deployChange(id, "0".repeat(64))).toBe("unavailable");
+            expect(await runtime.deployChange(id, revision)).toBe("started");
+            expect(await runtime.deployChange(id, revision)).toBe("busy");
+            expect(await runtime.decideChange(id, revision, "reject")).toBe("unavailable");
+            await settle(0);
+            // What she checked when she wrote it is exactly what goes in, so nothing is checked again.
+            expect(checks).toEqual([]);
+            const head = run(dir, "rev-parse", "HEAD").trim();
+            expect(run(dir, "rev-parse", "HEAD~1").trim()).toBe(base);
+            expect(run(dir, "log", "-1", "--format=%an|%s").trim()).toBe("Akane (akanebot)|Say hello twice");
+            expect(readFileSync(join(dir, "hello.ts"), "utf8")).toBe("export const hello = 2;\n");
+            expect(run(dir, "status", "--porcelain")).toBe("");
+            expect(runtime.learningReview()?.changes[0]).toMatchObject({ state: "deployed", deployed: head });
+            expect(runtime.learningReview()?.deploy).toMatchObject({ id, stage: "restarting" });
+            expect(restarts).toBe(0);
+            await settle(3000);
+            expect(restarts).toBe(1);
+            expect(trace.ofKind("control.web").map((event) => event.detail)).toEqual([{ action: "change_deploy", id }]);
+            catalog.close();
+            rmSync(dir, { recursive: true, force: true });
+        });
+        it("checks a change again on top of what she runs when that moved on, and applies nothing when it fails", async () => {
+            const { dir, base, diff, run } = repository();
+            writeFileSync(join(dir, "other.ts"), "export const other = 1;\n");
+            run(dir, "add", "-A");
+            run(dir, "commit", "-qm", "later");
+            const head = run(dir, "rev-parse", "HEAD").trim();
+            const catalog = new Catalog(":memory:", new ManualClock());
+            const checks: string[][] = [];
+            let passes = false;
+            let restarts = 0;
+            const deploy: Deploy = {
+                verify: async (from, commit) => {
+                    checks.push([from, commit]);
+                    return { passed: passes, output: passes ? "" : "1 test failed" };
+                },
+                restart: () => {
+                    restarts++;
+                },
+            };
+            const { runtime, trace, settle } = await setup({
+                learning: { operators: ["cli:admin"], catalog, review: { install: true } },
+                repoDir: dir,
+                deploy,
+            });
+            const { id, revision } = pendingChange(catalog, base, diff);
+            expect(await runtime.deployChange(id, revision)).toBe("started");
+            await settle(0);
+            expect(checks).toHaveLength(1);
+            expect(checks[0]?.[0]).toBe(head);
+            expect(runtime.learningReview()?.deploy).toMatchObject({ id, stage: "failed", output: "1 test failed" });
+            expect(run(dir, "rev-parse", "HEAD").trim()).toBe(head);
+            expect(readFileSync(join(dir, "hello.ts"), "utf8")).toBe("export const hello = 1;\n");
+            expect(runtime.learningReview()?.changes[0]).toMatchObject({ state: "pending" });
+            expect(trace.ofKind("alert").map((event) => event.detail)).toContainEqual({ reason: "change_deploy_failed", id, step: "verify" });
+            passes = true;
+            expect(await runtime.deployChange(id, revision)).toBe("started");
+            await settle(0);
+            await settle(3000);
+            expect(run(dir, "rev-parse", "HEAD~1").trim()).toBe(head);
+            expect(run(dir, "show", "HEAD:hello.ts")).toBe("export const hello = 2;\n");
+            expect(run(dir, "show", "HEAD:other.ts")).toBe("export const other = 1;\n");
+            expect(checks[1]).toEqual([head, run(dir, "rev-parse", "HEAD").trim()]);
+            expect(restarts).toBe(1);
+            catalog.close();
+            rmSync(dir, { recursive: true, force: true });
+        });
+        it("won't deploy into an untidy checkout, during a learning job, with new dependencies, or when it isn't switched on", async () => {
+            const { dir, base, diff, run } = repository();
+            const catalog = new Catalog(":memory:", new ManualClock());
+            const deploy: Deploy = {
+                verify: async () => ({ passed: true, output: "" }),
+                restart: () => {
+                    throw new Error("unused");
+                },
+            };
+            let current: WorkerStatus["current"] = { kind: "research", startedAt: 0 };
+            const workerStatus = async (): Promise<WorkerStatus> => ({
+                startedAt: 0,
+                available: true,
+                queued: 0,
+                current,
+                last: null,
+                skills: { running: 0, queued: 0, warm: true },
+            });
+            const learning = { operators: ["cli:admin"], catalog, review: { install: true } };
+            const { runtime } = await setup({ learning, repoDir: dir, deploy, workerStatus });
+            const { id, revision } = pendingChange(catalog, base, diff);
+            expect(await runtime.deployChange(id, revision)).toBe("learning");
+            current = null;
+            writeFileSync(join(dir, "hello.ts"), "export const hello = 5;\n");
+            expect(await runtime.deployChange(id, revision)).toBe("checkout");
+            run(dir, "checkout", "-q", "--", "hello.ts");
+            run(dir, "checkout", "-q", "--detach", "HEAD");
+            expect(await runtime.deployChange(id, revision)).toBe("checkout");
+            run(dir, "checkout", "-q", "main");
+            const lockfile = `diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml\nnew file mode 100644\n--- /dev/null\n+++ b/pnpm-lock.yaml\n@@ -0,0 +1 @@\n+lockfileVersion: 9\n`;
+            const withDependencies = pendingChange(catalog, base, diff + lockfile);
+            expect(await runtime.deployChange(withDependencies.id, withDependencies.revision)).toBe("dependencies");
+            expect(runtime.learningReview()?.deploy).toBeNull();
+            expect(run(dir, "rev-parse", "HEAD").trim()).toBe(base);
+            const off = await setup({ learning, repoDir: dir });
+            expect(off.runtime.learningReview()?.canDeploy).toBe(false);
+            expect(await off.runtime.deployChange(id, revision)).toBe("unavailable");
             catalog.close();
             rmSync(dir, { recursive: true, force: true });
         });

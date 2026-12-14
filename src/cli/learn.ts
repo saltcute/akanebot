@@ -14,6 +14,7 @@ import {
     skillRunnerWarm,
     stopSkillRunner,
     sweepOrphans,
+    verifyCommit,
     warmSkillRunner,
 } from "../llm/learning.ts";
 import { Catalog, evaluate, SKILL_PATH } from "../skills/catalog.ts";
@@ -97,6 +98,7 @@ async function main() {
                     executeSkill,
                     (c, s, task, live) => proposeChange(c, s, task, live),
                     skillRunnerWarm,
+                    (c, s, base, commit) => verifyCommit(c, s, base, commit),
                 );
                 await new Promise<void>((resolve, reject) => {
                     server.once("fatal", reject);

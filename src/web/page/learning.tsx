@@ -1,13 +1,14 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { ActivityEvent, LearningAction, LearningReview, LearningWorker } from "../api-types.ts";
 import type { Tab } from "./app.tsx";
 import { learningSummary, showDecisions } from "./dialogs.tsx";
 import { ResearchConversations } from "./research.tsx";
-import { act, api, confirm, Facts, Loading, Pill, Time, tick, useStore } from "./ui.tsx";
+import { act, api, confirm, Facts, Loading, Pill, Time, tick, toast, useStore } from "./ui.tsx";
 
 type Review = NonNullable<LearningReview>;
 type Provider = Review["providers"][number];
 type Decide = (id: number, action: LearningAction, label: string, message: string) => void;
+type JobKind = NonNullable<Extract<LearningWorker, { state: "online" }>["status"]["current"]>["kind"];
 
 function Service({ item, review, decide }: { item: Provider; review: Review; decide: Decide }) {
     const { adapter, id, state } = item;
@@ -134,13 +135,14 @@ function Worker({ refreshId }: { refreshId: number }) {
     }, [poll, refreshId]);
 
     const status = worker && worker !== "error" && worker.state === "online" ? worker.status : null;
-    const jobName = (kind: "discovery" | "training" | "research" | "skill" | "change") =>
+    const jobName = (kind: JobKind) =>
         ({
             discovery: "Provider discovery",
             training: "Scene training",
             research: "Learning a skill",
             skill: "Running a skill",
             change: "Writing a change to herself",
+            verification: "Checking a change before it's deployed",
         })[kind];
     return (
         <section class="card card-border bg-base-100" aria-label="Learning worker">
@@ -239,6 +241,16 @@ function RecentLearning({ refreshId }: { refreshId: number }) {
 
 type Skill = Review["skills"][number];
 type Change = Review["changes"][number];
+type Deploying = NonNullable<Review["deploy"]>;
+
+/** How often the tab asks how a deploy is going, and whether she's back after one. */
+const DEPLOY_POLL_MS = 3000;
+const DEPLOY_STAGES: Record<Exclude<Deploying["stage"], "failed">, string> = {
+    preparing: "Putting it on top of the code she runs now.",
+    testing: "Running pnpm check in the sandbox with it on top of the code she runs now. This takes a few minutes.",
+    applying: "Moving the bot's checkout forward to it.",
+    restarting: "Restarting her with it. This page picks up again when she's back, in about a minute.",
+};
 
 /** A diff shown as text, a line at a time, coloured by what it does. Nothing in it is ever treated as markup. */
 function Diff({ diff }: { diff: string }) {
@@ -280,7 +292,17 @@ function ChangeCard({ item, review, refresh }: { item: Change; review: Review; r
         await act(refresh);
         setBusy(false);
     };
-    const tone = state === "committed" ? "ok" : state === "pending" ? "accent" : "";
+    const deploying = review.deploy?.id === id ? review.deploy : null;
+    const deployBusy = !!review.deploy && review.deploy.stage !== "failed";
+    const deploy = async () => {
+        const message = `Commit this change on top of the code she runs now, check it again in the sandbox if that code has moved on since ${item.base.slice(0, 12)}, move the bot's checkout forward to it and restart her. She goes offline for about a minute. Read the whole diff first: once running, it has the bot's access to its tokens, chat logs and memories.`;
+        if (!(await confirm({ title: "Deploy this change?", action: "Deploy", message, danger: true }))) return;
+        setBusy(true);
+        await act(() => api("/learning/changes/deploy", { method: "POST", body: { id, revision } }), "Deploying");
+        await act(refresh);
+        setBusy(false);
+    };
+    const tone = state === "committed" || state === "deployed" ? "ok" : state === "pending" ? "accent" : "";
     const check = item.verification;
     return (
         <article class="card card-border bg-base-100">
@@ -322,6 +344,7 @@ function ChangeCard({ item, review, refresh }: { item: Change; review: Review; r
                         !!item.risks && ["Risks", <bdi class="whitespace-pre-wrap">{item.risks}</bdi>],
                         !!item.tests && ["Tests", <bdi>{item.tests}</bdi>],
                         !!item.branch && ["Branch", <code>{item.branch}</code>],
+                        !!item.deployed && ["Deployed as", <code>{item.deployed.slice(0, 12)}</code>],
                     ]}
                 />
                 {item.flags.length > 0 && (
@@ -346,24 +369,62 @@ function ChangeCard({ item, review, refresh }: { item: Change; review: Review; r
                         <Diff diff={item.diff} />
                     </details>
                 )}
-                {item.branch && (
+                {item.branch && state === "committed" && (
                     <p class="text-sm">
-                        Review and merge it yourself, for example with <code>git merge {item.branch}</code>, then restart the bot.
+                        {review.canDeploy ? "Deploy it, or review" : "Review"} and merge it yourself, for example with{" "}
+                        <code>git merge {item.branch}</code>, then restart the bot.
                     </p>
                 )}
+                {item.installs && review.canDeploy && (state === "pending" || state === "committed") && (
+                    <p class="text-sm">
+                        It changes dependencies, so it can't be deployed from here. Commit it to a branch, merge it, run <code>pnpm install</code> and
+                        restart the bot.
+                    </p>
+                )}
+                {deploying && (
+                    <div role="status" class={`alert ${deploying.stage === "failed" ? "alert-error" : "alert-info"}`}>
+                        {deploying.stage !== "failed" && <span class="spinner" />}
+                        <div class="grid min-w-0 gap-1">
+                            {deploying.stage === "failed" ? (
+                                <>
+                                    <strong>Not deployed</strong>
+                                    <span class="break-words">{deploying.problem}</span>
+                                </>
+                            ) : (
+                                <span class="break-words">{DEPLOY_STAGES[deploying.stage]}</span>
+                            )}
+                            {deploying.output && (
+                                <details>
+                                    <summary class="cursor-pointer text-sm">Output of pnpm check</summary>
+                                    <pre class="whitespace-pre-wrap break-words text-xs mt-2 max-h-72 overflow-auto">{deploying.output}</pre>
+                                </details>
+                            )}
+                        </div>
+                    </div>
+                )}
                 <div class="flex flex-wrap gap-2">
-                    {state === "pending" && (
+                    {review.canDeploy && (state === "pending" || state === "committed") && (
                         <button
                             type="button"
                             class="btn btn-primary btn-sm"
-                            disabled={busy || !review.canCommit || !item.verified}
+                            disabled={busy || deployBusy || !item.verified || item.installs}
+                            onClick={deploy}
+                        >
+                            Deploy
+                        </button>
+                    )}
+                    {state === "pending" && (
+                        <button
+                            type="button"
+                            class={`btn btn-sm ${review.canDeploy ? "" : "btn-primary"}`}
+                            disabled={busy || deployBusy || !review.canCommit || !item.verified}
                             onClick={() => decide("commit")}
                         >
                             Commit to a branch
                         </button>
                     )}
                     {(state === "pending" || state === "draft") && (
-                        <button type="button" class="btn btn-ghost btn-sm" disabled={busy} onClick={() => decide("reject")}>
+                        <button type="button" class="btn btn-ghost btn-sm" disabled={busy || !!deploying} onClick={() => decide("reject")}>
                             Reject
                         </button>
                     )}
@@ -500,6 +561,29 @@ function View() {
     useEffect(() => {
         void act(refresh);
     }, []);
+    // While a deploy goes on, follow it, and through the restart that ends it, until she answers again.
+    const [away, setAway] = useState(false);
+    const restarting = useRef(false);
+    const deploying = !!review?.deploy && review.deploy.stage !== "failed";
+    useEffect(() => {
+        if (!deploying && !away) return;
+        const timer = setInterval(async () => {
+            try {
+                const next = (await api<{ review: LearningReview }>("/learning")).review;
+                if (next?.deploy?.stage === "restarting") restarting.current = true;
+                else if (restarting.current && !next?.deploy) {
+                    restarting.current = false;
+                    toast("She's back, running the change");
+                }
+                setReview(next);
+                setAway(false);
+            } catch {
+                restarting.current = true;
+                setAway(true);
+            }
+        }, DEPLOY_POLL_MS);
+        return () => clearInterval(timer);
+    }, [deploying, away]);
     const decide: Decide = async (id, action, label, message) => {
         if (!(await confirm({ title: `${label}?`, action: label, message, danger: action === "allow" || action === "revoke" }))) return;
         await act(() => api("/learning", { method: "POST", body: { id, action } }), "Learning updated");
@@ -507,7 +591,7 @@ function View() {
     };
     return (
         <main class="scroll bg-base-200">
-            <div class="mx-auto max-w-4xl p-4 sm:p-6 grid gap-4">
+            <div class="mx-auto max-w-4xl p-4 sm:p-6 grid grid-cols-1 gap-4">
                 <header class="flex items-center justify-between gap-2">
                     <h1 class="text-xl font-bold">Learning</h1>
                     <button
@@ -521,6 +605,12 @@ function View() {
                         Refresh
                     </button>
                 </header>
+                {away && (
+                    <p role="status" class="alert alert-info">
+                        <span class="spinner" />
+                        <span class="min-w-0 break-words">Restarting. This page picks up again when she's back.</span>
+                    </p>
+                )}
                 <Worker refreshId={refreshId} />
                 {review && <ResearchConversations refreshId={refreshId} onResult={refresh} />}
                 <RecentLearning refreshId={refreshId} />
@@ -545,7 +635,10 @@ function View() {
                         <h2 class="text-lg font-semibold">Proposed changes</h2>
                         <p class="text-sm">
                             Changes Akane wrote to her own code when an operator asked for something only that would allow. Each passed or failed{" "}
-                            <code>pnpm check</code> on a clean copy. Nothing is applied until you commit it to a branch and merge it yourself.
+                            <code>pnpm check</code> on a clean copy.{" "}
+                            {review.canDeploy
+                                ? "Nothing is applied until you deploy it, or commit it to a branch and merge it yourself."
+                                : "Nothing is applied until you commit it to a branch and merge it yourself."}
                         </p>
                         {review.changes.length === 0 && <p>No proposed changes yet.</p>}
                         {review.changes.map((item) => (

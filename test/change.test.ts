@@ -1,22 +1,28 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ManualClock } from "../src/lib/clock.ts";
 import { workerArgs, workspaceArgs } from "../src/llm/learning.ts";
-import { changeBranch, commitToBranch } from "../src/skills/apply.ts";
+import { changeBranch, checkoutState, commitToBranch, fastForward, stackChange } from "../src/skills/apply.ts";
 import { Catalog } from "../src/skills/catalog.ts";
-import { type ChangeReport, changePrompt, checkDiff, verifiedChange } from "../src/skills/change.ts";
-import { requestChange, serveLearning } from "../src/skills/practice.ts";
+import { type ChangeReport, changePrompt, checkDiff, needsInstall, verifiedChange } from "../src/skills/change.ts";
+import { requestChange, serveLearning, verifyDeploy } from "../src/skills/practice.ts";
 import { origin } from "../src/skills/sessions.ts";
 
+// The test's own git runs no hooks, so a hook that ran can only have come from the code under test.
 const git = (cwd: string, ...args: string[]) =>
-    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@localhost", "-c", "init.defaultBranch=main", ...args], {
-        cwd,
-        encoding: "utf8",
-    });
+    execFileSync(
+        "git",
+        ["-c", "user.name=Test", "-c", "user.email=test@localhost", "-c", "init.defaultBranch=main", "-c", "core.hooksPath=.git/no-hooks", ...args],
+        {
+            cwd,
+            encoding: "utf8",
+        },
+    );
 
 /** A repository with one commit, and a diff made against it the way the worker makes one. */
 function repository() {
@@ -141,6 +147,112 @@ describe("changes to her own source", () => {
             await expect(commitToBranch({ repo: dir, base, diff, branch: "main", title: "x", body: "y" })).rejects.toThrow("Unexpected");
         } finally {
             rmSync(dir, { recursive: true, force: true });
+        }
+    });
+    it("deploys only a verified change still waiting, and says which need an install first", () => {
+        const catalog = new Catalog(":memory:", new ManualClock());
+        const { diff } = repository();
+        const session = catalog.sessions.create(origin("qq:g", "qq:op", "m1"), "change", "post skill pictures", { task: "Let her post pictures." });
+        const failed = catalog.storeChange(session, report(diff, false));
+        const id = catalog.storeChange(session, report(diff));
+        const revision = catalog.changeRecord(id)?.revision ?? "";
+        expect(catalog.changeRecord(id)).toMatchObject({ installs: false, deployed: null });
+        expect(catalog.markDeployed(failed, catalog.changeRecord(failed)?.revision ?? "", "c".repeat(40))).toBe(false);
+        expect(catalog.markDeployed(id, "0".repeat(64), "c".repeat(40))).toBe(false);
+        expect(catalog.markDeployed(id, revision, "c".repeat(40))).toBe(true);
+        expect(catalog.changeRecord(id)).toMatchObject({ state: "deployed", deployed: "c".repeat(40) });
+        expect(catalog.markDeployed(id, catalog.changeRecord(id)?.revision ?? "", "d".repeat(40))).toBe(false);
+        expect(catalog.decideChange(id, catalog.changeRecord(id)?.revision ?? "", "reject")).toBe(false);
+        expect(needsInstall(["src/a.ts", "package.json"])).toBe(true);
+        expect(needsInstall(["pnpm-lock.yaml"])).toBe(true);
+        expect(needsInstall(["src/package.ts"])).toBe(false);
+        catalog.close();
+    });
+    it("stacks a change on a checkout that moved on and moves the checkout forward only while it's tidy, never running its hooks", async () => {
+        const { dir, base, diff } = repository();
+        try {
+            const marker = join(dir, "hook-ran");
+            for (const hook of ["pre-commit", "post-checkout", "post-commit", "post-merge", "pre-merge-commit"]) {
+                writeFileSync(join(dir, ".git/hooks", hook), `#!/bin/sh\ntouch ${marker}\n`);
+                chmodSync(join(dir, ".git/hooks", hook), 0o755);
+            }
+            writeFileSync(join(dir, "src/later.ts"), "export const later = 1;\n");
+            git(dir, "add", "-A");
+            git(dir, "commit", "-qm", "later");
+            const head = git(dir, "rev-parse", "HEAD").trim();
+            expect(await checkoutState(dir)).toEqual({ head, branch: "main", clean: true });
+            const commit = await stackChange({ repo: dir, head, diff, title: "Say hello twice", body: "Changes hello." });
+            expect(git(dir, "rev-parse", `${commit}~1`).trim()).toBe(head);
+            expect(git(dir, "show", `${commit}:src/hello.ts`)).toBe("export const hello = 2;\n");
+            expect(git(dir, "worktree", "list").trim().split("\n")).toHaveLength(1);
+            expect(git(dir, "rev-parse", "HEAD").trim()).toBe(head);
+            // A change that clashes with what the checkout has now goes nowhere.
+            writeFileSync(join(dir, "src/hello.ts"), "export const hello = 3;\n");
+            git(dir, "commit", "-qam", "clash");
+            const moved = git(dir, "rev-parse", "HEAD").trim();
+            await expect(stackChange({ repo: dir, head: moved, diff, title: "x", body: "y" })).rejects.toThrow();
+            expect(git(dir, "worktree", "list").trim().split("\n")).toHaveLength(1);
+            // The checkout moves forward only from where the deploy found it, with nothing uncommitted.
+            await expect(fastForward(dir, head, commit)).rejects.toThrow("moved");
+            git(dir, "reset", "-q", "--hard", head);
+            writeFileSync(join(dir, "src/later.ts"), "export const later = 2;\n");
+            expect((await checkoutState(dir)).clean).toBe(false);
+            await expect(fastForward(dir, head, commit)).rejects.toThrow("moved");
+            git(dir, "checkout", "-q", "--", "src/later.ts");
+            await fastForward(dir, head, commit);
+            expect(git(dir, "rev-parse", "HEAD").trim()).toBe(commit);
+            expect(readFileSync(join(dir, "src/hello.ts"), "utf8")).toBe("export const hello = 2;\n");
+            expect(git(dir, "symbolic-ref", "--short", "HEAD").trim()).toBe("main");
+            expect(existsSync(marker)).toBe(false);
+            expect(base).not.toBe(head);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+    it("checks a deploy only for an operator, as the commits it names", async () => {
+        const root = mkdtempSync(join(tmpdir(), "akane-verify-socket-"));
+        const path = join(root, "worker.sock");
+        const clock = new ManualClock();
+        const catalog = new Catalog(":memory:", clock);
+        const checked: string[][] = [];
+        const server = serveLearning(
+            path,
+            catalog,
+            clock,
+            async () => {
+                throw new Error("unused");
+            },
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            async (_clock, _signal, base, commit) => {
+                checked.push([base, commit]);
+                return { passed: true, output: "Tests 1 passed" };
+            },
+        );
+        await once(server, "listening");
+        try {
+            const signal = new AbortController().signal;
+            expect(() => verifyDeploy("HEAD", "b".repeat(40), signal, path)).toThrow();
+            await expect(verifyDeploy("a".repeat(40), "b".repeat(40), signal, path)).resolves.toEqual({ passed: true, output: "Tests 1 passed" });
+            expect(checked).toEqual([["a".repeat(40), "b".repeat(40)]]);
+            const refused = await new Promise<number | undefined>((resolve, reject) => {
+                const req = request({ socketPath: path, method: "POST", path: "/verify" }, (response) => {
+                    response.resume();
+                    resolve(response.statusCode);
+                });
+                req.on("error", reject);
+                req.end(JSON.stringify({ base: "a".repeat(40), commit: "b".repeat(40) }));
+            });
+            expect(refused).toBe(403);
+            expect(checked).toHaveLength(1);
+        } finally {
+            server.close();
+            server.closeAllConnections();
+            catalog.close();
+            rmSync(root, { recursive: true });
         }
     });
     it("passes only an operator's task for its own session through the socket", async () => {

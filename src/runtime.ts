@@ -96,8 +96,9 @@ import {
 } from "./reply/prompt.ts";
 import { type ContextGroup, copiesExcerpt, RecentConversations } from "./reply/recent-context.ts";
 import { type Pacing, readingDelay, thinkingDelay, typingDelay } from "./reply/timing.ts";
-import { changeBranch, commitToBranch } from "./skills/apply.ts";
-import { type ActiveSkill, evaluate, type ProviderAction, type SkillAction } from "./skills/catalog.ts";
+import { changeBranch, checkoutState, commitToBranch, fastForward, stackChange } from "./skills/apply.ts";
+import { type ActiveSkill, type Catalog, evaluate, type ProviderAction, type SkillAction } from "./skills/catalog.ts";
+import type { Verification } from "./skills/change.ts";
 import { Lessons } from "./skills/lessons.ts";
 import type { WorkerStatus } from "./skills/practice.ts";
 import { cropFor, selectScene } from "./skills/recipe.ts";
@@ -120,8 +121,10 @@ export type ControlOptions = {
 export type RuntimeOptions = {
     learning?: SourceLearning;
     workerStatus?: () => Promise<WorkerStatus | null>;
-    /** The git checkout she runs from. A change the operator approves goes on a branch here, never into the checkout itself. */
+    /** The git checkout she runs from. A change the operator commits goes on a branch here. Only a deploy moves the checkout itself. */
     repoDir?: string;
+    /** Lets the operator deploy a change from the console. Without it a change only ever goes on a branch. */
+    deploy?: Deploy;
     clock: Clock;
     rng: Rng;
     trace: DecisionTrace;
@@ -154,6 +157,42 @@ export type RuntimeOptions = {
     /** Keeps each reply request and answer in the memory database, for trying other models on later. */
     captureReplies?: boolean;
 };
+
+export type Deploy = {
+    /** Checks a change again in the sandbox, as `commit` on top of `base`, when the checkout moved on since she wrote it. */
+    verify: (base: string, commit: string, signal: AbortSignal) => Promise<Verification>;
+    /** Stops the bot for its service manager to start again, now running the checkout as it is. */
+    restart: () => void;
+};
+
+/** How far a deploy the operator started has got. A restart ends it, or it stops with a problem and nothing applied. */
+export type DeployProgress = {
+    id: number;
+    stage: "preparing" | "testing" | "applying" | "restarting" | "failed";
+    since: number;
+    problem?: string;
+    /** The end of pnpm check's output, when that's what failed. */
+    output?: string;
+};
+export type DeployRefusal = "unavailable" | "busy" | "dependencies" | "learning" | "checkout";
+type ChangeRecord = NonNullable<ReturnType<Catalog["changeRecord"]>>;
+/** Long enough for the console to see that she's restarting before she goes. */
+const RESTART_DELAY_MS = 3000;
+
+/** How a change is committed: her title, and for the body what she said about it and how it was checked. */
+function changeMessage(record: ChangeRecord) {
+    return {
+        title: record.title.replace(/\s+/g, " ").trim().slice(0, 100) || `Change ${record.id}`,
+        body: [
+            record.summary,
+            record.risks && `Risks: ${record.risks}`,
+            record.tests && `Tests: ${record.tests}`,
+            `Written by Akane for an operator's request (change ${record.id}), and checked with pnpm check on a clean copy of ${record.base.slice(0, 12)}.`,
+        ]
+            .filter(Boolean)
+            .join("\n\n"),
+    };
+}
 
 /** One message inside a forward, as the operator sees it. The name is only what the forward claims. */
 export type ForwardedView = { by: string | undefined; text: string; forwarded: ForwardedView[] | undefined };
@@ -384,6 +423,8 @@ export class Runtime {
     #state: ControlState;
     #people: People;
     #committing = new Set<number>();
+    #deploy: DeployProgress | undefined;
+    #deployCheck: AbortController | undefined;
     #allowedChannels: ReadonlySet<string>;
     #shadowChannels: ReadonlySet<string>;
     #background = new Set<Promise<void>>();
@@ -497,6 +538,7 @@ export class Runtime {
     }
 
     async stop(): Promise<void> {
+        this.#deployCheck?.abort();
         this.#invalidateUpdates();
         this.#lessons?.cancel();
         this.#cancelSources();
@@ -914,6 +956,8 @@ export class Runtime {
             automatic: Boolean(review.discover),
             canApprove: review.install && Boolean(review.run),
             canCommit: Boolean(this.#options.repoDir),
+            canDeploy: Boolean(this.#options.repoDir && this.#options.deploy),
+            deploy: this.#deploy ?? null,
             changes: catalog.changes(),
             autoActivate: Boolean(review.autoActivate),
             skills: catalog.skills(),
@@ -943,7 +987,7 @@ export class Runtime {
     async decideChange(id: number, revision: string, action: "commit" | "reject"): Promise<"done" | "unavailable" | "failed"> {
         const learning = this.#options.learning;
         const record = learning?.catalog.changeRecord(id);
-        if (!learning || !record || record.revision !== revision) return "unavailable";
+        if (!learning || !record || record.revision !== revision || this.#deploying(id)) return "unavailable";
         if (action === "reject") {
             if (!learning.catalog.decideChange(id, revision, "reject")) return "unavailable";
             this.noteOperatorAction("change_reject", { id });
@@ -955,16 +999,7 @@ export class Runtime {
         this.#committing.add(id);
         const branch = changeBranch(id);
         try {
-            const title = record.title.replace(/\s+/g, " ").trim().slice(0, 100) || `Change ${id}`;
-            const body = [
-                record.summary,
-                record.risks && `Risks: ${record.risks}`,
-                record.tests && `Tests: ${record.tests}`,
-                `Written by Akane for an operator's request (change ${id}), and checked with pnpm check on a clean copy of ${record.base.slice(0, 12)}.`,
-            ]
-                .filter(Boolean)
-                .join("\n\n");
-            await commitToBranch({ repo, base: record.base, diff: record.diff, branch, title, body });
+            await commitToBranch({ repo, base: record.base, diff: record.diff, branch, ...changeMessage(record) });
         } catch {
             this.#alert("change_commit_failed", { id });
             return "failed";
@@ -974,6 +1009,80 @@ export class Runtime {
         if (!learning.catalog.decideChange(id, revision, "commit", branch)) return "unavailable";
         this.noteOperatorAction("change_commit", { id });
         return "done";
+    }
+
+    /** A deploy under way, of change `id` if given. One that failed has stopped. */
+    #deploying(id?: number) {
+        return !!this.#deploy && this.#deploy.stage !== "failed" && (id === undefined || this.#deploy.id === id);
+    }
+
+    /**
+     * The operator deploys a change they reviewed: it's committed on top of what she runs now, checked again in the sandbox if that
+     * moved on since she wrote it, the checkout moves forward to it, and she restarts with it. This only starts it. The rest goes on
+     * in the background, and the console follows it in `learningReview().deploy`.
+     */
+    async deployChange(id: number, revision: string): Promise<"started" | DeployRefusal> {
+        const learning = this.#options.learning;
+        const repo = this.#options.repoDir;
+        const deploy = this.#options.deploy;
+        const record = learning?.catalog.changeRecord(id);
+        if (!learning || !repo || !deploy || !record || record.revision !== revision || !record.verified) return "unavailable";
+        if (record.state !== "pending" && record.state !== "committed") return "unavailable";
+        if (record.installs) return "dependencies";
+        if (this.#deploying() || this.#committing.has(id)) return "busy";
+        const progress: DeployProgress = { id, stage: "preparing", since: this.#options.clock.now() };
+        this.#deploy = progress;
+        const refuse = (reason: DeployRefusal) => {
+            if (this.#deploy === progress) this.#deploy = undefined;
+            return reason;
+        };
+        // A restart would cut off a learning job, which can run for half an hour.
+        const worker = await this.learningWorker().catch(() => undefined);
+        if (worker?.state === "online" && worker.status.current) return refuse("learning");
+        const checkout = await checkoutState(repo).catch(() => undefined);
+        if (!checkout?.branch || !checkout.clean) return refuse("checkout");
+        this.noteOperatorAction("change_deploy", { id });
+        this.#inBackground(this.#deployOnto(record, checkout.head, { repo, deploy, catalog: learning.catalog }));
+        return "started";
+    }
+
+    async #deployOnto(record: ChangeRecord, head: string, { repo, deploy, catalog }: { repo: string; deploy: Deploy; catalog: Catalog }) {
+        const { id } = record;
+        const { clock } = this.#options;
+        const stage = (next: DeployProgress["stage"], extra: Pick<DeployProgress, "problem" | "output"> = {}) => {
+            this.#deploy = { id, stage: next, since: clock.now(), ...extra };
+        };
+        const fail = (step: string, problem: string, output?: string) => {
+            stage("failed", { problem, ...(output ? { output } : {}) });
+            this.#alert("change_deploy_failed", { id, step });
+        };
+        let commit: string;
+        try {
+            commit = await stackChange({ repo, head, diff: record.diff, ...changeMessage(record) });
+        } catch {
+            return fail("stack", "It doesn't apply on top of the code she runs now, so nothing was applied. Ask her to write it again.");
+        }
+        // The clean-copy check she ran when she wrote it covers exactly this, unless the checkout has moved on since.
+        if (head !== record.base) {
+            stage("testing");
+            const controller = new AbortController();
+            this.#deployCheck = controller;
+            const check = await deploy.verify(head, commit, controller.signal).catch(() => undefined);
+            this.#deployCheck = undefined;
+            if (controller.signal.aborted) return fail("verify", "She stopped before the check finished, so nothing was applied.");
+            if (!check) return fail("verify", "The sandbox couldn't check it on top of the code she runs now. Is the learning worker running?");
+            if (!check.passed)
+                return fail("verify", "pnpm check failed with it on top of the code she runs now, so nothing was applied.", check.output);
+        }
+        stage("applying");
+        try {
+            await fastForward(repo, head, commit);
+        } catch {
+            return fail("apply", "The checkout moved or has uncommitted changes, so nothing was applied.");
+        }
+        if (!catalog.markDeployed(id, record.revision, commit)) this.#alert("change_deploy_unrecorded", { id });
+        stage("restarting");
+        clock.setTimer(RESTART_DELAY_MS, () => deploy.restart());
     }
 
     /** Approving needs the skill to have passed its fresh-workspace run. Revoking stops it running, including any run in flight. */

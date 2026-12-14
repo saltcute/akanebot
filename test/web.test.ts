@@ -221,6 +221,19 @@ describe("web console access", () => {
         );
         catalog.close();
     });
+    it("deploys a change only with the token and says why one couldn't start", async () => {
+        const catalog = new Catalog(":memory:", new ManualClock());
+        const { call, json } = await setup({ learning: { catalog, review: { install: true }, operators: ["cli:alice"] } });
+        const path = "/api/learning/changes/deploy";
+        const body = JSON.stringify({ id: 1, revision: "a".repeat(64) });
+        expect((await call(path, { method: "POST", body }, null)).status).toBe(401);
+        expect((await call(path, { method: "POST", body: JSON.stringify({ id: 1, revision: "a".repeat(64), force: true }) })).status).toBe(400);
+        const refused = await call(path, { method: "POST", body });
+        expect(refused.status).toBe(409);
+        expect(((await refused.json()) as { error: string }).error).toContain("can't be deployed");
+        expect((await json("/api/learning")).review).toMatchObject({ canDeploy: false, deploy: null });
+        catalog.close();
+    });
     it("shows the latest learning decision per message with only safe fields and keeps the full timeline in Why", async () => {
         const { call, json, trace } = await setup();
         const path = "/api/learning/events";

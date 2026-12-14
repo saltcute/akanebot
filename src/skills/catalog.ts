@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Clock } from "../lib/clock.ts";
-import { type ChangeReport, changeReportSchema, checkDiff, verifiedChange } from "./change.ts";
+import { type ChangeReport, changeReportSchema, checkDiff, needsInstall, verifiedChange } from "./change.ts";
 import type { Discovery } from "./discovery.ts";
 import { credentialName, validateDiscovery } from "./provider.ts";
 import { type Correction, cropFor, type Proposal, proposalSchema, type Recipe, selectScene } from "./recipe.ts";
@@ -43,7 +43,7 @@ export type ActiveSkill = Pick<SkillSpec, "name" | "summary" | "whenToUse" | "in
  * pending: passed in a clean copy, waiting for the operator. draft: blocked, unsafe or failing. committed: the operator put it on a
  * branch for themselves to merge. rejected: the operator turned it down.
  */
-export type ChangeState = "pending" | "draft" | "committed" | "rejected";
+export type ChangeState = "pending" | "draft" | "committed" | "deployed" | "rejected";
 export type Provider = Discovery & {
     id: number;
     state: "pending" | "installed" | "active" | "dismissed" | "unsupported";
@@ -85,6 +85,9 @@ export class Catalog {
             );
             CREATE UNIQUE INDEX IF NOT EXISTS one_provider ON providers(state) WHERE state='active';
         `);
+        // The commit a deployed change went in as. Added after the table was first made.
+        const columns = this.#db.prepare("PRAGMA table_info(changes)").all();
+        if (!columns.some((column) => column.name === "deployed")) this.#db.exec("ALTER TABLE changes ADD COLUMN deployed TEXT");
         this.sessions = new SessionStore(this.#db, clock);
     }
 
@@ -227,8 +230,10 @@ export class Catalog {
             created,
             state: String(row.state) as ChangeState,
             branch: row.branch == null ? null : String(row.branch),
+            deployed: row.deployed == null ? null : String(row.deployed),
             verified: verifiedChange(report),
             files: check.files,
+            installs: needsInstall(check.files),
             flags: check.ok ? check.flags : [],
             refused: check.ok ? null : check.reason,
             revision: reference(String(row.id), String(created), String(row.report), String(row.state), String(row.branch)),
@@ -261,7 +266,9 @@ export class Catalog {
             const allowed =
                 !!view &&
                 view.revision === revision &&
-                (action === "commit" ? view.state === "pending" && view.verified && !!branch : view.state !== "committed");
+                (action === "commit"
+                    ? view.state === "pending" && view.verified && !!branch
+                    : view.state !== "committed" && view.state !== "deployed");
             if (!allowed) {
                 this.#db.exec("ROLLBACK");
                 return false;
@@ -269,6 +276,24 @@ export class Catalog {
             this.#db
                 .prepare("UPDATE changes SET state=?, branch=? WHERE id=?")
                 .run(action === "commit" ? "committed" : "rejected", action === "commit" ? (branch ?? null) : null, id);
+            this.#db.exec("COMMIT");
+            return true;
+        } catch (error) {
+            this.#db.exec("ROLLBACK");
+            throw error;
+        }
+    }
+
+    /** Records that the operator deployed a change, as the commit the checkout moved to. Only a verified one still waiting can be. */
+    markDeployed(id: number, revision: string, commit: string) {
+        this.#db.exec("BEGIN IMMEDIATE");
+        try {
+            const view = this.changeRecord(id);
+            if (!view || view.revision !== revision || !view.verified || (view.state !== "pending" && view.state !== "committed")) {
+                this.#db.exec("ROLLBACK");
+                return false;
+            }
+            this.#db.prepare("UPDATE changes SET state='deployed', deployed=? WHERE id=?").run(commit, id);
             this.#db.exec("COMMIT");
             return true;
         } catch (error) {

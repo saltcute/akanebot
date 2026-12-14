@@ -4,7 +4,7 @@ import { connect } from "node:net";
 import { z } from "zod";
 import type { Clock } from "../lib/clock.ts";
 import type { Catalog } from "./catalog.ts";
-import { type ChangeReport, changeReportSchema, changeTaskSchema } from "./change.ts";
+import { type ChangeReport, changeReportSchema, changeTaskSchema, deployCheckSchema, type Verification, verificationSchema } from "./change.ts";
 import type { Discovery } from "./discovery.ts";
 import { validateDiscovery } from "./provider.ts";
 import { type Proposal, proposalSchema } from "./recipe.ts";
@@ -25,7 +25,10 @@ export type Train = (clock: Clock, signal: AbortSignal, live?: LiveJob) => Promi
 export type JobOrigin = "operator" | "automatic";
 export const LEARNING_SOCKET = "data/learn.sock";
 const SKILL_LANES = 2;
-const jobInfo = z.strictObject({ kind: z.enum(["discovery", "training", "research", "skill", "change"]), startedAt: z.number().int() });
+const jobInfo = z.strictObject({
+    kind: z.enum(["discovery", "training", "research", "skill", "change", "verification"]),
+    startedAt: z.number().int(),
+});
 const statusSchema = z.strictObject({
     startedAt: z.number().int(),
     available: z.boolean(),
@@ -62,6 +65,12 @@ export function requestChange(task: string, signal: AbortSignal, socketPath = LE
     return callWorker("/change", signal, socketPath, "operator", body, session).then((value) => changeReportSchema.parse(value));
 }
 
+/** Checks a change again before the operator deploys it, as `commit` applied to a clean copy of `base`. */
+export function verifyDeploy(base: string, commit: string, signal: AbortSignal, socketPath = LEARNING_SOCKET) {
+    const body = JSON.stringify(deployCheckSchema.parse({ base, commit }));
+    return callWorker("/verify", signal, socketPath, "operator", body).then((value) => verificationSchema.parse(value));
+}
+
 export function learnSkill(
     task: SkillTask,
     signal: AbortSignal,
@@ -85,6 +94,7 @@ const RESPONSE_LIMIT = {
     "/research": 80000,
     "/skill": 16_000_000,
     "/change": 4_000_000,
+    "/verify": 16000,
 } as const;
 function callWorker(
     path: keyof typeof RESPONSE_LIMIT,
@@ -136,6 +146,7 @@ export function serveLearning(
     execute?: (clock: Clock, signal: AbortSignal, script: string, input: string) => Promise<SkillResult>,
     changeJob?: (clock: Clock, signal: AbortSignal, task: string, live?: LiveJob) => Promise<ChangeReport>,
     skillRunnerWarm: () => boolean = () => false,
+    verifyJob?: (clock: Clock, signal: AbortSignal, base: string, commit: string) => Promise<Verification>,
 ) {
     const startedAt = clock.now();
     let current: WorkerStatus["current"] = null;
@@ -191,7 +202,8 @@ export function serveLearning(
                 !(req.url === "/discover" && discoverJob) &&
                 !(req.url === "/research" && researchJob) &&
                 !(req.url === "/skill" && execute) &&
-                !(req.url === "/change" && changeJob))
+                !(req.url === "/change" && changeJob) &&
+                !(req.url === "/verify" && verifyJob))
         ) {
             res.writeHead(404).end();
             return;
@@ -199,7 +211,8 @@ export function serveLearning(
         let goal: SkillTask | undefined;
         let wanted: string | undefined;
         let task: z.infer<typeof invocationSchema> | undefined;
-        if (req.url === "/research" || req.url === "/skill" || req.url === "/change") {
+        let check: z.infer<typeof deployCheckSchema> | undefined;
+        if (req.url === "/research" || req.url === "/skill" || req.url === "/change" || req.url === "/verify") {
             try {
                 let body = "";
                 req.setEncoding("utf8");
@@ -209,6 +222,7 @@ export function serveLearning(
                 }
                 if (req.url === "/skill") task = invocationSchema.parse(JSON.parse(body));
                 else if (req.url === "/change") wanted = changeTaskSchema.parse(JSON.parse(body)).task;
+                else if (req.url === "/verify") check = deployCheckSchema.parse(JSON.parse(body));
                 else goal = taskSchema.parse(JSON.parse(body));
             } catch {
                 res.writeHead(400).end();
@@ -217,8 +231,8 @@ export function serveLearning(
         }
         // Only the local, permission-checked runtime sets this header. The model cannot choose it.
         const operator = req.headers["x-learning-origin"] === "operator";
-        // Changing her own source is never something she does on a whim.
-        if (wanted !== undefined && !operator) {
+        // Changing her own source, or deploying a change, is never something she does on a whim.
+        if ((wanted !== undefined || check) && !operator) {
             res.writeHead(403).end();
             return;
         }
@@ -271,6 +285,7 @@ export function serveLearning(
                 const session = catalog.sessions.queued(ref);
                 if (
                     !session ||
+                    check ||
                     session.skill !==
                         (goal ? "program" : wanted !== undefined ? "change" : req.url === "/discover" ? "image_source" : "anime_scene") ||
                     (goal && sessionTask(session).task !== goal.task) ||
@@ -284,7 +299,15 @@ export function serveLearning(
                 return;
             }
             current = {
-                kind: goal ? "research" : wanted !== undefined ? "change" : req.url === "/discover" ? "discovery" : "training",
+                kind: goal
+                    ? "research"
+                    : wanted !== undefined
+                      ? "change"
+                      : check
+                        ? "verification"
+                        : req.url === "/discover"
+                          ? "discovery"
+                          : "training",
                 startedAt: clock.now(),
             };
             const proposal =
@@ -292,9 +315,11 @@ export function serveLearning(
                     ? reportSchema.parse(await researchJob(clock, job.signal, goal, live))
                     : wanted !== undefined && changeJob
                       ? changeReportSchema.parse(await changeJob(clock, job.signal, wanted, live))
-                      : req.url === "/discover" && discoverJob
-                        ? validateDiscovery(await discoverJob(clock, job.signal, live))
-                        : proposalSchema.parse(await train(clock, job.signal, live));
+                      : check && verifyJob
+                        ? verificationSchema.parse(await verifyJob(clock, job.signal, check.base, check.commit))
+                        : req.url === "/discover" && discoverJob
+                          ? validateDiscovery(await discoverJob(clock, job.signal, live))
+                          : proposalSchema.parse(await train(clock, job.signal, live));
             job.signal.throwIfAborted();
             last = { ...current, finishedAt: clock.now(), result: "completed" };
             res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(proposal));

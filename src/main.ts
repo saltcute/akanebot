@@ -21,7 +21,7 @@ import { loadPersona } from "./persona/loader.ts";
 import { watchPersona } from "./persona/watch.ts";
 import { Runtime } from "./runtime.ts";
 import { Catalog, SKILL_PATH } from "./skills/catalog.ts";
-import { discover, learnSkill, practice, requestChange, runSkill, workerStatus } from "./skills/practice.ts";
+import { discover, learnSkill, practice, requestChange, runSkill, verifyDeploy, workerStatus } from "./skills/practice.ts";
 import { createUpload } from "./skills/provider.ts";
 import { traceMoe } from "./skills/scene.ts";
 import type { SessionKey } from "./skills/sessions.ts";
@@ -29,6 +29,8 @@ import { createConfigView } from "./web/config-view.ts";
 import { startWebConsole } from "./web/start.ts";
 
 const DAY_MS = 86_400_000;
+/** EX_TEMPFAIL. She exits with it after a deploy, for her service manager to start her again. */
+const DEPLOY_EXIT_CODE = 75;
 
 function fail(message: string): never {
     console.error(`\n${message}\n`);
@@ -96,6 +98,15 @@ if (permissions) catalog?.enableProviderReview();
 const runtime = new Runtime({
     repoDir: process.cwd(),
     workerStatus: () => workerStatus(clock),
+    ...(permissions?.selfChanges === "deploy"
+        ? {
+              deploy: {
+                  verify: (base: string, commit: string, signal: AbortSignal) => verifyDeploy(base, commit, signal),
+                  // Any failure exit has the service manager start her again, now on the checkout the deploy moved forward.
+                  restart: () => void shutdown(DEPLOY_EXIT_CODE),
+              },
+          }
+        : {}),
     ...(catalog && settings
         ? {
               learning: {
@@ -116,7 +127,7 @@ const runtime = new Runtime({
                                     ? {
                                           discover: (signal, origin, session) => discover(signal, undefined, origin, session),
                                           build: (task, signal, origin, session) => learnSkill(task, signal, undefined, origin, session),
-                                          ...(permissions.selfChanges === "approval"
+                                          ...(permissions.selfChanges !== "disabled"
                                               ? {
                                                     propose: (task: string, signal: AbortSignal, session?: SessionKey) =>
                                                         requestChange(task, signal, undefined, session),
@@ -209,16 +220,16 @@ const webConsole = await startWebConsole(
 );
 
 let stopping = false;
-async function shutdown(): Promise<void> {
+async function shutdown(code = 0): Promise<void> {
     if (stopping) return;
     stopping = true;
-    console.log("\nShutting down...");
+    console.log(code === DEPLOY_EXIT_CODE ? "\nRestarting to run a deployed change..." : "\nShutting down...");
     stopWatching();
     await webConsole?.stop();
     await runtime.stop();
     catalog?.close();
     console.log(cost.summary());
-    process.exit(0);
+    process.exit(code);
 }
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());

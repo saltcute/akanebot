@@ -8,7 +8,15 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Clock } from "../lib/clock.ts";
-import { type ChangeReport, changeDraftSchema, changeReportSchema, changeTaskSchema, checkDiff, verificationSchema } from "../skills/change.ts";
+import {
+    type ChangeReport,
+    changeDraftSchema,
+    changeReportSchema,
+    changeTaskSchema,
+    checkDiff,
+    deployCheckSchema,
+    verificationSchema,
+} from "../skills/change.ts";
 import { validateDiscovery } from "../skills/provider.ts";
 import { type Correction, type Proposal, proposalSchema } from "../skills/recipe.ts";
 import {
@@ -438,6 +446,20 @@ export async function proposeChange(clock: Clock, signal: AbortSignal, task: str
 
 export async function verifyChange(clock: Clock, signal: AbortSignal, tar: Buffer, diff: string) {
     return verificationSchema.parse(await runJob(clock, signal, "verify-change", JSON.stringify({ repo: tar.toString("base64"), diff })));
+}
+
+/**
+ * A change as a deploy would put it on the checkout: what `commit` changes from `base`, applied to a clean copy of `base`, with
+ * pnpm check run, the same way the change was checked when she wrote it.
+ */
+export async function verifyCommit(clock: Clock, signal: AbortSignal, base: string, commit: string, cwd = process.cwd()) {
+    const job = deployCheckSchema.parse({ base, commit });
+    const archive = await run("git", ["archive", "--format=tar", job.base], { cwd, encoding: "buffer", maxBuffer: 32 * 1024 * 1024 });
+    const options = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"];
+    const diff = (await run("git", ["diff", ...options, job.base, job.commit], { cwd, maxBuffer: 8 * 1024 * 1024 })).stdout;
+    const check = checkDiff(diff);
+    if (!check.ok) return { passed: false, output: `It can't be checked: ${check.reason.replaceAll("_", " ")}.` };
+    return verifyChange(clock, signal, archive.stdout, diff);
 }
 
 export async function discoverWorker(clock: Clock, signal: AbortSignal, live?: LiveJob) {

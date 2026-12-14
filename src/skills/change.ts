@@ -1,7 +1,8 @@
 import { z } from "zod";
 
 // A change is a patch to the bot's own source that she wrote in the sandbox. It's checked again in a clean copy, and only the
-// operator applies it, by committing it to a branch they review and merge. The running bot never runs any of it.
+// operator applies it, by committing it to a branch they review and merge, or by deploying it from the console. Until then the
+// running bot never runs any of it.
 
 /** The pnpm the sandbox installs to work on the repo. Its lockfile format has to match the repo's. */
 export const PNPM_VERSION = "11.0.9";
@@ -33,6 +34,9 @@ export const changeReportSchema = changeDraftSchema.extend({
     base: z.string().regex(/^[0-9a-f]{40}$/),
     verification: verificationSchema.nullable(),
 });
+/** What a deploy asks the worker to check: the change as `commit`, on top of `base`, which is what the checkout runs now. */
+export const deployCheckSchema = z.strictObject({ base: z.string().regex(/^[0-9a-f]{40}$/), commit: z.string().regex(/^[0-9a-f]{40}$/) });
+export type Verification = z.infer<typeof verificationSchema>;
 export type ChangeDraft = z.infer<typeof changeDraftSchema>;
 export type ChangeReport = z.infer<typeof changeReportSchema>;
 
@@ -89,6 +93,12 @@ export function checkDiff(diff: string): DiffCheck {
     if (!files.length) return refuse("empty");
     const flags = files.flatMap((file) => SENSITIVE.filter(([pattern]) => pattern.test(file)).map(([, reason]) => ({ file, reason })));
     return { ok: true, files, flags };
+}
+
+// A change to these needs an install before it can run, which a deploy never does, so the operator applies one by hand.
+const INSTALLS = /(?:^|\/)(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/;
+export function needsInstall(files: readonly string[]) {
+    return files.some((file) => INSTALLS.test(file));
 }
 
 /** Ready, safe to apply, and passing in a clean copy. Only then can the operator commit it. */

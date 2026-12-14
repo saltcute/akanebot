@@ -17,13 +17,15 @@ const automatic = z.enum(["automatic", "disabled"]).default("automatic");
 const approval = z.enum(["approval", "disabled"]).default("approval");
 // automatic: a skill she wrote goes into use as soon as it passes its fresh-workspace run. approval: the operator approves it first.
 const installation = z.enum(["approval", "automatic", "disabled"]).default("approval");
-// approval: she can write changes to her own source, which only ever go on a branch once the operator commits them in the console.
+// Changes to her own source. approval: she can write them, and they only ever go on a branch once the operator commits them in the
+// console. deploy: the operator can also deploy one from the console, which moves the checkout forward to it and restarts the bot,
+// so only use it under a service manager that starts the bot again when it exits with an error.
 const learningPermissions = z.strictObject({
     research: automatic,
     createSkills: automatic,
     installTools: installation,
     externalUploads: approval,
-    selfChanges: approval,
+    selfChanges: z.enum(["approval", "deploy", "disabled"]).default("approval"),
     // Who can have her use what she learned. Only the listed operators can ever have her learn something or change herself.
     useSkills: z.enum(["operators", "everyone"]).default("operators"),
 });

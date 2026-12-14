@@ -8,7 +8,7 @@ import { z } from "zod";
 import { MAX_MUTE_MINUTES } from "../control/admin.ts";
 import { isShareable } from "../memory/reach.ts";
 import type { MemoryView } from "../memory/store.ts";
-import type { Runtime } from "../runtime.ts";
+import type { DeployRefusal, Runtime } from "../runtime.ts";
 import { controlSchema, guidanceSchema } from "../skills/sessions.ts";
 import type { ActivityPage, ImageEdit, MemoryDetail, MemoryItem } from "./api-types.ts";
 import { presentTraceEvent } from "./trace-view.ts";
@@ -24,6 +24,15 @@ const MAX_TRACE_EVENTS = 1000;
 const DEFAULT_TRACE_EVENTS = 200;
 const MAX_IMAGE_DESCRIPTION_CHARS = 200;
 const MAX_IMAGE_USE_FOR_CHARS = 40;
+
+/** Why a deploy didn't start, for the operator. Nothing was applied in any of these. */
+const DEPLOY_REFUSALS: Readonly<Record<DeployRefusal, string>> = {
+    unavailable: "This change can't be deployed. Refresh the Learning tab.",
+    busy: "Another change is being deployed. Wait for it to finish.",
+    dependencies: "This change touches dependencies. Merge it, run pnpm install and restart the bot yourself.",
+    learning: "She's in the middle of a learning job, which restarting would cut off. Try again once the worker is idle.",
+    checkout: "The bot's checkout has uncommitted changes or no branch checked out, so nothing was deployed.",
+};
 
 /** Where `pnpm build:web` puts the page. */
 const BUILT_PAGE = new URL("./dist/", import.meta.url);
@@ -361,6 +370,17 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
                 const result = await runtime.decideChange(id, revision, action);
                 if (result === "unavailable") throw new HttpError(409, "Change changed or unavailable. Refresh the Learning tab.");
                 if (result === "failed") throw new HttpError(500, "Git couldn't apply the change on a new branch. Check the bot's log.");
+            },
+        },
+        {
+            method: "POST",
+            path: /^\/api\/learning\/changes\/deploy$/,
+            handle: async ({ body }) => {
+                const { id, revision } = z
+                    .strictObject({ id: z.number().int().positive(), revision: z.string().regex(/^[a-f0-9]{64}$/) })
+                    .parse(body);
+                const result = await runtime.deployChange(id, revision);
+                if (result !== "started") throw new HttpError(409, DEPLOY_REFUSALS[result]);
             },
         },
         {

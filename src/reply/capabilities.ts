@@ -42,11 +42,13 @@ function sessionLine(s: Session, learning: SourceLearning) {
               ? "a change to how you work, written and checked, waiting for the operator's review. It does nothing until they apply it and restart you"
               : change.state === "committed"
                 ? "a change the operator committed for themselves to merge. It works once they merge it and restart you"
-                : change.state === "rejected"
-                  ? "a change the operator turned down"
-                  : change.decision === "blocked"
-                    ? "a change that's blocked and needs the operator's help"
-                    : "a change that didn't pass its checks";
+                : change.state === "deployed"
+                  ? "a change to how you work that the operator deployed. You run with it now"
+                  : change.state === "rejected"
+                    ? "a change the operator turned down"
+                    : change.decision === "blocked"
+                      ? "a change that's blocked and needs the operator's help"
+                      : "a change that didn't pass its checks";
         return `${s.topic}: ${outcome}`;
     }
     if (s.state !== "completed" || s.skill !== "program") return `${s.topic}: ${s.state}`;
