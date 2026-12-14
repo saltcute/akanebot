@@ -71,6 +71,8 @@ type Setup = {
     technical?: FakeResponder;
     /** Which picture the audit picks, by number, or how picking fails. None unless a test says. */
     pick?: (request: LlmRequest<unknown>) => number | LlmResult<unknown>;
+    /** Leaves the optional audit role out of config. */
+    noAudit?: boolean;
     /** The audit's report on a draft. Passes unless a test says. */
     audit?: (request: LlmRequest<unknown>) => Partial<AuditReport> | LlmResult<unknown>;
     /** Configures the optional explicit role. */
@@ -188,7 +190,7 @@ async function setup(options: Setup) {
                 reply: { backend: "r", model: "m" },
                 technical: { backend: "t", model: "m" },
                 ...(options.explicitRole ? { explicit: { backend: "x", model: "m" } } : {}),
-                audit: { backend: "a", model: "m" },
+                ...(options.noAudit ? {} : { audit: { backend: "a", model: "m" } }),
                 ...(options.intentRole ? { intent: { backend: "i", model: "m" } } : {}),
                 extract: { backend: "e", model: "m" },
                 consolidate: { backend: "k", model: "m" },
@@ -677,6 +679,25 @@ describe("Runtime", () => {
                 }
                 catalog.close();
             }
+        });
+        it("posts what her program brought back when asked, even without an audit role", async () => {
+            const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
+                .png()
+                .toBuffer();
+            const { adapter, settle, catalog } = await skilled(
+                {
+                    gate: { useSkill: "Video info", skillInput: "BV1xx411c7mD", asksForPicture: true },
+                    vision: () => JSON.stringify(look({ description: "一张插画" })),
+                    reply: () => "给",
+                    noAudit: true,
+                    pictureMaxEdge: 64,
+                },
+                { text: "t", images: [{ data: png.toString("base64"), mediaType: "image/png" }] },
+            );
+            adapter.say("admin", "@akane 给我发张图 BV1xx411c7mD");
+            await settle();
+            expect(adapter.sentImages).toHaveLength(1);
+            catalog.close();
         });
         it("says when a picture couldn't be looked at", async () => {
             const { adapter, settle, trace, catalog } = await skilled({ gate: {}, vision: () => "{broken" });
@@ -2715,6 +2736,15 @@ describe("Runtime", () => {
                     expect.objectContaining({ reason: "audit_failed", stage: "draft", result: failure.kind }),
                 ]);
             }
+        });
+
+        it("passes every draft when no audit role is configured", async () => {
+            const { adapter, audit, trace, settle } = await setup({ noAudit: true, reply: () => "好 我上号" });
+            adapter.say("alice", "@小茜 来打一把");
+            await settle();
+            expect(audit.calls).toEqual([]);
+            expect(adapter.sent.map((s) => s.text)).toEqual(["好 我上号"]);
+            expect(trace.ofKind("audit.draft").map((event) => event.detail)).toEqual([{ held: false, unaudited: true }]);
         });
 
         it("keeps how she took the message even when her words are held", async () => {
@@ -4868,6 +4898,29 @@ describe("senses", () => {
                 expect(trace.ofKind("alert").map((event) => event.detail)).toContainEqual(
                     expect.objectContaining({ reason: "audit_failed", stage: "picture" }),
                 );
+            });
+
+            it("without an audit role, sends the saved picture closest to a request, and none on a whim", async () => {
+                const memoryStore = new MemoryStore(":memory:");
+                memoryStore.saveImage(saved());
+                const whim = await setup({ memoryStore, persona: inMind, noAudit: true });
+                whim.adapter.say("alice", "我又挂科了");
+                await whim.settle();
+                expect(whim.trace.ofKind("image.offered")).toHaveLength(1);
+                expect(whim.adapter.sentImages).toEqual([]);
+                const asked = await setup({
+                    memoryStore: new MemoryStore(":memory:"),
+                    persona: { savedImages: { ...PERSONA.savedImages, requestRate: 1 } },
+                    gate: { asksForPicture: true },
+                    noAudit: true,
+                });
+                asked.memoryStore.saveImage(saved());
+                asked.adapter.say("alice", "小茜 发张猫图");
+                await asked.settle();
+                expect(asked.audit.calls).toEqual([]);
+                expect(asked.reply.calls[0]?.transcript).toContain("<sending>\n猫猫瞪眼\n</sending>");
+                expect(asked.adapter.sentImages).toHaveLength(1);
+                expect(asked.trace.ofKind("audit.picture")[0]?.detail).toEqual({ offered: 1, picked: 1, unaudited: true, program: false });
             });
 
             it("can answer with only a picture, and knows it did", async () => {

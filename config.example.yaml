@@ -186,6 +186,8 @@ roles:
   # and code holds what breaks a rule. Whether she speaks stays with the reply roles. It runs on every reply she writes, and
   # when it fails the reply stays unsent.
   # Its model must be willing to read the explicit chat you allow, or add a fallback that is.
+  # Optional. Without it, every draft goes out unchecked, and she posts a picture only when someone asked for one: what her
+  # program brought back, or the saved one closest to what they asked.
   audit:
     backend: anthropic
     model: claude-sonnet-5-5

@@ -410,13 +410,13 @@ describe("example config", () => {
         }
     });
 
-    it("won't load without a role every reply needs, such as the audit", () => {
+    it("won't load without a role every reply needs, but leaves the audit and the explicit role optional", () => {
         const example = parse(readFileSync("config.example.yaml", "utf8"));
-        const { audit: _, ...roles } = example.roles;
+        const { gate: _, ...roles } = example.roles;
         const parsed = appConfigSchema.safeParse({ ...example, roles });
         expect(parsed.success).toBe(false);
-        expect(parsed.error?.issues.map((issue) => issue.path.join("."))).toEqual(["roles.audit"]);
-        const { explicit: __, ...optional } = example.roles;
+        expect(parsed.error?.issues.map((issue) => issue.path.join("."))).toEqual(["roles.gate"]);
+        const { audit: __, explicit: ___, ...optional } = example.roles;
         expect(appConfigSchema.safeParse({ ...example, roles: optional }).success).toBe(true);
     });
 

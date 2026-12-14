@@ -2146,7 +2146,10 @@ export class Runtime {
         }
     }
 
-    /** Code put these on offer. The audit picks at most one, and a pick that fails posts none. */
+    /**
+     * Code put these on offer. The audit picks at most one, and a pick that fails posts none. Without an audit role, she posts
+     * only a picture she was asked for.
+     */
     async #pickPicture(
         key: string,
         messageId: string | undefined,
@@ -2159,6 +2162,13 @@ export class Runtime {
         if (candidates.length === 0) return undefined;
         const { llm, trace } = this.#options;
         const idField = messageId ? { messageId } : {};
+        if (llm.modelOf("audit") === undefined) {
+            // Nothing to judge fit with, so only what was asked for goes: her program's picture, or her closest saved one.
+            const picked = candidates.find((candidate) => candidate.program) ?? (requested ? candidates[0] : undefined);
+            const detail = { offered: candidates.length, picked: picked ? candidates.indexOf(picked) + 1 : 0, unaudited: true };
+            trace.record("audit.picture", { channel: key, ...idField, detail: { ...detail, ...(picked ? { program: picked.program } : {}) } });
+            return picked;
+        }
         const result = await llm.generate("audit", {
             stable: renderPictureInstructions(this.#persona, kind),
             transcript,
@@ -2181,7 +2191,7 @@ export class Runtime {
 
     /**
      * The audit reports on the draft and code decides, as with the gate. A failed audit holds the reply, since any failure is
-     * silence in chat. Undefined when the read was cut short.
+     * silence in chat, but without an audit role every draft passes. Undefined when the read was cut short.
      */
     async #audit(
         key: string,
@@ -2191,6 +2201,10 @@ export class Runtime {
     ): Promise<string[] | undefined> {
         const { llm, trace } = this.#options;
         const idField = messageId ? { messageId } : {};
+        if (llm.modelOf("audit") === undefined) {
+            trace.record("audit.draft", { channel: key, ...idField, detail: { held: false, unaudited: true } });
+            return [];
+        }
         const result = await llm.generate("audit", {
             stable: renderAuditInstructions(this.#persona, request.kind),
             transcript: request.transcript,
