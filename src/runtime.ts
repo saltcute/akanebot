@@ -357,13 +357,6 @@ function skillNote(status: SkillOutput["status"] | undefined, withheld: Withheld
 /** Pictures a skill brought back that she never got to see, and why. */
 type Withheld = { explicit: number; unreadable: number };
 
-function withheldDetail(withheld: Withheld) {
-    return {
-        ...(withheld.explicit ? { withheldExplicit: withheld.explicit } : {}),
-        ...(withheld.unreadable ? { withheldUnreadable: withheld.unreadable } : {}),
-    };
-}
-
 /** Said to her, so she knows why a picture is missing instead of guessing. */
 function withheldNote({ explicit, unreadable }: Withheld): string {
     const notes = [
@@ -2600,7 +2593,12 @@ export class Runtime {
             const { pictures, withheld } = await this.#skillPictures(output, signal);
             trace.record("learning.used", {
                 ...fields,
-                detail: { skill, status: output.status, pictures: pictures.length, ...withheldDetail(withheld) },
+                detail: {
+                    skill,
+                    status: output.status,
+                    pictures: pictures.length,
+                    ...(withheld.explicit ? { withheldExplicit: withheld.explicit } : {}),
+                },
             });
             note(output.status, output);
             // Finding nothing, or being given something it can't use, is an answer. Only a broken skill is the operator's problem.

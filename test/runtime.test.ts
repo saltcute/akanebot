@@ -712,7 +712,7 @@ describe("Runtime", () => {
             const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
                 .png()
                 .toBuffer();
-            const { adapter, settle, catalog, vision } = await skilled(
+            const { adapter, settle, catalog, vision, trace, id } = await skilled(
                 {
                     gate: { useSkill: "Video info", skillInput: "BV1xx411c7mD", asksForPicture: true },
                     skillAudit: () => JSON.stringify(look({ description: "一张插画" })),
@@ -726,6 +726,7 @@ describe("Runtime", () => {
             await settle();
             expect(adapter.sentImages).toHaveLength(0);
             expect(vision.calls).toHaveLength(0);
+            expect(trace.ofKind("learning.used")[0]?.detail).toEqual({ skill: id, status: "found", pictures: 0 });
             catalog.close();
         });
         it("says when a picture couldn't be looked at", async () => {
