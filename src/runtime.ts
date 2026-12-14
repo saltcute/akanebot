@@ -389,6 +389,9 @@ const GATE_MAX_OUTPUT = 600;
 // Thinking counts against these, so they leave room for high effort. The answer itself is short.
 const REPLY_MAX_OUTPUT = 6000;
 const TECHNICAL_MAX_OUTPUT = 12000;
+/** How much of what she already said about a learning request an update is shown. */
+const MAX_SAID_LINES = 6;
+const MAX_SAID_CHARS = 300;
 /** The audit only reports, but leaves room in case its role thinks first. */
 const AUDIT_MAX_OUTPUT = 2000;
 const EXPLICIT_NOTE =
@@ -1498,7 +1501,8 @@ export class Runtime {
                     if (!target() || lease.signal.aborted) return;
                     const held = withheldNote(withheld);
                     const told = held ? { ...update, facts: { ...update.facts, pictures: held } } : update;
-                    const text = await composeUpdate(this.#options.llm, this.#persona, told, source.text, lease.signal, pictures);
+                    const said = saidAbout(channel, source, update.id);
+                    const text = await composeUpdate(this.#options.llm, this.#persona, told, source.text, lease.signal, pictures, said);
                     if (!target() || lease.signal.aborted) return;
                     if (!text) {
                         trace.record("alert", {
@@ -3060,6 +3064,19 @@ function interruptedSince(message: ChatMessage, chat: readonly ChatMessage[], ch
     if (start === -1) return false;
     const author = userKey(message);
     return chat.slice(start + 1).some((later) => isSpoken(later) && !later.isSelf && (chosen || userKey(later) !== author));
+}
+
+/**
+ * What she has already said about a learning request since it was made: her reply to it and earlier updates on the same
+ * session, or anything of hers quoting it. An update carries on from these instead of answering the request all over again.
+ */
+function saidAbout(channel: Channel, source: ChatMessage, session: number): string[] {
+    const window = channel.perception.window();
+    return window
+        .slice(window.indexOf(source) + 1)
+        .filter((m) => m.isSelf && (channel.checkIns.get(m.messageId)?.id === session || m.replyTo?.messageId === source.messageId))
+        .map((m) => m.text.slice(0, MAX_SAID_CHARS))
+        .slice(-MAX_SAID_LINES);
 }
 
 function lateReplyNote(ageMs: number): string[] {

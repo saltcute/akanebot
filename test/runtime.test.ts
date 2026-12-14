@@ -1411,6 +1411,49 @@ describe("Runtime", () => {
             expect(trace.ofKind("learning.check_in").map((e) => e.detail?.stage)).toEqual(["method_found", "need_example", "review"]);
             catalog.close();
         });
+        it("shows each update what she already said about the request, so it carries on instead of answering the request again", async () => {
+            let replies = 0;
+            const { learning, clock, runtime, catalog, adapter, reply } = await school(
+                {},
+                {
+                    reply: () => `回复${++replies}`,
+                    update: (req) => JSON.stringify({ message: JSON.parse(req.volatile).findings.observation ?? "做好了" }),
+                },
+            );
+            const wait = Promise.withResolvers<Report>();
+            let live: ReturnType<typeof catalog.sessions.connect> | undefined;
+            if (learning.review)
+                learning.review.build = async (_, __, ___, session) => {
+                    if (!session) throw new Error("Missing session");
+                    live = catalog.sessions.connect(session);
+                    live.event("shell");
+                    return wait.promise;
+                };
+            const read = async () => {
+                await clock.advance(1000);
+                await runtime.body.whenIdle();
+            };
+            adapter.say("admin", text);
+            await read();
+            await read();
+            // Her answer to someone else in between has nothing to do with it.
+            adapter.say("bob", "今天好冷");
+            await read();
+            if (!live) throw new Error("Missing worker");
+            live.event("method_found", "找到办法了");
+            await clock.advance(MILESTONE_HOLD_MS);
+            await read();
+            wait.resolve(reportFixture);
+            await runtime.whenIdle();
+            expect(adapter.sent.map((sent) => sent.text)).toEqual(["回复1", "回复2", "找到办法了", "做好了"]);
+            const updates = reply.calls.filter((call) => call.schema === updateSchema);
+            expect(updates.map((call) => JSON.parse(call.transcript))).toEqual([
+                { request: text, alreadySaid: ["回复1"] },
+                { request: text, alreadySaid: ["回复1", "找到办法了"] },
+            ]);
+            expect(updates[0]?.stable).toContain("don't answer or react to their request again");
+            catalog.close();
+        });
         it("never repeats a progress note or an unanswered question as the result", async () => {
             for (const answer of [false, true]) {
                 const { learning, clock, runtime, catalog, adapter, trace } = await school(
