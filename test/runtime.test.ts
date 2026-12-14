@@ -29,7 +29,7 @@ import type { WorkerStatus } from "../src/skills/practice.ts";
 import type { Report, SkillOutput, SkillTask } from "../src/skills/research.ts";
 import type { SourceLearning } from "../src/skills/scene.ts";
 import { origin } from "../src/skills/sessions.ts";
-import { updateSchema } from "../src/skills/updates.ts";
+import { MILESTONE_HOLD_MS, updateSchema } from "../src/skills/updates.ts";
 import { blockedFixture, features, PERSONA, providerFixture, reportFixture, skillFixture } from "./fixtures.ts";
 
 const USAGE: Usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
@@ -613,6 +613,10 @@ describe("Runtime", () => {
             if (!live) throw new Error("Missing worker");
             live.event("method_found", "找到办法了，接口可以按地区返回价格");
             await read();
+            // A progress note waits in case the run is about to finish anyway.
+            expect(trace.ofKind("learning.check_in")).toHaveLength(0);
+            await clock.advance(MILESTONE_HOLD_MS);
+            await read();
             expect(adapter.sent.at(-1)).toMatchObject({ channelId: "group", replyToMessageId: id, text: expect.stringContaining("按地区返回价格") });
             live.event("prototype_ready");
             live.event("need_example", "还缺一个有折扣的游戏");
@@ -634,6 +638,89 @@ describe("Runtime", () => {
             await runtime.whenIdle();
             expect(adapter.sent.at(-1)).toMatchObject({ replyToMessageId: id, text: expect.stringContaining("Video info 通过样例了") });
             expect(trace.ofKind("learning.check_in").map((e) => e.detail?.stage)).toEqual(["method_found", "need_example", "review"]);
+            catalog.close();
+        });
+        it("never repeats a progress note or an unanswered question as the result", async () => {
+            for (const answer of [false, true]) {
+                const { learning, clock, runtime, catalog, adapter, trace } = await school(
+                    {},
+                    {
+                        update: (req) => {
+                            const { findings, stage } = JSON.parse(req.volatile);
+                            return JSON.stringify({ message: findings.observation ?? `${stage} ${findings.blocker}` });
+                        },
+                        intent: (req) =>
+                            JSON.stringify(
+                                req.transcript.includes("Steam")
+                                    ? intent
+                                    : { request: "guide", skill: "none", guidance: "Scrape the public page", interested: true, subject: "" },
+                            ),
+                    },
+                );
+                const wait = Promise.withResolvers<Report>();
+                let live: ReturnType<typeof catalog.sessions.connect> | undefined;
+                if (learning.review)
+                    learning.review.build = async (_, __, ___, session) => {
+                        if (!session) throw new Error("Missing session");
+                        live = catalog.sessions.connect(session);
+                        return wait.promise;
+                    };
+                const read = async () => {
+                    await clock.advance(1000);
+                    await runtime.body.whenIdle();
+                };
+                adapter.say("admin", text);
+                await read();
+                if (!live) throw new Error("Missing worker");
+                // Found a method, then got stuck and asked, all before the progress note was due.
+                live.event("method_found", "接口找到了");
+                await read();
+                live.event("need_approach", "接口拒绝匿名请求，可以改成读公开页面吗");
+                await read();
+                const question = adapter.sent.at(-1);
+                if (!question) throw new Error("Missing question");
+                if (answer) {
+                    adapter.say("admin", "可以", "group", {
+                        messageId: question.messageId,
+                        by: "小茜",
+                        byUser: "cli:akanebot",
+                        text: question.text,
+                        isSelf: true,
+                    });
+                    await read();
+                    for (const e of live.pending()) live.accepted(e.id);
+                }
+                await clock.advance(MILESTONE_HOLD_MS);
+                await read();
+                wait.resolve({ ...blockedFixture, blocker: "Still refused." });
+                await runtime.whenIdle();
+                await read();
+                expect(trace.ofKind("learning.check_in").map((e) => e.detail?.stage)).toEqual(
+                    answer ? ["need_approach", "blocked"] : ["need_approach"],
+                );
+                catalog.close();
+            }
+        });
+        it("drops a progress note when the run finishes before it's due", async () => {
+            const { learning, clock, runtime, catalog, adapter, trace } = await school();
+            const wait = Promise.withResolvers<Report>();
+            let live: ReturnType<typeof catalog.sessions.connect> | undefined;
+            if (learning.review)
+                learning.review.build = async (_, __, ___, session) => {
+                    if (!session) throw new Error("Missing session");
+                    live = catalog.sessions.connect(session);
+                    return wait.promise;
+                };
+            adapter.say("admin", text);
+            await clock.advance(1000);
+            await runtime.body.whenIdle();
+            live?.event("method_found", "接口找到了");
+            await clock.advance(60_000);
+            wait.resolve(reportFixture);
+            await runtime.whenIdle();
+            await clock.advance(MILESTONE_HOLD_MS);
+            await runtime.whenIdle();
+            expect(trace.ofKind("learning.check_in").map((e) => e.detail?.stage)).toEqual(["review"]);
             catalog.close();
         });
         it("answers from the actual unresolved findings and gives the same evidence to a later status question", async () => {

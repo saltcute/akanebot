@@ -1307,6 +1307,7 @@ export class Runtime {
                         detail: { session: update.id, run: update.run, stage: update.stage, outcome: outcome.kind },
                     });
                     if (outcome.kind !== "sent") return;
+                    update.sent?.();
                     this.vitals.spend(1);
                     const own = ownMessage(channel.ref, outcome.messageId, text, clock.now(), this.#persona.name, quoteOf(source));
                     channel.checkIns.set(own.messageId, { id: update.id, run: update.run, stage: update.stage });

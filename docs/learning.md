@@ -131,7 +131,7 @@ Learning never grants image upload permission. The main bot process never import
 
 ### Chat check-ins
 
-When you start or resume work in chat, Akane can quote that message in the same chat with one milestone, one question and a final result per run. Routine searches and commands stay in the Learning tab. Group updates are visible to everyone there. Akane writes each reply in the language of the request from the worker's public findings and test results. The final result depends on the outcome:
+When you start or resume work in chat, Akane can quote that message in the same chat with one progress note, one question and a final result per run. A progress note waits two minutes and is dropped if the run finishes or asks first, so a quick run only reports its result. If her question goes unanswered and the run then ends blocked or unverified, she doesn't repeat it as a result. Routine searches and commands stay in the Learning tab. Group updates are visible to everyone there. Akane writes each reply in the language of the request from the worker's public findings and test results. The final result depends on the outcome:
 
 | Outcome | What she says |
 | --- | --- |

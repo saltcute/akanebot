@@ -20,7 +20,12 @@ export type ResearchUpdate = SessionKey & {
     output?: SkillOutput | undefined;
     valid: () => boolean;
     ttl: number;
+    /** Called once the update has actually been posted. */
+    sent?: () => void;
 };
+
+/** A progress note waits this long, and is dropped if the run finishes first. It's only worth saying when the work is slow. */
+export const MILESTONE_HOLD_MS = 120_000;
 export type CheckIn = SessionKey & { stage: Stage | "conversation" };
 export type Updates = { clock: Clock; offer: (update: ResearchUpdate) => void };
 
@@ -111,11 +116,15 @@ function finalNotice(catalog: Catalog, session: Session, id: number): Notice | u
 }
 
 // Codex runs in another process. Observe only this run's typed events while the chat request is alive.
+// At most one progress note, one question and one result per run, and none of them repeating another.
 export function watchUpdates(catalog: Catalog, updates: Updates, session: Session, target: Origin) {
     const { id, run } = session;
     let milestone = false;
     let asked = false;
     let after = 0;
+    // The question that reached the chat, and the progress note still being held back.
+    let questionSent: number | undefined;
+    let held = () => {};
     const poll = () => {
         const current = catalog.sessions.queued(session);
         if (!current) return;
@@ -138,18 +147,36 @@ export function watchUpdates(catalog: Catalog, updates: Updates, session: Sessio
                     )
                 );
             };
-            if (valid())
-                updates.offer({ id, run, target, stage, facts: { topic: session.topic, observation }, valid, ttl: question ? 85_000 : 45_000 });
+            const facts = { topic: session.topic, observation };
+            if (question) {
+                held();
+                if (valid()) updates.offer({ id, run, target, stage, facts, valid, ttl: 85_000, sent: () => (questionSent = entry.seq) });
+            } else
+                held = updates.clock.setTimer(MILESTONE_HOLD_MS, () => {
+                    if (!asked && valid()) updates.offer({ id, run, target, stage, facts, valid, ttl: 45_000 });
+                });
         }
         cancel = updates.clock.setTimer(1000, poll);
     };
     let cancel = updates.clock.setTimer(1000, poll);
     return {
-        close: () => cancel(),
+        close: () => {
+            cancel();
+            held();
+        },
         finished: (result: number, output?: SkillOutput) => {
+            held();
             const notice = finalNotice(catalog, session, result);
             if (!notice) return;
             const { stage, revision } = notice;
+            // Her question already said where it was stuck. With no answer since, a failed result says nothing new.
+            if (questionSent !== undefined && (stage === "blocked" || stage === "unverified" || stage === "alternative")) {
+                const asked = questionSent;
+                const answered = catalog.sessions
+                    .get(id)
+                    ?.entries.some((e) => e.run === run && e.seq > asked && (e.kind === "guide" || e.kind === "remember"));
+                if (!answered) return;
+            }
             const valid = () => {
                 const s = catalog.sessions.get(id);
                 if (s?.run !== run || s.state !== "completed") return false;
