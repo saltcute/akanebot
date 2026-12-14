@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { Clock } from "../lib/clock.ts";
+import { validateDiscovery } from "../skills/provider.ts";
 import { type Correction, type Proposal, proposalSchema } from "../skills/recipe.ts";
 import { briefSchema, reportSchema } from "../skills/research.ts";
 
@@ -28,6 +29,7 @@ export function buildWorker() {
         copyFileSync(join(import.meta.dirname, "learning-worker.ts"), join(app, "llm/learning-worker.ts"));
         copyFileSync(join(import.meta.dirname, "../skills/recipe.ts"), join(app, "skills/recipe.ts"));
         copyFileSync(join(import.meta.dirname, "../skills/research.ts"), join(app, "skills/research.ts"));
+        copyFileSync(join(import.meta.dirname, "../skills/discovery.ts"), join(app, "skills/discovery.ts"));
         cpSync(new URL("../", sdk), join(app, "node_modules/@openai/codex-sdk"), {
             recursive: true,
             filter: (source) => !source.endsWith("/node_modules"),
@@ -52,7 +54,7 @@ ENTRYPOINT ["timeout", "--kill-after=5s", "180s", "node", "/app/llm/learning-wor
     }
 }
 
-export function workerArgs(action: "scene" | "login" | "status" | "research" | "verify" | "improve") {
+export function workerArgs(action: "scene" | "login" | "status" | "research" | "verify" | "improve" | "discover") {
     return [
         "run",
         "--rm",
@@ -88,7 +90,11 @@ export async function research(clock: Clock, signal: AbortSignal, brief: string)
     return reportSchema.parse(await runJob(clock, signal, "research", briefSchema.parse(brief)));
 }
 
-async function runJob(clock: Clock, signal: AbortSignal, action: "scene" | "improve" | "research", brief?: string): Promise<unknown> {
+export async function discoverWorker(clock: Clock, signal: AbortSignal) {
+    return validateDiscovery(await runJob(clock, signal, "discover"));
+}
+
+async function runJob(clock: Clock, signal: AbortSignal, action: "scene" | "improve" | "research" | "discover", brief?: string): Promise<unknown> {
     signal.throwIfAborted();
     const deadline = new AbortController();
     const stop = clock.setTimer(120_000, () => deadline.abort());

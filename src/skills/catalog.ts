@@ -1,5 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Clock } from "../lib/clock.ts";
+import type { Discovery } from "./discovery.ts";
+import { credentialName, validateDiscovery } from "./provider.ts";
 import { type Correction, cropFor, type Proposal, proposalSchema, type Recipe, selectScene } from "./recipe.ts";
 
 // These fixtures stay with the evaluator. Scores measure policy behaviour on synthetic examples only.
@@ -26,6 +28,14 @@ export function evaluate(recipe: Recipe) {
 }
 
 export const SKILL_PATH = "data/skills.db";
+export type ProviderAction = "install" | "allow" | "revoke" | "dismiss";
+export type Provider = Discovery & {
+    id: number;
+    state: "pending" | "installed" | "active" | "dismissed" | "unsupported";
+    native: boolean;
+    credential: string | null;
+    ready: boolean;
+};
 
 type Stored = Proposal & { id: number; active: boolean; created: number };
 
@@ -43,7 +53,67 @@ export class Catalog {
             CREATE UNIQUE INDEX IF NOT EXISTS one_active ON versions(active) WHERE active=1;
             CREATE TABLE IF NOT EXISTS activations (at INTEGER NOT NULL, version INTEGER);
             CREATE TABLE IF NOT EXISTS practice (day INTEGER PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS providers (
+                id INTEGER PRIMARY KEY, proposal TEXT UNIQUE NOT NULL, state TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS one_provider ON providers(state) WHERE state='active';
         `);
+    }
+
+    enableProviderReview() {
+        this.#db.exec("INSERT OR IGNORE INTO providers(proposal,state) VALUES('scene','installed')");
+    }
+
+    stageProvider(input: unknown) {
+        const proposal = validateDiscovery(input);
+        const encoded = JSON.stringify(proposal);
+        this.#db.prepare("INSERT OR IGNORE INTO providers(proposal,state) VALUES(?,?)").run(encoded, proposal.adapter ? "pending" : "unsupported");
+        return Number(this.#db.prepare("SELECT id FROM providers WHERE proposal=?").get(encoded)?.id);
+    }
+
+    #provider(row: Record<string, unknown>): Provider {
+        const native = row.proposal === "scene";
+        const proposal: Discovery = native
+            ? {
+                  service: "trace.moe",
+                  documentation: "https://soruly.github.io/trace.moe-api/",
+                  terms: "Anime scenes only. One resized WebP sent to https://api.trace.moe/search per request. Uses a reviewed scene recipe. Service quotas apply.",
+                  adapter: null,
+              }
+            : validateDiscovery(JSON.parse(String(row.proposal)));
+        const credential = proposal.adapter ? credentialName(proposal.adapter) : null;
+        return {
+            ...proposal,
+            native,
+            id: Number(row.id),
+            state: row.state as Provider["state"],
+            credential,
+            ready: !credential || Boolean(process.env[credential]),
+        };
+    }
+
+    providers() {
+        return this.#db
+            .prepare("SELECT * FROM providers ORDER BY id DESC")
+            .all()
+            .map((row) => this.#provider(row));
+    }
+
+    selected() {
+        const row = this.#db.prepare("SELECT * FROM providers WHERE state='active'").get();
+        return row && this.#provider(row);
+    }
+
+    // A new version gets its own ID and never inherits an earlier grant. Switching requires explicit revocation.
+    decideProvider(id: number, action: ProviderAction) {
+        const transitions = {
+            install: ["pending", "installed"],
+            allow: ["installed", "active"],
+            revoke: ["active", "installed"],
+            dismiss: ["pending", "dismissed"],
+        } as const;
+        const [from, to] = transitions[action];
+        return this.#db.prepare("UPDATE OR IGNORE providers SET state=? WHERE id=? AND state=?").run(to, id, from).changes === 1;
     }
 
     list(): Stored[] {

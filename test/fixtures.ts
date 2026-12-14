@@ -1,6 +1,23 @@
 import type { GateFeatures } from "../src/gate/features.ts";
 import type { Persona } from "../src/persona/schema.ts";
 
+export const providerFixture = {
+    service: "Test index",
+    documentation: "https://images.example.com/docs",
+    terms: "Synthetic test provider",
+    adapter: {
+        endpoint: "https://images.example.com/find",
+        fileField: "image",
+        fields: [{ name: "output", value: "json" }],
+        auth: "none" as const,
+        results: "matches",
+        label: "data.name",
+        score: "similarity",
+        scale: "percent" as const,
+        example: JSON.stringify({ matches: [{ data: { name: "Example Work" }, similarity: 96 }] }),
+    },
+};
+
 export const PERSONA: Persona = {
     name: "小茜",
     aliases: ["akane"],

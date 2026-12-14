@@ -8,10 +8,12 @@ import { appConfigSchema } from "../src/config.ts";
 import { ManualClock } from "../src/lib/clock.ts";
 import { workerArgs } from "../src/llm/learning.ts";
 import { Catalog, evaluate } from "../src/skills/catalog.ts";
-import { practice, serveLearning } from "../src/skills/practice.ts";
+import { discover, practice, serveLearning } from "../src/skills/practice.ts";
+import { createUpload, possibleTitle, validateDiscovery } from "../src/skills/provider.ts";
 import { improvementPrompt, type Proposal } from "../src/skills/recipe.ts";
 import { reportSchema, researchPrompt } from "../src/skills/research.ts";
 import { blackBorders, sceneMatches, traceMoe } from "../src/skills/scene.ts";
+import { providerFixture } from "./fixtures.ts";
 
 const proposal: Proposal = {
     recipe: { tool: "scene_match", crop: "black_borders", minimum: 90, margin: 4 },
@@ -19,6 +21,99 @@ const proposal: Proposal = {
 };
 
 describe("learning jobs", () => {
+    it("separates installation from upload permission and preserves consent over restarts", () => {
+        const root = mkdtempSync(join(tmpdir(), "akane-providers-"));
+        const path = join(root, "skills.db");
+        const clock = new ManualClock();
+        let store = new Catalog(path, clock);
+        try {
+            store.enableProviderReview();
+            const id = store.stageProvider(providerFixture);
+            expect(store.decideProvider(id, "allow")).toBe(false);
+            expect(store.decideProvider(id, "install")).toBe(true);
+            expect(store.selected()).toBeUndefined();
+            expect(store.decideProvider(id, "allow")).toBe(true);
+            store.close();
+            store = new Catalog(path, clock);
+            expect(store.selected()?.id).toBe(id);
+            const next = store.stageProvider({
+                ...providerFixture,
+                adapter: { ...providerFixture.adapter, endpoint: "https://other.example.com/find" },
+            });
+            expect(store.decideProvider(next, "install")).toBe(true);
+            expect(store.decideProvider(next, "allow")).toBe(false);
+            expect(store.decideProvider(id, "revoke")).toBe(true);
+            expect(store.selected()).toBeUndefined();
+            expect(store.decideProvider(next, "allow")).toBe(true);
+        } finally {
+            store.close();
+            rmSync(root, { recursive: true });
+        }
+    });
+    it("checks the synthetic provider response and rejects unsupported or unsafe definitions", () => {
+        const { adapter } = providerFixture;
+        expect(possibleTitle(adapter, JSON.parse(adapter.example))).toBe("Example Work");
+        expect(possibleTitle(adapter, { matches: [{ similarity: 98, data: { name: "@everyone" } }] })).toBeUndefined();
+        expect(
+            possibleTitle(adapter, {
+                matches: [
+                    { similarity: 98, data: { name: "Artist" } },
+                    { similarity: 97, data: { name: "Other" } },
+                ],
+            }),
+        ).toBeUndefined();
+        for (const patch of [
+            { example: "{}" },
+            { fileField: "a\nb" },
+            { fields: [{ name: "api_key", value: "secret" }] },
+            { command: "run" },
+            { label: "__proto__.name" },
+            ...[
+                "http://host.example.com/test",
+                "https://localhost/",
+                "https://127.0.0.1/find",
+                "https://host.example.com/../find",
+                "https://host.example.com/path?key=secret",
+            ].map((endpoint) => ({ endpoint })),
+        ]) {
+            expect(() => validateDiscovery({ ...providerFixture, adapter: { ...adapter, ...patch } })).toThrow();
+        }
+    });
+    it("blocks mixed public and private DNS, missing credentials and stale grants before dispatch", async () => {
+        const publicIp = { address: "8.8.8.8", family: 4 };
+        const image = { data: "YWJj", mediaType: "image/webp" };
+        const signal = new AbortController().signal;
+        const upload = createUpload({ env: {}, resolve: async () => [publicIp, { address: "127.0.0.1", family: 4 }] });
+        await expect(upload(providerFixture.adapter, image, signal, () => true)).rejects.toThrow("Nonpublic");
+        await expect(upload({ ...providerFixture.adapter, auth: "bearer" }, image, signal, () => true)).rejects.toThrow("Missing credential");
+        await expect(createUpload({ resolve: async () => [publicIp] })(providerFixture.adapter, image, signal, () => false)).rejects.toThrow(
+            "Cancelled",
+        );
+    });
+    it("only permits a fixed discovery job on the socket and shares the automatic budget", async () => {
+        const root = mkdtempSync(join(tmpdir(), "learn-discover-"));
+        const path = join(root, "test.sock");
+        const clock = new ManualClock();
+        const catalog = new Catalog(":memory:", clock);
+        const server = serveLearning(
+            path,
+            catalog,
+            clock,
+            async () => proposal,
+            async () => providerFixture,
+        );
+        await once(server, "listening");
+        try {
+            const signal = new AbortController().signal;
+            expect(await discover(signal, path)).toEqual(providerFixture);
+            await expect(practice(signal, path)).rejects.toThrow();
+        } finally {
+            server.close();
+            server.closeAllConnections();
+            catalog.close();
+            rmSync(root, { recursive: true });
+        }
+    });
     it("accepts Discord and QQ operators together and preserves single-account configurations", () => {
         const settings = appConfigSchema.shape.learning;
         const operators = ["discord:123", "qq:123", "qq:456"];

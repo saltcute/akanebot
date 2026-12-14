@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { SystemClock } from "../lib/clock.ts";
-import { account, buildWorker, research, runWorker } from "../llm/learning.ts";
+import { account, buildWorker, discoverWorker, research, runWorker } from "../llm/learning.ts";
 import { Catalog, evaluate, SKILL_PATH } from "../skills/catalog.ts";
 import { LEARNING_SOCKET, serveLearning } from "../skills/practice.ts";
 import { correctionSchema } from "../skills/recipe.ts";
@@ -36,7 +36,7 @@ async function main() {
     try {
         switch (command) {
             case "serve": {
-                const server = serveLearning(LEARNING_SOCKET, catalog, clock, runWorker);
+                const server = serveLearning(LEARNING_SOCKET, catalog, clock, runWorker, discoverWorker);
                 await new Promise<void>((resolve, reject) => {
                     server.once("error", reject);
                     server.once("listening", () => console.log("Ready for one automatic practice job per UTC day."));
@@ -47,6 +47,14 @@ async function main() {
                     process.once("SIGINT", finish);
                     process.once("SIGTERM", finish);
                 });
+                break;
+            }
+            case "discover": {
+                const job = new AbortController();
+                process.once("SIGINT", () => job.abort());
+                process.once("SIGTERM", () => job.abort());
+                const id = catalog.stageProvider(await discoverWorker(clock, job.signal));
+                console.log(`Provider report ${id} available in the Learning tab.`);
                 break;
             }
             case "improve":
@@ -76,7 +84,7 @@ async function main() {
                 break;
             default:
                 console.log(
-                    "pnpm learn build | verify | login | status | demo | train | improve <problem> | research <public goal> | serve | list | approve <version> | disable",
+                    "pnpm learn build | verify | login | status | demo | train | improve <problem> | discover | research <public goal> | serve | list | approve <version> | disable",
                 );
         }
     } finally {

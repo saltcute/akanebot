@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFil
 import { rootCertificates } from "node:tls";
 import { Codex } from "@openai/codex-sdk";
 import { z } from "zod";
+import { discoveryPrompt, discoverySchema } from "../skills/discovery.ts";
 import { improvementPrompt, prompt, proposalSchema } from "../skills/recipe.ts";
 import { reportSchema, researchPrompt } from "../skills/research.ts";
 
@@ -54,7 +55,7 @@ async function run() {
             console.log("Signed in with ChatGPT.");
             return;
         }
-        if (action !== "scene" && action !== "research" && action !== "improve") throw new Error("Invalid job");
+        if (action !== "scene" && action !== "research" && action !== "improve" && action !== "discover") throw new Error("Invalid job");
         const research = action === "research";
         const client = new Codex({
             codexPathOverride: binary,
@@ -80,16 +81,19 @@ async function run() {
             sandboxMode: "read-only",
             approvalPolicy: "never",
             networkAccessEnabled: false,
-            webSearchMode: research ? "live" : "disabled",
+            webSearchMode: research || action === "discover" ? "live" : "disabled",
         });
-        const schema = research ? reportSchema : proposalSchema;
-        const input = research
-            ? researchPrompt(readFileSync(0, "utf8"))
-            : action === "improve"
-              ? improvementPrompt(JSON.parse(readFileSync(0, "utf8")))
-              : prompt;
+        const schema = action === "discover" ? discoverySchema : research ? reportSchema : proposalSchema;
+        const input =
+            action === "discover"
+                ? discoveryPrompt
+                : research
+                  ? researchPrompt(readFileSync(0, "utf8"))
+                  : action === "improve"
+                    ? improvementPrompt(JSON.parse(readFileSync(0, "utf8")))
+                    : prompt;
         const result = await thread.run(input, { outputSchema: z.toJSONSchema(schema) });
-        if (result.finalResponse.length > (research ? 40000 : 4096)) throw new Error("Oversize");
+        if (result.finalResponse.length > (research ? 40000 : action === "discover" ? 16000 : 4096)) throw new Error("Oversize");
         const proposal = schema.parse(JSON.parse(result.finalResponse));
         console.log(JSON.stringify(proposal));
     } finally {
