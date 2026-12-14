@@ -708,14 +708,13 @@ describe("Runtime", () => {
             expect(trace.ofKind("reply.chose_silence")).toEqual([]);
             catalog.close();
         });
-        it("withholds skill images without an audit role", async () => {
+        it("shows and posts eligible skill images without screening when audit is empty", async () => {
             const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
                 .png()
                 .toBuffer();
-            const { adapter, settle, catalog, vision, trace, id } = await skilled(
+            const { adapter, settle, catalog, vision, audit, reply, trace, id } = await skilled(
                 {
-                    gate: { useSkill: "Video info", skillInput: "BV1xx411c7mD", asksForPicture: true },
-                    skillAudit: () => JSON.stringify(look({ description: "一张插画" })),
+                    gate: { useSkill: "Video info", skillInput: "BV1xx411c7mD", asksForPicture: false },
                     reply: () => "给",
                     noAudit: true,
                     pictureMaxEdge: 64,
@@ -724,9 +723,12 @@ describe("Runtime", () => {
             );
             adapter.say("admin", "@akane 给我发张图 BV1xx411c7mD");
             await settle();
-            expect(adapter.sentImages).toHaveLength(0);
+            expect(adapter.sentImages).toHaveLength(1);
+            expect(audit.calls).toHaveLength(0);
+            expect(reply.calls.at(-1)?.images?.[0]?.inline?.mediaType).toBe("image/webp");
+            expect(reply.calls.at(-1)?.volatile).not.toContain("couldn't be opened");
             expect(vision.calls).toHaveLength(0);
-            expect(trace.ofKind("learning.used")[0]?.detail).toEqual({ skill: id, status: "found", pictures: 0 });
+            expect(trace.ofKind("learning.used")[0]?.detail).toEqual({ skill: id, status: "found", pictures: 1 });
             catalog.close();
         });
         it("says when a picture couldn't be looked at", async () => {

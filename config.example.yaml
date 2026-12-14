@@ -187,7 +187,7 @@ roles:
   # when it fails the reply stays unsent.
   # Its model must be willing to read the explicit chat you allow, or add a fallback that is.
   # Audit also screens pictures returned by skills. Its backend and any fallback need image support for those pictures.
-  # Without audit, skill pictures are withheld, drafts go unchecked and she can post a saved picture only when asked.
+  # Leave audit empty to skip checks on drafts and skill pictures. The first eligible skill picture then goes out.
   audit:
     backend: anthropic
     model: claude-sonnet-5-5

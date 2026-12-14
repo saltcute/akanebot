@@ -2014,8 +2014,7 @@ export class Runtime {
             });
         }
 
-        // Choosing silence leaves a saved picture unsent too. A picture her program brought back was asked for and has passed the
-        // audit check, so whether it goes out isn't hers to judge: it goes on its own if she says nothing.
+        // Choosing silence leaves a saved picture unsent too. A selected skill picture goes out even if she says nothing.
         const bursts = shouldReply ? toBursts(result.data.messages, lowBattery ? 1 : undefined) : [];
         const sent = shouldReply || going?.program ? going : undefined;
         const posting = sent?.program && sent.picture.post ? { ...sent.picture.post, description: sent.picture.description } : undefined;
@@ -2157,7 +2156,7 @@ export class Runtime {
         const { llm, trace } = this.#options;
         const idField = messageId ? { messageId } : {};
         if (llm.modelOf("audit") === undefined) {
-            const picked = requested ? candidates[0] : undefined;
+            const picked = candidates.find((candidate) => candidate.program) ?? (requested ? candidates[0] : undefined);
             const detail = { offered: candidates.length, picked: picked ? candidates.indexOf(picked) + 1 : 0, unaudited: true };
             trace.record("audit.picture", { channel: key, ...idField, detail: { ...detail, ...(picked ? { program: picked.program } : {}) } });
             return picked;
@@ -2615,14 +2614,15 @@ export class Runtime {
         }
     }
 
-    /** Audit screens skill pictures before the reply model sees them, then picks which one, if any, to post. */
+    /** With no audit role, pass decoded pictures straight to the reply model without a model-generated caption. */
     async #skillPictures(output: SkillOutput | undefined, signal: AbortSignal): Promise<{ pictures: SkillPicture[]; withheld: Withheld }> {
         const shown: SkillPicture[] = [];
         const withheld: Withheld = { explicit: 0, unreadable: 0 };
         const maxEdge = this.#options.pictureMaxEdge || DEFAULT_SHEET_EDGE;
+        const audit = this.#options.llm.modelOf("audit") !== undefined;
         for (const image of output?.images ?? []) {
             if (signal.aborted) break;
-            if (!this.#options.llm.canSee("audit")) {
+            if (audit && !this.#options.llm.canSee("audit")) {
                 withheld.unreadable++;
                 continue;
             }
@@ -2634,22 +2634,25 @@ export class Runtime {
                 continue;
             }
             const fetched: FetchedImage = frames ? { animated: true, frames, inline } : { animated: false, inline };
-            const look = await this.#lookAt({ url: "" }, fetched, this.#persona, signal, "skill");
-            if (!look) {
-                if (!signal.aborted) withheld.unreadable++;
-                continue;
-            }
-            // Public art often carries the artist's name or handle, which is what makes a picture sensitive to keep.
-            // What keeps one from being shown or posted is being sexual or gory.
-            if (look.explicit) {
-                withheld.explicit++;
-                continue;
+            let description = "picture from your program";
+            if (audit) {
+                const look = await this.#lookAt({ url: "" }, fetched, this.#persona, signal, "skill");
+                if (!look) {
+                    if (!signal.aborted) withheld.unreadable++;
+                    continue;
+                }
+                // An artist's signature can make a picture sensitive to keep without making it explicit.
+                if (look.explicit) {
+                    withheld.explicit++;
+                    continue;
+                }
+                description = look.description;
             }
             const post = await postableCopy(bytes, !!frames);
             shown.push({
                 inline,
-                description: look.description,
-                caption: renderCaption(look.description, motionOf(fetched)),
+                description,
+                caption: renderCaption(description, motionOf(fetched)),
                 ...(post ? { post } : {}),
             });
         }
