@@ -220,19 +220,21 @@ function View() {
             <section class="pane" aria-label="Saved pictures">
                 <div class="toolbar">
                     <Search label="Search pictures" value={search} onInput={setSearch} />
-                    <Select
-                        label="Saved in"
-                        value={scope}
-                        onChange={setScope}
-                        options={[["", "All conversations"], ...(list.extra.scopes ?? []).map((option): Option => [option.key, option.name])]}
-                    />
-                    <Select
-                        label="Posted by"
-                        value={user}
-                        onChange={setUser}
-                        options={[["", "Everyone"], ...people.map((person): Option => [person.key, person.name])]}
-                    />
-                    <Tally list={list} noun={["picture", "pictures"]} />
+                    <div class="sideways">
+                        <Select
+                            label="Saved in"
+                            value={scope}
+                            onChange={setScope}
+                            options={[["", "All conversations"], ...(list.extra.scopes ?? []).map((option): Option => [option.key, option.name])]}
+                        />
+                        <Select
+                            label="Posted by"
+                            value={user}
+                            onChange={setUser}
+                            options={[["", "Everyone"], ...people.map((person): Option => [person.key, person.name])]}
+                        />
+                        <Tally list={list} noun={["picture", "pictures"]} />
+                    </div>
                 </div>
                 <div class="scroll" key={list.generation}>
                     {list.items.length > 0 ? (

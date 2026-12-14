@@ -20,7 +20,9 @@ import {
     createStore,
     Events,
     errorMessage,
+    Facts,
     hooks,
+    Menu,
     Modals,
     ModalTitle,
     minutesLeft,
@@ -162,11 +164,16 @@ function Vitals({ status }: { status: StatusResponse }) {
     const { spentTodayUsd, dailyBudgetUsd } = status.cost;
     const body = BODY_STATES[status.body] ?? status.body;
     const detail = awayDetail(status);
+    const now = detail ? `${body} (${detail})` : body;
+    const today = `$${spentTodayUsd.toFixed(2)} / $${dailyBudgetUsd.toFixed(2)}`;
+    const battery = `${Math.round(status.battery * 100)}%`;
     return (
-        <div class="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-sm text-base-content/60 lg:ml-auto">
-            <Stat label="Now" value={detail ? `${body} (${detail})` : body} />
-            <Stat label="Battery" value={`${Math.round(status.battery * 100)}%`} />
-            <Stat label="Today" value={`$${spentTodayUsd.toFixed(2)} / $${dailyBudgetUsd.toFixed(2)}`} />
+        <div class="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-sm text-base-content/60 max-md:ml-auto lg:ml-auto">
+            <span class="hidden md:contents">
+                <Stat label="Now" value={now} />
+                <Stat label="Battery" value={battery} />
+                <Stat label="Today" value={today} />
+            </span>
             <SendingMode status={status} />
             {status.alerts.length > 0 ? (
                 <button type="button" class="btn btn-sm btn-warning" onClick={() => showAlerts(status.alerts)}>
@@ -178,14 +185,53 @@ function Vitals({ status }: { status: StatusResponse }) {
                     Resume
                 </button>
             ) : (
-                <button type="button" class="btn btn-sm btn-error" onClick={stopEverywhere}>
-                    Stop everywhere
+                <button type="button" class="btn btn-sm btn-error" title="Stop everywhere" onClick={stopEverywhere}>
+                    Stop<span class="hidden md:inline">everywhere</span>
                 </button>
             )}
-            <button type="button" class="btn btn-sm btn-ghost" onClick={() => signOut()}>
+            <button type="button" class="btn btn-sm btn-ghost hidden md:inline-flex" onClick={() => signOut()}>
                 Sign out
             </button>
+            {/* A phone has no room for the rest beside the tabs, so it waits behind a button. */}
+            <Menu label="More" class="md:hidden">
+                <Facts
+                    rows={[
+                        ["Now", now],
+                        ["Battery", battery],
+                        ["Today", today],
+                    ]}
+                />
+                <button type="button" class="btn btn-sm" onClick={() => signOut()}>
+                    Sign out
+                </button>
+            </Menu>
         </div>
+    );
+}
+
+/** One row on a phone that scrolls sideways, kept scrolled to the tab that's open. */
+function Tabs({ tab, choose }: { tab: TabId; choose: (id: TabId) => void }) {
+    const nav = useRef<HTMLElement>(null);
+    useEffect(() => {
+        nav.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }, [tab]);
+    return (
+        <nav ref={nav} aria-label="Tabs" class="max-md:order-last max-md:w-full max-md:overflow-x-auto max-md:[scrollbar-width:none]">
+            <div class="tabs tabs-box tabs-sm max-md:w-max max-md:flex-nowrap" role="tablist">
+                {(Object.entries(TABS) as [TabId, Tab][]).map(([id, { label }]) => (
+                    <button
+                        type="button"
+                        key={id}
+                        role="tab"
+                        class={`tab whitespace-nowrap ${tab === id ? "tab-active" : ""}`}
+                        aria-selected={tab === id}
+                        onClick={() => choose(id)}
+                    >
+                        {label}
+                    </button>
+                ))}
+            </div>
+        </nav>
     );
 }
 
@@ -205,22 +251,7 @@ function Console({ status }: { status: StatusResponse }) {
         <div class="flex h-full flex-col">
             <header class="navbar min-h-0 flex-wrap gap-x-4 gap-y-2 border-b border-base-300 bg-base-100 px-4 py-2">
                 <div class="text-lg font-bold">{status.personaName}</div>
-                <nav aria-label="Tabs">
-                    <div class="tabs tabs-box tabs-sm" role="tablist">
-                        {(Object.entries(TABS) as [TabId, Tab][]).map(([id, { label }]) => (
-                            <button
-                                type="button"
-                                key={id}
-                                role="tab"
-                                class={`tab ${tab === id ? "tab-active" : ""}`}
-                                aria-selected={tab === id}
-                                onClick={() => choose(id)}
-                            >
-                                {label}
-                            </button>
-                        ))}
-                    </div>
-                </nav>
+                <Tabs tab={tab} choose={choose} />
                 <Vitals status={status} />
             </header>
             {status.killed ? (

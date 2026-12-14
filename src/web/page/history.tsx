@@ -97,22 +97,24 @@ function View() {
             <section class="pane" aria-label="History">
                 <div class="toolbar">
                     <Search label="Search messages" value={search} onInput={setSearch} />
-                    <Select
-                        label="Conversation"
-                        value={channel}
-                        onChange={setChannel}
-                        options={[
-                            ["", "All conversations"],
-                            ...(list.extra.channels ?? []).map((option): [string, string] => [option.key, option.name]),
-                        ]}
-                    />
-                    <Select
-                        label="Person"
-                        value={user}
-                        onChange={setUser}
-                        options={[["", "Everyone"], ...people.map((person): [string, string] => [person.key, person.name])]}
-                    />
-                    <Tally list={list} noun={["message", "messages"]} />
+                    <div class="sideways">
+                        <Select
+                            label="Conversation"
+                            value={channel}
+                            onChange={setChannel}
+                            options={[
+                                ["", "All conversations"],
+                                ...(list.extra.channels ?? []).map((option): [string, string] => [option.key, option.name]),
+                            ]}
+                        />
+                        <Select
+                            label="Person"
+                            value={user}
+                            onChange={setUser}
+                            options={[["", "Everyone"], ...people.map((person): [string, string] => [person.key, person.name])]}
+                        />
+                        <Tally list={list} noun={["message", "messages"]} />
+                    </div>
                 </div>
                 <div class="scroll" key={list.generation}>
                     <div class="flex flex-col p-4">

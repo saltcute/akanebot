@@ -62,7 +62,7 @@ function View() {
         api<ConfigView>("/config").then(setConfig, () => setConfig(null));
     }, []);
     return (
-        <main class="split wide-list">
+        <main class="split wide-list together">
             <section class="pane" aria-label="Persona">
                 <div class="scroll">
                     {persona ? (

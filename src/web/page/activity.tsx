@@ -50,21 +50,23 @@ function View() {
         <main class="split one-pane">
             <section class="pane" aria-label="Activity">
                 <div class="toolbar">
-                    <Select
-                        label="Kind"
-                        value={kind}
-                        onChange={setKind}
-                        options={[["", "Every kind"], ...(list.extra.kinds ?? []).map((option): Option => [option, option])]}
-                    />
-                    <Select
-                        label="Conversation"
-                        value={channel}
-                        onChange={setChannel}
-                        options={[["", "All conversations"], ...(list.extra.channels ?? []).map((option): Option => [option.key, option.name])]}
-                    />
-                    <button type="button" class="btn btn-sm" onClick={list.reload}>
-                        Show newest
-                    </button>
+                    <div class="sideways">
+                        <Select
+                            label="Kind"
+                            value={kind}
+                            onChange={setKind}
+                            options={[["", "Every kind"], ...(list.extra.kinds ?? []).map((option): Option => [option, option])]}
+                        />
+                        <Select
+                            label="Conversation"
+                            value={channel}
+                            onChange={setChannel}
+                            options={[["", "All conversations"], ...(list.extra.channels ?? []).map((option): Option => [option.key, option.name])]}
+                        />
+                        <button type="button" class="btn btn-sm" onClick={list.reload}>
+                            Show newest
+                        </button>
+                    </div>
                     <span class="meta">Since the bot last started. Open Why? for the full record of a message.</span>
                 </div>
                 <div class="scroll" key={list.generation}>

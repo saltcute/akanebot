@@ -5,6 +5,7 @@ import { showPerson } from "./dialogs.tsx";
 import {
     act,
     api,
+    BackBar,
     confirm,
     count,
     Facts,
@@ -22,6 +23,7 @@ import {
     Tally,
     useDebounced,
     useInfiniteList,
+    useOpened,
     useStore,
 } from "./ui.tsx";
 
@@ -198,6 +200,7 @@ function View() {
     const [search, setSearch] = useState("");
     const [filters, setFilters] = useState<Filters>({ scope: "", kind: "", reach: "", state: "active" });
     const [memory, setMemory] = useState<Detail | undefined>(undefined);
+    const detail = useOpened();
     const shown = useRef(memory);
     shown.current = memory;
     const q = useDebounced(search.trim());
@@ -217,6 +220,7 @@ function View() {
     const open = (id: number) =>
         act(async () => {
             setMemory(await api<Detail>(`/memories/${id}`));
+            detail.open();
         });
     /** Shows the change in place. One that no longer fits the filters stays in view, marked, until the filters change. */
     const changed = async (id: number) => {
@@ -227,6 +231,7 @@ function View() {
     const deleted = (id: number) => {
         list.remove(id);
         setMemory(undefined);
+        detail.close();
     };
 
     const timesForgotten = useStore(forgotten);
@@ -239,25 +244,32 @@ function View() {
 
     const options = (labels: Record<string, string>): Option[] => Object.entries(labels);
     return (
-        <main class="split wide-list">
+        <main class={`split wide-list ${detail.opened ? "opened" : ""}`}>
             <section class="pane" aria-label="Memories">
                 <div class="toolbar">
                     <Search label="Search memories" value={search} onInput={setSearch} />
-                    <Select label="State" value={filters.state} onChange={filter("state")} options={[...options(MEMORY_STATES), ["", "Any state"]]} />
-                    <Select label="Kind" value={filters.kind} onChange={filter("kind")} options={[["", "Any kind"], ...options(MEMORY_KINDS)]} />
-                    <Select
-                        label="Reach"
-                        value={filters.reach}
-                        onChange={filter("reach")}
-                        options={[["", "Any reach"], ...options(MEMORY_REACHES)]}
-                    />
-                    <Select
-                        label="Conversation"
-                        value={filters.scope}
-                        onChange={filter("scope")}
-                        options={[["", "All conversations"], ...(list.extra.scopes ?? []).map((scope): Option => [scope.key, scope.name])]}
-                    />
-                    <Tally list={list} noun={["memory", "memories"]} />
+                    <div class="sideways">
+                        <Select
+                            label="State"
+                            value={filters.state}
+                            onChange={filter("state")}
+                            options={[...options(MEMORY_STATES), ["", "Any state"]]}
+                        />
+                        <Select label="Kind" value={filters.kind} onChange={filter("kind")} options={[["", "Any kind"], ...options(MEMORY_KINDS)]} />
+                        <Select
+                            label="Reach"
+                            value={filters.reach}
+                            onChange={filter("reach")}
+                            options={[["", "Any reach"], ...options(MEMORY_REACHES)]}
+                        />
+                        <Select
+                            label="Conversation"
+                            value={filters.scope}
+                            onChange={filter("scope")}
+                            options={[["", "All conversations"], ...(list.extra.scopes ?? []).map((scope): Option => [scope.key, scope.name])]}
+                        />
+                        <Tally list={list} noun={["memory", "memories"]} />
+                    </div>
                 </div>
                 <div class="scroll" key={list.generation}>
                     <ul>
@@ -269,6 +281,7 @@ function View() {
                 </div>
             </section>
             <section class="pane" aria-label="Memory">
+                <BackBar to="Memories" onClick={detail.close} />
                 <div class="scroll">
                     {memory ? (
                         <MemoryDetail key={memory.id} memory={memory} onChanged={changed} onDeleted={deleted} />

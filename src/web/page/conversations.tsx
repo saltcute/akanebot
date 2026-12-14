@@ -5,11 +5,14 @@ import { showDecisions, showPerson } from "./dialogs.tsx";
 import {
     act,
     api,
+    BackButton,
     confirm,
     count,
     formatTime,
     Loading,
+    Menu,
     NameButton,
+    type Opened,
     type Option,
     Pill,
     QuoteBox,
@@ -18,6 +21,7 @@ import {
     Time,
     tick,
     toast,
+    useOpened,
     useStore,
 } from "./ui.tsx";
 
@@ -90,7 +94,7 @@ function Badges({ conversation }: { conversation: ConversationSummary }) {
     );
 }
 
-function ConversationList({ state }: { state: ConversationsState }) {
+function ConversationList({ state, onOpen }: { state: ConversationsState; onOpen: (key: string) => void }) {
     if (state.conversations === undefined)
         return (
             <div class="empty">
@@ -102,12 +106,7 @@ function ConversationList({ state }: { state: ConversationsState }) {
         <ul>
             {state.conversations.map((conversation) => (
                 <li key={conversation.key}>
-                    <button
-                        type="button"
-                        class="row"
-                        aria-current={conversation.key === state.selected}
-                        onClick={() => state.select(conversation.key)}
-                    >
+                    <button type="button" class="row" aria-current={conversation.key === state.selected} onClick={() => onOpen(conversation.key)}>
                         <div class="flex items-baseline justify-between gap-2">
                             <span class="font-semibold break-words">{conversationTitle(conversation)}</span>
                             <span class="text-sm whitespace-nowrap text-base-content/60">{formatTime(conversation.lastMessage?.sentAt)}</span>
@@ -230,7 +229,62 @@ function Transcript({ conversation, onRecall }: { conversation: ConversationDeta
     );
 }
 
-function ConversationPane({ state }: { state: ConversationsState }) {
+/** What can be done to a conversation. Shown beside its name on a wide screen, and behind a menu on a phone. */
+function Actions({
+    conversation,
+    muteFor,
+    setMuteFor,
+    post,
+    digest,
+    clear,
+}: {
+    conversation: ConversationDetail;
+    muteFor: string;
+    setMuteFor: (value: string) => void;
+    post: (action: string, done: string, body?: unknown) => Promise<boolean>;
+    digest: () => void;
+    clear: () => void;
+}) {
+    return (
+        <>
+            {conversation.mutedUntil ? (
+                <button type="button" class="btn btn-sm" onClick={() => post("unmute", "Unmuted")}>
+                    Unmute
+                </button>
+            ) : (
+                <div class="join">
+                    <Select label="Mute for" value={muteFor} onChange={setMuteFor} options={MUTE_CHOICES} join />
+                    <button type="button" class="btn btn-sm join-item" onClick={() => post("mute", "Muted", { minutes: Number(muteFor) })}>
+                        Mute
+                    </button>
+                </div>
+            )}
+            <button
+                type="button"
+                class="btn btn-sm"
+                disabled={conversation.unread === 0}
+                title="She won't answer or remember these"
+                onClick={() => post("read", "Marked as read")}
+            >
+                {conversation.unread > 0 ? `Let go of ${conversation.unread} unread` : "Nothing unread"}
+            </button>
+            <button
+                type="button"
+                class="btn btn-sm"
+                disabled={conversation.undigested === 0}
+                title="Turn what she has read into memories now"
+                onClick={digest}
+            >
+                {conversation.undigested > 0 ? `Save ${conversation.undigested} to memory` : "All saved"}
+            </button>
+            <button type="button" class="btn btn-sm btn-error" title="She forgets everything said here so far" onClick={clear}>
+                Clear context
+            </button>
+        </>
+    );
+}
+
+function ConversationPane({ state, detail }: { state: ConversationsState; detail: Opened }) {
     const [muteFor, setMuteFor] = useState("60");
     const conversation = state.conversation;
     if (!conversation) return <div class="empty">{state.conversations === undefined ? <Loading /> : "Pick a conversation."}</div>;
@@ -270,43 +324,18 @@ function ConversationPane({ state }: { state: ConversationsState }) {
         });
         if (agreed) post("clear", "Context cleared");
     };
+    const actions = { conversation, muteFor, setMuteFor, post, digest, clear };
     return (
         <>
-            <div class="toolbar">
-                <h2>{conversationTitle(conversation)}</h2>
-                {conversation.mutedUntil ? (
-                    <button type="button" class="btn btn-sm" onClick={() => post("unmute", "Unmuted")}>
-                        Unmute
-                    </button>
-                ) : (
-                    <div class="join">
-                        <Select label="Mute for" value={muteFor} onChange={setMuteFor} options={MUTE_CHOICES} join />
-                        <button type="button" class="btn btn-sm join-item" onClick={() => post("mute", "Muted", { minutes: Number(muteFor) })}>
-                            Mute
-                        </button>
-                    </div>
-                )}
-                <button
-                    type="button"
-                    class="btn btn-sm"
-                    disabled={conversation.unread === 0}
-                    title="She won't answer or remember these"
-                    onClick={() => post("read", "Marked as read")}
-                >
-                    {conversation.unread > 0 ? `Let go of ${conversation.unread} unread` : "Nothing unread"}
-                </button>
-                <button
-                    type="button"
-                    class="btn btn-sm"
-                    disabled={conversation.undigested === 0}
-                    title="Turn what she has read into memories now"
-                    onClick={digest}
-                >
-                    {conversation.undigested > 0 ? `Save ${conversation.undigested} to memory` : "All saved"}
-                </button>
-                <button type="button" class="btn btn-sm btn-error" title="She forgets everything said here so far" onClick={clear}>
-                    Clear context
-                </button>
+            <div class="toolbar max-md:flex-nowrap">
+                <BackButton to="conversations" onClick={detail.close} />
+                <h2 class="min-w-0">{conversationTitle(conversation)}</h2>
+                <span class="hidden md:contents">
+                    <Actions {...actions} />
+                </span>
+                <Menu label="Conversation actions" class="md:hidden">
+                    <Actions {...actions} />
+                </Menu>
             </div>
             <Transcript key={conversation.key} conversation={conversation} onRecall={recall} />
         </>
@@ -315,15 +344,20 @@ function ConversationPane({ state }: { state: ConversationsState }) {
 
 function View() {
     const state = useConversations();
+    const detail = useOpened();
+    const open = (key: string) => {
+        state.select(key);
+        detail.open();
+    };
     return (
-        <main class="split">
+        <main class={`split ${detail.opened ? "opened" : ""}`}>
             <section class="pane" aria-label="Conversations">
                 <div class="scroll">
-                    <ConversationList state={state} />
+                    <ConversationList state={state} onOpen={open} />
                 </div>
             </section>
             <section class="pane" aria-label="Conversation">
-                <ConversationPane state={state} />
+                <ConversationPane state={state} detail={detail} />
             </section>
         </main>
     );

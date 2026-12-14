@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { PersonImpact, PersonSummary } from "../api-types.ts";
 import type { Tab } from "./app.tsx";
 import { showPerson } from "./dialogs.tsx";
-import { act, api, confirm, count, Facts, forgotten, formatTime, Loading, Pill, Search, Slider, toast, useStore } from "./ui.tsx";
+import { act, api, BackBar, confirm, count, Facts, forgotten, formatTime, Loading, Pill, Search, Slider, toast, useOpened, useStore } from "./ui.tsx";
 
 type Standing = NonNullable<PersonSummary["standing"]>;
 
@@ -159,6 +159,7 @@ function Detail({ person, onChanged }: { person: PersonSummary | undefined; onCh
 function View() {
     const [people, setPeople] = useState<PersonSummary[] | undefined>(undefined);
     const [selected, setSelected] = useState<string | undefined>(undefined);
+    const detail = useOpened();
     const [search, setSearch] = useState("");
     const load = async () => {
         const { people: roster } = await api<{ people: PersonSummary[] }>("/people");
@@ -182,7 +183,15 @@ function View() {
             <ul>
                 {shown.map((person) => (
                     <li key={person.key}>
-                        <button type="button" class="row" aria-current={person.key === selected} onClick={() => setSelected(person.key)}>
+                        <button
+                            type="button"
+                            class="row"
+                            aria-current={person.key === selected}
+                            onClick={() => {
+                                setSelected(person.key);
+                                detail.open();
+                            }}
+                        >
                             <div class="font-semibold break-words">{person.name}</div>
                             <div class="meta">
                                 <Badges person={person} />
@@ -193,7 +202,7 @@ function View() {
             </ul>
         );
     return (
-        <main class="split">
+        <main class={`split ${detail.opened ? "opened" : ""}`}>
             <section class="pane" aria-label="People">
                 <div class="toolbar">
                     <Search label="Search people" value={search} onInput={setSearch} />
@@ -201,6 +210,7 @@ function View() {
                 <div class="scroll">{rows}</div>
             </section>
             <section class="pane" aria-label="Person">
+                <BackBar to="People" onClick={detail.close} />
                 <div class="scroll">
                     <Detail person={people?.find((person) => person.key === selected)} onChanged={load} />
                 </div>

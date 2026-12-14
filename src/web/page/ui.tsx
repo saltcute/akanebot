@@ -446,6 +446,121 @@ export function SmallButton({ onClick, title, children }: { onClick: () => void;
     );
 }
 
+/** Tailwind's `max-md`: below this width the page is laid out for a phone. */
+const PHONE = "(width < 48rem)";
+
+export type Opened = { opened: boolean; open(): void; close(): void };
+
+/**
+ * On a phone a list and the item opened from it take turns on screen. Opening one adds a history entry, so the back gesture
+ * returns to the list instead of leaving the page. On a wider screen both show side by side and history is left alone.
+ */
+export function useOpened(): Opened {
+    const [opened, setOpened] = useState(false);
+    const pushed = useRef(false);
+    useEffect(() => {
+        const onPop = () => {
+            if (!pushed.current) return;
+            pushed.current = false;
+            setOpened(false);
+        };
+        addEventListener("popstate", onPop);
+        return () => {
+            removeEventListener("popstate", onPop);
+            // Leaving the tab with something open takes its entry back off, so the next back gesture isn't spent on nothing.
+            if (pushed.current) history.back();
+        };
+    }, []);
+    return {
+        opened,
+        open() {
+            if (!pushed.current && matchMedia(PHONE).matches) {
+                history.pushState({ opened: true }, "");
+                pushed.current = true;
+            }
+            setOpened(true);
+        },
+        close() {
+            // Going back fires popstate, which closes it.
+            if (pushed.current) history.back();
+            else setOpened(false);
+        },
+    };
+}
+
+function Chevron() {
+    return (
+        <svg viewBox="0 0 24 24" class="size-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M15 18l-6-6 6-6" />
+        </svg>
+    );
+}
+
+/** Only shown on a phone, where the list is hidden while something from it is open. */
+export function BackButton({ to, onClick, children }: { to: string; onClick: () => void; children?: ComponentChildren }) {
+    return (
+        <button type="button" class="btn btn-sm btn-ghost -ml-2 gap-1 px-2 md:hidden" aria-label={`Back to ${to}`} onClick={onClick}>
+            <Chevron />
+            {children}
+        </button>
+    );
+}
+
+/** A bar across the top of what's open, holding only the way back, for panes that have no toolbar of their own. */
+export function BackBar({ to, onClick }: { to: string; onClick: () => void }) {
+    return (
+        <div class="toolbar md:hidden">
+            <BackButton to={to} onClick={onClick}>
+                {to}
+            </BackButton>
+        </div>
+    );
+}
+
+/** A few things behind a button. It's a <details>, so it opens on every browser without focus tricks. A tap elsewhere or Escape closes it. */
+export function Menu({ label, class: extra = "", children }: { label: string; class?: string; children: ComponentChildren }) {
+    const ref = useRef<HTMLDetailsElement>(null);
+    const close = () => {
+        if (ref.current) ref.current.open = false;
+    };
+    useEffect(() => {
+        const away = (event: Event) => {
+            if (event.target instanceof Node && !ref.current?.contains(event.target)) close();
+        };
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === "Escape") close();
+        };
+        document.addEventListener("pointerdown", away);
+        document.addEventListener("keydown", onKey);
+        return () => {
+            document.removeEventListener("pointerdown", away);
+            document.removeEventListener("keydown", onKey);
+        };
+    }, []);
+    // Choosing anything in it is done with it, though picking from a select inside isn't.
+    const chosen = (event: Event) => {
+        if (event.target instanceof Element && event.target.closest("button")) close();
+    };
+    return (
+        <details ref={ref} class={`dropdown dropdown-end ${extra}`}>
+            <summary class="btn btn-sm btn-ghost btn-square" aria-label={label} title={label}>
+                <svg viewBox="0 0 24 24" class="size-5" fill="currentColor" aria-hidden="true">
+                    <circle cx="12" cy="5" r="1.8" />
+                    <circle cx="12" cy="12" r="1.8" />
+                    <circle cx="12" cy="19" r="1.8" />
+                </svg>
+            </summary>
+            {/* biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: this only listens for clicks on the buttons inside, which handle keys themselves. */}
+            <div
+                class="dropdown-content mt-1 flex w-64 max-w-[calc(100vw-2rem)] flex-col gap-2 rounded-box border border-base-300 bg-base-100 p-3 text-base-content shadow-lg"
+                onClick={chosen}
+            >
+                {children}
+            </div>
+        </details>
+    );
+}
+
 export function QuoteBox({ children }: { children: ComponentChildren }) {
     return <div class="mb-1 line-clamp-3 border-l-2 border-current/30 pl-2 text-sm break-words whitespace-pre-wrap opacity-70">{children}</div>;
 }
