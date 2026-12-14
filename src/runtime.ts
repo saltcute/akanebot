@@ -277,6 +277,25 @@ type Channel = {
 type FetchedImage = { animated: boolean; inline?: InlineImage; frames?: FrameSheet };
 type LookedAt = { message: ChatMessage; image: ChatImage; look: ImageLook };
 
+/** Pictures a skill brought back that she never got to see, and why. */
+type Withheld = { explicit: number; unreadable: number };
+
+function withheldDetail(withheld: Withheld) {
+    return {
+        ...(withheld.explicit ? { withheldExplicit: withheld.explicit } : {}),
+        ...(withheld.unreadable ? { withheldUnreadable: withheld.unreadable } : {}),
+    };
+}
+
+/** Said to her, so she knows why a picture is missing instead of guessing. */
+function withheldNote({ explicit, unreadable }: Withheld): string {
+    const notes = [
+        explicit ? "Its picture was held back unseen because it looked sexual or gory, so you can't post it." : "",
+        unreadable ? "A picture it brought back couldn't be opened." : "",
+    ];
+    return notes.filter(Boolean).join(" ");
+}
+
 function motionOf({ animated, frames }: FetchedImage): Motion {
     if (frames) return "frames";
     return animated ? "firstFrame" : "still";
@@ -1329,9 +1348,11 @@ export class Runtime {
                     const source = target();
                     if (!source || lease.signal.aborted) return;
                     lease.setState("composing");
-                    const pictures = await this.#skillPictures(update.output, lease.signal);
+                    const { pictures, withheld } = await this.#skillPictures(update.output, lease.signal);
                     if (!target() || lease.signal.aborted) return;
-                    const text = await composeUpdate(this.#options.llm, this.#persona, update, source.text, lease.signal, pictures);
+                    const held = withheldNote(withheld);
+                    const told = held ? { ...update, facts: { ...update.facts, pictures: held } } : update;
+                    const text = await composeUpdate(this.#options.llm, this.#persona, told, source.text, lease.signal, pictures);
                     if (!target() || lease.signal.aborted) return;
                     if (!text) {
                         trace.record("alert", {
@@ -1677,7 +1698,7 @@ export class Runtime {
             ...(skillRun
                 ? [
                       skillRun.output
-                          ? "You just ran one of your learned programs on what they sent. Its result is in <lookup>: answer from it, and describe any pictures from what you see. Don't bring up the program unless they ask."
+                          ? `You just ran one of your learned programs on what they sent. Its result is in <lookup>: answer from it, and describe any pictures from what you see. Don't bring up the program unless they ask.${skillRun.withheld && withheldNote(skillRun.withheld) ? ` ${withheldNote(skillRun.withheld)} Say so plainly rather than guessing why there's no picture.` : ""}`
                           : "You tried one of your learned programs on what they sent, but it failed this time. Never make up a result.",
                   ]
                 : []),
@@ -2200,7 +2221,7 @@ export class Runtime {
         newMessages: readonly ChatMessage[],
         perception: ChannelPerception,
         signal: AbortSignal,
-    ): Promise<{ output?: SkillOutput; pictures: SkillPicture[]; valid: () => boolean } | undefined> {
+    ): Promise<{ output?: SkillOutput; pictures: SkillPicture[]; withheld?: Withheld; valid: () => boolean } | undefined> {
         const { learning, trace } = this.#options;
         const run = learning?.review?.run;
         if (!run || !learning || !features.useSkill) return;
@@ -2226,7 +2247,7 @@ export class Runtime {
         source: ChatMessage,
         perception: ChannelPerception,
         signal: AbortSignal,
-    ): Promise<{ output?: SkillOutput; pictures: SkillPicture[]; valid: () => boolean } | undefined> {
+    ): Promise<{ output?: SkillOutput; pictures: SkillPicture[]; withheld?: Withheld; valid: () => boolean } | undefined> {
         const { learning, trace, clock } = this.#options;
         const run = learning?.review?.run;
         if (!run || !learning) return;
@@ -2242,9 +2263,9 @@ export class Runtime {
         try {
             const output = await run(skill, input, AbortSignal.any([signal, timeout.signal]));
             if (signal.aborted || !valid()) return { pictures: [], valid: () => false };
-            const pictures = await this.#skillPictures(output, signal);
-            trace.record("learning.used", { ...fields, detail: { skill, pictures: pictures.length } });
-            return { output, pictures, valid };
+            const { pictures, withheld } = await this.#skillPictures(output, signal);
+            trace.record("learning.used", { ...fields, detail: { skill, pictures: pictures.length, ...withheldDetail(withheld) } });
+            return { output, pictures, withheld, valid };
         } catch {
             if (signal.aborted) return { pictures: [], valid: () => false };
             trace.record("learning.failed", { ...fields, detail: { reason: "skill_failed", skill } });
@@ -2259,18 +2280,31 @@ export class Runtime {
      * Pictures a skill returned, decoded and shrunk here, then looked at like any other picture. Explicit or sensitive ones are
      * dropped, and nothing is kept once the reply is written.
      */
-    async #skillPictures(output: SkillOutput | undefined, signal: AbortSignal): Promise<SkillPicture[]> {
+    async #skillPictures(output: SkillOutput | undefined, signal: AbortSignal): Promise<{ pictures: SkillPicture[]; withheld: Withheld }> {
         const shown: SkillPicture[] = [];
+        const withheld: Withheld = { explicit: 0, unreadable: 0 };
         const maxEdge = this.#options.pictureMaxEdge || DEFAULT_SHEET_EDGE;
         for (const image of output?.images ?? []) {
             if (signal.aborted) break;
             const bytes = Buffer.from(image.data, "base64");
             const frames = (await isAnimated(bytes)) ? await frameSheet(bytes, maxEdge) : undefined;
             const inline = frames?.sheet ?? (await shrinkImage(bytes, maxEdge));
-            if (!inline) continue;
+            if (!inline) {
+                withheld.unreadable++;
+                continue;
+            }
             const fetched: FetchedImage = frames ? { animated: true, frames, inline } : { animated: false, inline };
             const look = await this.#lookAt({ url: "" }, fetched, this.#persona, signal, true);
-            if (!look || look.explicit || look.sensitive) continue;
+            if (!look) {
+                if (!signal.aborted) withheld.unreadable++;
+                continue;
+            }
+            // Public art often carries the artist's name or handle, which is what makes a picture sensitive to keep.
+            // What keeps one from being shown or posted is being sexual or gory.
+            if (look.explicit) {
+                withheld.explicit++;
+                continue;
+            }
             const post = await postableCopy(bytes, !!frames);
             shown.push({
                 inline,
@@ -2279,7 +2313,7 @@ export class Runtime {
                 ...(post ? { post } : {}),
             });
         }
-        return shown;
+        return { pictures: shown, withheld };
     }
 
     /** An animation is judged on its frames, so one that turns explicit after a harmless start is never kept or shown again. */
@@ -2480,15 +2514,13 @@ export class Runtime {
         try {
             const output = await run(skill, input, AbortSignal.any([signal, timeout.signal]));
             if (signal.aborted || !learning.catalog.skill(skill)) return;
-            const pictures = await this.#skillPictures(output, signal);
+            const { pictures, withheld } = await this.#skillPictures(output, signal);
             const text = plainResult(output.text);
             if (!text && !pictures.length) return;
+            // The caption stays in the chat she remembers, so it says plainly what happened rather than speaking to her.
+            const held = [withheld.explicit ? "held back as sexual or gory" : "", withheld.unreadable ? "couldn't be opened" : ""].filter(Boolean);
             return {
-                caption: skillCaption(
-                    host,
-                    text,
-                    pictures.map((picture) => picture.description),
-                ),
+                caption: skillCaption(host, text, [...pictures.map((picture) => picture.description), ...held]),
                 pictures,
             };
         } catch {

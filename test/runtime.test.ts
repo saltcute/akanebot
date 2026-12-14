@@ -356,8 +356,9 @@ describe("Runtime", () => {
                 .toBuffer();
             const output: SkillOutput = { text: "Example title.", images: [{ data: png.toString("base64"), mediaType: "image/png" }] };
             for (const explicit of [false, true]) {
-                const { adapter, settle, reply, catalog } = await skilled(
-                    { vision: () => JSON.stringify(look({ description: "一张红色的封面", explicit })), pictureMaxEdge: 64 },
+                // An artist's handle makes art sensitive to keep, not unfit to show.
+                const { adapter, settle, reply, catalog, trace } = await skilled(
+                    { vision: () => JSON.stringify(look({ description: "一张红色的封面", explicit, sensitive: true })), pictureMaxEdge: 64 },
                     output,
                 );
                 adapter.say("admin", line);
@@ -367,6 +368,12 @@ describe("Runtime", () => {
                 expect(shown).toHaveLength(explicit ? 0 : 1);
                 expect(shown[0]?.inline?.mediaType ?? "image/webp").toBe("image/webp");
                 expect(answer?.transcript.includes("一张红色的封面")).toBe(!explicit);
+                expect(answer?.volatile.includes("held back unseen because it looked sexual or gory")).toBe(explicit);
+                expect(trace.ofKind("learning.used")[0]?.detail).toEqual({
+                    skill: 1,
+                    pictures: explicit ? 0 : 1,
+                    ...(explicit ? { withheldExplicit: 1 } : {}),
+                });
                 catalog.close();
             }
         });
@@ -615,6 +622,47 @@ describe("Runtime", () => {
             expect(runs).toEqual(["BV1xx411c7mD", "BV1xx411c7mD"]);
             expect(reply.calls.at(-1)?.transcript).toContain("A video about cats.");
             expect(tasks).toHaveLength(1);
+            catalog.close();
+        });
+        it("says the version in use keeps working when a newer attempt fails", async () => {
+            const catalog = new Catalog(":memory:", new ManualClock());
+            const review: NonNullable<SourceLearning["review"]> = {
+                install: true,
+                autoActivate: true,
+                build: async () => reportFixture,
+                run: async () => result,
+            };
+            const { adapter, settle, reply } = await setup({
+                learning: { operators: ["cli:admin"], catalog, review },
+                intent: (req) =>
+                    JSON.stringify(
+                        JSON.parse(req.transcript).line.includes("怎么样")
+                            ? { request: "none", skill: "none", subject: "", task: "", example: "", interested: false }
+                            : {
+                                  request: "teach",
+                                  skill: "program",
+                                  subject: "video info",
+                                  task: "Read a video's title.",
+                                  example: "",
+                                  interested: true,
+                              },
+                    ),
+            });
+            adapter.say("admin", "@akane 学一下怎么看视频标题");
+            await settle();
+            expect(catalog.activeSkills()).toHaveLength(1);
+            const check = reportFixture.checks[0];
+            if (!check) throw new Error("Missing check");
+            review.build = async () => ({ ...reportFixture, checks: [{ ...check, passed: false }] });
+            adapter.say("admin", "@akane 再学一遍怎么看视频标题");
+            await settle();
+            const updates = reply.calls.filter((call) => call.schema === updateSchema).map((call) => JSON.parse(call.volatile));
+            expect(updates.at(-1)).toMatchObject({ stage: "unverified", findings: { inUse: "Video info" } });
+            expect(catalog.activeSkills()).toHaveLength(1);
+            adapter.say("admin", "@akane 怎么样了");
+            await settle();
+            const answer = reply.calls.filter((call) => call.schema !== intentSchema && call.schema !== updateSchema).at(-1);
+            expect(answer?.transcript).toContain("learned and in use, though a newer attempt to improve it didn't pass its test");
             catalog.close();
         });
         it("waits for approval when skills don't activate on their own", async () => {

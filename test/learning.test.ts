@@ -58,6 +58,13 @@ describe("learning jobs", () => {
         expect(verified({ ...passing, checks: passing.checks.slice(1) })).toBe(false);
         expect(verified({ ...passing, skill: { ...draft.skill, name: "<script>" } })).toBe(false);
         expect(verified({ ...passing, skill: { ...draft.skill, input: { ...draft.skill.input, pattern: "(a)\\1" } } })).toBe(false);
+        // A pattern that's cut off, or that turns away its own example, fails that example's check and says why.
+        const cut = { ...draft, skill: { ...draft.skill, input: { ...draft.skill.input, pattern: "BV[0-9A-Za-z]{10}|(?:https://www" } } };
+        const truncated = await testSkill(cut, signal, async () => output("Example title second"));
+        expect(truncated.checks.every((c) => !c.passed && c.detail.startsWith("The input pattern doesn't accept"))).toBe(true);
+        const narrow = { ...draft, skill: { ...draft.skill, input: { ...draft.skill.input, pattern: "BV1xx[0-9A-Za-z]{7}" } } };
+        const rejected = await testSkill(narrow, signal, async () => output("Example title second"));
+        expect(rejected.checks.map((c) => c.passed)).toEqual([true, false]);
         // A blocked report is never run.
         let ran = false;
         const blocked = await testSkill({ ...blockedFixture }, signal, async () => {
@@ -134,7 +141,7 @@ describe("learning jobs", () => {
         for (const input of ["BV1xx411c7mD extra", " BV1xx411c7mD", "BV1xx411c7m", "bv1xx411c7mD", "BV1xx411c7mD\nrm", ""]) {
             expect(acceptsInput(skillFixture, input)).toBe(false);
         }
-        for (const pattern of ["(a)\\1", "(?<=a)b", "(?<!a)b", "[", "\\k<name>", "a".repeat(201)]) {
+        for (const pattern of ["(a)\\1", "(?<=a)b", "(?<!a)b", "[", "\\k<name>", "a".repeat(601)]) {
             expect(inputPattern(pattern)).toBeUndefined();
         }
         expect(inputPattern("a|b")?.test("a|b")).toBe(false);

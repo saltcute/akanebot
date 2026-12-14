@@ -10,6 +10,7 @@ import { type ChangeReport, changeDraftSchema, changeReportSchema, changeTaskSch
 import { validateDiscovery } from "../skills/provider.ts";
 import { type Correction, type Proposal, proposalSchema } from "../skills/recipe.ts";
 import {
+    acceptsInput,
     meetsExpectations,
     type Report,
     reportSchema,
@@ -145,9 +146,12 @@ export async function testSkill(
             signal.throwIfAborted();
             try {
                 const output = await execute(skill, example.input);
-                const passed = meetsExpectations(output, example.expect);
+                // The bot only ever hands a skill input its stated format accepts, so an example outside it can't count.
+                const accepted = acceptsInput(skill, example.input);
+                const passed = accepted && meetsExpectations(output, example.expect);
                 const pictures = output.images.length ? ` · ${output.images.length} picture(s)` : "";
-                checks.push({ input: example.input, passed, detail: `${output.text.slice(0, 560)}${pictures}`.slice(0, 600) });
+                const note = accepted ? "" : "The input pattern doesn't accept this example, or doesn't compile. ";
+                checks.push({ input: example.input, passed, detail: `${note}${output.text.slice(0, 500)}${pictures}`.slice(0, 600) });
             } catch {
                 // A failed run is visible for review, never usable.
                 checks.push({ input: example.input, passed: false, detail: "The program failed or timed out." });

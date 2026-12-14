@@ -49,6 +49,9 @@ function sessionLine(s: Session, learning: SourceLearning) {
     }
     if (s.state !== "completed" || s.skill !== "program") return `${s.topic}: ${s.state}`;
     const skill = learning.catalog.latestSkill(s.id);
+    // A newer attempt that didn't pass leaves the version in use working.
+    const inUse = learning.catalog.activeSkillFor(s.id, skill?.skill?.name);
+    if (inUse && skill && inUse.id !== skill.id) return `${s.topic}: learned and in use, though a newer attempt to improve it didn't pass its test`;
     const outcome = !skill
         ? "finished"
         : skill.state === "active"

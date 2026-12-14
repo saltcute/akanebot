@@ -147,6 +147,17 @@ export class Catalog {
         return view?.verified ? (view.skill ?? undefined) : undefined;
     }
 
+    /**
+     * The version in use that a newer attempt would have replaced: the same session's, or one with the same name, since
+     * activating a skill replaces both. A newer attempt can fail while this one keeps working.
+     */
+    activeSkillFor(session: number, name?: string) {
+        const row = this.#db.prepare("SELECT * FROM skills WHERE session=? AND state='active'").get(session);
+        if (row) return this.#skillView(row);
+        const wanted = name?.toLowerCase();
+        return wanted ? this.skills().find((view) => view.state === "active" && view.skill?.name.toLowerCase() === wanted) : undefined;
+    }
+
     hasActiveSkill(topic: string) {
         return !!this.#db.prepare("SELECT 1 FROM skills s JOIN learningSessions l ON l.id=s.session WHERE s.state='active' AND l.topic=?").get(topic);
     }

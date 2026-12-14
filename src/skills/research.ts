@@ -35,12 +35,14 @@ export const taskSchema = z.strictObject({
 export type SkillTask = z.infer<typeof taskSchema>;
 
 // The schema also goes to the worker as its output format, so patterns stay out of it and are checked in `verified`.
+const MAX_PATTERN_CHARS = 600;
 const LABEL = /^[\p{L}\p{N}][\p{L}\p{N} ._'()+-]{2,59}$/u;
 export const skillSpecSchema = z.strictObject({
     name: z.string().trim().min(3).max(60),
     summary: z.string().trim().min(1).max(500),
     whenToUse: z.string().trim().min(1).max(300),
-    input: z.strictObject({ description: z.string().trim().min(1).max(200), pattern: z.string().min(1).max(200) }),
+    // Room for a real format, like a tag or the site's tag link. A pattern cut off at the limit wouldn't compile.
+    input: z.strictObject({ description: z.string().trim().min(1).max(300), pattern: z.string().min(1).max(MAX_PATTERN_CHARS) }),
     examples: z
         .array(z.strictObject({ input: skillInput, expect: z.array(z.string().trim().min(1).max(80)).min(1).max(5) }))
         .min(1)
@@ -79,7 +81,7 @@ export function verified(report: Report): report is Report & { skill: SkillSpec 
 
 /** The whole input has to match. No backreferences or lookbehind, so a pattern stays a plain description of a format. */
 export function inputPattern(source: string): RegExp | undefined {
-    if (source.length > 200 || /\\[1-9]|\\k<|\(\?<[=!]/.test(source)) return;
+    if (source.length > MAX_PATTERN_CHARS || /\\[1-9]|\\k<|\(\?<[=!]/.test(source)) return;
     try {
         return new RegExp(`^(?:${source})$`, "u");
     } catch {
@@ -161,7 +163,7 @@ How to work:
    - name: a short English label, such as "Bilibili video info".
    - summary: what it does and returns.
    - whenToUse: when the bot should use it, in terms of what people ask or post.
-   - input: a description, and a JavaScript regular expression the whole input must match, as tight as practical, such as BV[0-9A-Za-z]{10}.
+   - input: a description, and a JavaScript regular expression the whole input must match, as tight as practical, such as BV[0-9A-Za-z]{10}. Keep it under 500 characters, with no lookbehind or backreferences, and check with node that new RegExp("^(?:" + pattern + ")$", "u") accepts every example input.
    - examples: one to four real inputs, starting with the example from the request if there is one. For each, give short pieces of text a correct output must contain, like a title. Never use values that change, like view counts.
    - script: the exact contents of /work/skill.sh.
    A fresh workspace runs every example again before the ability is used.
