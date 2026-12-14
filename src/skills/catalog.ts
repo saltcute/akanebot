@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Clock } from "../lib/clock.ts";
-import { cropFor, type Proposal, proposalSchema, type Recipe, selectScene } from "./recipe.ts";
+import { type Correction, cropFor, type Proposal, proposalSchema, type Recipe, selectScene } from "./recipe.ts";
 
 // These fixtures stay with the evaluator. Scores measure policy behaviour on synthetic examples only.
 const cases = [
@@ -67,10 +67,21 @@ export class Catalog {
         };
     }
 
-    stage(input: unknown) {
+    stage(input: unknown, correction?: Correction) {
         const proposal = proposalSchema.parse(input);
         const { hits, falseCredits } = evaluate(proposal.recipe);
         if (falseCredits || hits === 0) throw new Error("Failed the scene benchmark.");
+        if (correction) {
+            const { previous, problem } = correction;
+            const { minimum, margin, crop } = proposal.recipe;
+            const responds = {
+                borders: crop === "black_borders" && previous.crop !== crop,
+                "false-credit": minimum >= previous.minimum && margin >= previous.margin && (minimum > previous.minimum || margin > previous.margin),
+                miss: minimum <= previous.minimum && margin <= previous.margin && (minimum < previous.minimum || margin < previous.margin),
+            };
+            if (!responds[problem] || hits < evaluate(previous).hits)
+                throw new Error("Candidate did not address the correction without a regression.");
+        }
         const result = this.#db.prepare("INSERT INTO versions(created,proposal) VALUES(?,?)").run(this.#clock.now(), JSON.stringify(proposal));
         return Number(result.lastInsertRowid);
     }

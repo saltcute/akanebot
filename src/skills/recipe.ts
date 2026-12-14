@@ -7,6 +7,11 @@ export const recipeSchema = z.strictObject({
     margin: z.number().int().min(1).max(20),
 });
 export type Recipe = z.infer<typeof recipeSchema>;
+export const correctionSchema = z.strictObject({
+    previous: recipeSchema,
+    problem: z.enum(["borders", "miss", "false-credit"]),
+});
+export type Correction = z.infer<typeof correctionSchema>;
 
 export const proposalSchema = z.strictObject({
     recipe: recipeSchema,
@@ -34,3 +39,13 @@ Choose a minimum similarity and a required lead over the runner-up, both in whol
 Practice examples: a raw frame at 96% vs 84% is correct. A letterboxed 78% vs 70% becomes a correct 94% vs 82% after cropping.
 A visually similar drawing at 88% vs 69% and a near-tie at 97% vs 95% are both unsafe to credit.
 Explain your choices briefly. Do not use external tools or claim to have tested real images.`;
+
+export function improvementPrompt(value: unknown) {
+    const { previous, problem } = correctionSchema.parse(value);
+    const issue = {
+        borders: "The previous method missed letterboxed frames. Detect borders before choosing a crop.",
+        miss: "The previous thresholds missed a genuine match. Relax a threshold while retaining the practice safeguards.",
+        "false-credit": "The previous method attributed a wrong match. Tighten the similarity or margin threshold.",
+    }[problem];
+    return `${prompt}\nPrevious approved method ${JSON.stringify(previous)}\n${issue} Explain the trade-off.`;
+}

@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { Codex } from "@openai/codex-sdk";
 import { z } from "zod";
-import { prompt, proposalSchema } from "../skills/recipe.ts";
+import { improvementPrompt, prompt, proposalSchema } from "../skills/recipe.ts";
 import { reportSchema, researchPrompt } from "../skills/research.ts";
 
 const home = "/tmp/session";
@@ -47,7 +47,7 @@ async function run() {
             console.log("Signed in with ChatGPT.");
             return;
         }
-        if (action !== "scene" && action !== "research") throw new Error("Invalid job");
+        if (action !== "scene" && action !== "research" && action !== "improve") throw new Error("Invalid job");
         const research = action === "research";
         const client = new Codex({
             codexPathOverride: binary,
@@ -76,7 +76,11 @@ async function run() {
             webSearchMode: research ? "live" : "disabled",
         });
         const schema = research ? reportSchema : proposalSchema;
-        const input = research ? researchPrompt(readFileSync(0, "utf8")) : prompt;
+        const input = research
+            ? researchPrompt(readFileSync(0, "utf8"))
+            : action === "improve"
+              ? improvementPrompt(JSON.parse(readFileSync(0, "utf8")))
+              : prompt;
         const result = await thread.run(input, { outputSchema: z.toJSONSchema(schema) });
         if (result.finalResponse.length > (research ? 40000 : 4096)) throw new Error("Oversize");
         const proposal = schema.parse(JSON.parse(result.finalResponse));

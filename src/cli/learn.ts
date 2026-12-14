@@ -3,6 +3,7 @@ import { SystemClock } from "../lib/clock.ts";
 import { account, buildWorker, research, runWorker } from "../llm/learning.ts";
 import { Catalog, evaluate, SKILL_PATH } from "../skills/catalog.ts";
 import { LEARNING_SOCKET, serveLearning } from "../skills/practice.ts";
+import { correctionSchema } from "../skills/recipe.ts";
 
 const clock = new SystemClock();
 const [command, arg] = process.argv.slice(2);
@@ -48,11 +49,16 @@ async function main() {
                 });
                 break;
             }
+            case "improve":
             case "train": {
+                const feedback = correctionSchema.safeParse({ previous: catalog.active()?.recipe, problem: arg });
+                if (command === "improve" && !feedback.success)
+                    throw new Error("Approve a recipe first, then use improve borders, miss or false-credit.");
+                const correction = command === "improve" ? feedback.data : undefined;
                 const job = new AbortController();
                 process.once("SIGINT", () => job.abort());
                 process.once("SIGTERM", () => job.abort());
-                const id = catalog.stage(await runWorker(clock, job.signal));
+                const id = catalog.stage(await runWorker(clock, job.signal, correction), correction);
                 console.log(`Candidate ${id} ready. Review with pnpm learn list.`);
                 break;
             }
@@ -70,7 +76,7 @@ async function main() {
                 break;
             default:
                 console.log(
-                    "pnpm learn build | verify | login | status | demo | train | research <public goal> | serve | list | approve <version> | disable",
+                    "pnpm learn build | verify | login | status | demo | train | improve <problem> | research <public goal> | serve | list | approve <version> | disable",
                 );
         }
     } finally {

@@ -8,7 +8,7 @@ import { ManualClock } from "../src/lib/clock.ts";
 import { workerArgs } from "../src/llm/learning.ts";
 import { Catalog, evaluate } from "../src/skills/catalog.ts";
 import { practice, serveLearning } from "../src/skills/practice.ts";
-import type { Proposal } from "../src/skills/recipe.ts";
+import { improvementPrompt, type Proposal } from "../src/skills/recipe.ts";
 import { reportSchema, researchPrompt } from "../src/skills/research.ts";
 import { blackBorders, sceneMatches, traceMoe } from "../src/skills/scene.ts";
 
@@ -18,6 +18,22 @@ const proposal: Proposal = {
 };
 
 describe("learning jobs", () => {
+    it("tests targeted corrections against the incumbent and never forwards free text", () => {
+        const catalog = new Catalog(":memory:", new ManualClock());
+        const original = { ...proposal, recipe: { ...proposal.recipe, crop: "never" as const } };
+        catalog.activate(catalog.stage(original));
+        const change = { previous: original.recipe, problem: "borders" as const };
+        expect(improvementPrompt(change)).toContain("letterboxed");
+        expect(() => improvementPrompt({ ...change, note: "private correction" })).toThrow();
+        expect(() => catalog.stage(original, change)).toThrow();
+        catalog.activate(catalog.stage(proposal, change));
+        expect(catalog.active()?.recipe).toEqual(proposal.recipe);
+        const stricter = { previous: proposal.recipe, problem: "false-credit" as const };
+        expect(() => catalog.stage({ ...proposal, recipe: { ...proposal.recipe, minimum: 96 } }, stricter)).toThrow();
+        expect(catalog.stage({ ...proposal, recipe: { ...proposal.recipe, minimum: 92 } }, stricter)).toBe(3);
+        expect(catalog.active()?.id).toBe(2);
+        catalog.close();
+    });
     it("keeps research as separate bounded review material", () => {
         expect(workerArgs("scene")).not.toContain("--interactive");
         expect(workerArgs("research")).toContain("--interactive");

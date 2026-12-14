@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { Clock } from "../lib/clock.ts";
-import { type Proposal, proposalSchema } from "../skills/recipe.ts";
+import { type Correction, type Proposal, proposalSchema } from "../skills/recipe.ts";
 import { briefSchema, reportSchema } from "../skills/research.ts";
 
 const image = "akanebot-learning:1";
@@ -50,12 +50,12 @@ ENTRYPOINT ["timeout", "--kill-after=5s", "180s", "node", "/app/llm/learning-wor
     }
 }
 
-export function workerArgs(action: "scene" | "login" | "status" | "research" | "verify") {
+export function workerArgs(action: "scene" | "login" | "status" | "research" | "verify" | "improve") {
     return [
         "run",
         "--rm",
         "--init",
-        ...(action === "research" ? ["--interactive"] : []),
+        ...(action === "research" || action === "improve" ? ["--interactive"] : []),
         "--pull=never",
         "--name",
         container,
@@ -77,21 +77,21 @@ export function account(action: "login" | "status" | "verify") {
     execFileSync("docker", workerArgs(action), { stdio: "inherit" });
 }
 
-export async function runWorker(clock: Clock, signal: AbortSignal): Promise<Proposal> {
-    return proposalSchema.parse(await runJob(clock, signal));
+export async function runWorker(clock: Clock, signal: AbortSignal, correction?: Correction): Promise<Proposal> {
+    return proposalSchema.parse(await runJob(clock, signal, correction ? "improve" : "scene", correction && JSON.stringify(correction)));
 }
 
 export async function research(clock: Clock, signal: AbortSignal, brief: string) {
-    return reportSchema.parse(await runJob(clock, signal, briefSchema.parse(brief)));
+    return reportSchema.parse(await runJob(clock, signal, "research", briefSchema.parse(brief)));
 }
 
-async function runJob(clock: Clock, signal: AbortSignal, brief?: string): Promise<unknown> {
+async function runJob(clock: Clock, signal: AbortSignal, action: "scene" | "improve" | "research", brief?: string): Promise<unknown> {
     signal.throwIfAborted();
     const deadline = new AbortController();
     const stop = clock.setTimer(120_000, () => deadline.abort());
     const combined = AbortSignal.any([signal, deadline.signal]);
     try {
-        const job = docker("docker", workerArgs(brief === undefined ? "scene" : "research"), { signal: combined, maxBuffer: 160_000 });
+        const job = docker("docker", workerArgs(action), { signal: combined, maxBuffer: 160_000 });
         if (brief !== undefined) {
             job.child.stdin?.on("error", () => deadline.abort());
             job.child.stdin?.end(brief);
