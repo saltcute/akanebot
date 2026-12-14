@@ -54,6 +54,8 @@ import { type Clock, sleep } from "./lib/clock.ts";
 import type { CostMeter } from "./lib/cost.ts";
 import type { Rng } from "./lib/rng.ts";
 import type { DecisionTrace, TraceEvent } from "./lib/trace.ts";
+import { skillCaption } from "./links/caption.ts";
+import type { FoundLink } from "./links/find.ts";
 import { type LinkOpener, openChance, pickLink } from "./links/open.ts";
 import type { Embedder } from "./llm/embedder.ts";
 import type { LlmRegistry } from "./llm/registry.ts";
@@ -98,7 +100,7 @@ import { type ActiveSkill, evaluate, type ProviderAction, type SkillAction } fro
 import { Lessons } from "./skills/lessons.ts";
 import type { WorkerStatus } from "./skills/practice.ts";
 import { cropFor, selectScene } from "./skills/recipe.ts";
-import { plainResult, type SkillOutput } from "./skills/research.ts";
+import { acceptsInput, plainResult, type SkillOutput } from "./skills/research.ts";
 import { blackBorders, type SourceLearning } from "./skills/scene.ts";
 import { activePhase, type Control, publicSession, reference, type Session, type SessionKey, origin as sessionOrigin } from "./skills/sessions.ts";
 import { type CheckIn, composeUpdate, type ResearchUpdate, type SkillPicture } from "./skills/updates.ts";
@@ -1358,7 +1360,7 @@ export class Runtime {
         if (skipped > 0) trace.record("body.skimmed", { channel: key, detail: { skipped } });
         if (perception.firstNewIndex() === undefined) return;
         const looked = await this.#lookAtImages(key, perception, persona, lease.signal);
-        await this.#maybeOpenLink(key, perception, persona, lease.signal);
+        const linkPictures = await this.#maybeOpenLink(key, perception, persona, lease.signal);
         const firstNewIndex = perception.firstNewIndex();
         if (firstNewIndex === undefined) return;
         const seenSeq = perception.seq;
@@ -1681,9 +1683,12 @@ export class Runtime {
                 return { url: image.url, label, ...(inline ? { inline } : {}) };
             });
             // What her own program brought back. She only sees them on a model that takes pictures, and has the captions either way.
-            if (llm.canSee(role))
+            if (llm.canSee(role)) {
                 for (const [index, picture] of (skillRun?.pictures ?? []).entries())
                     images.push({ url: "", label: `[picture ${index + 1} from your program]`, inline: picture.inline });
+                for (const [index, picture] of linkPictures.entries())
+                    images.push({ url: "", label: `[picture ${index + 1} from the link you opened]`, inline: picture.inline });
+            }
             return llm.generate(role, {
                 stable,
                 transcript: `${context}${shown.length > 0 ? renderTranscript(window, persona, firstNewIndex, numbers, replyNumbers) : replyTranscript}`,
@@ -2119,7 +2124,7 @@ export class Runtime {
             const fetched: FetchedImage = frames ? { animated: true, frames, inline } : { animated: false, inline };
             const look = await this.#lookAt({ url: "" }, fetched, this.#persona, signal, true);
             if (!look || look.explicit || look.sensitive) continue;
-            shown.push({ inline, caption: renderCaption(look.description, motionOf(fetched)) });
+            shown.push({ inline, description: look.description, caption: renderCaption(look.description, motionOf(fetched)) });
         }
         return shown;
     }
@@ -2176,7 +2181,7 @@ export class Runtime {
     #considerKeeping(key: string, looked: readonly LookedAt[]): void {
         const { trace } = this.#options;
         for (const { message, image, look } of looked) {
-            const verdict = judgeImage(look, message, this.#persona.savedImages.pickiness);
+            const verdict = judgeImage(look, message, this.#persona.savedImages.pickiness, image);
             trace.record("image.judged", { channel: key, messageId: message.messageId, detail: { verdict, appeal: look.appeal } });
             // In the background, so saving a picture never holds up reading the chat.
             if (verdict === "keep") this.#inBackground(this.#keepImage(key, message, image, look));
@@ -2240,12 +2245,14 @@ export class Runtime {
     /**
      * At most one link per read, and only if curiosity strikes and today's share has room. Runs before the gate, so what she read
      * there is part of the chat she decides on. The result replaces the link, or the card it was behind, so deletion and opt-out cover it too.
+     * One of her learned skills reads an operator's link when it takes that link or the site's ID, ahead of the built-in readers.
+     * Returns the pictures it brought back, for the reply.
      */
-    async #maybeOpenLink(key: string, perception: ChannelPerception, persona: Persona, signal: AbortSignal): Promise<void> {
+    async #maybeOpenLink(key: string, perception: ChannelPerception, persona: Persona, signal: AbortSignal): Promise<SkillPicture[]> {
         const { links: opener, trace, clock } = this.#options;
         const { curiosity, dailyCap } = persona.links;
         const firstNew = perception.firstNewIndex();
-        if (!opener?.access || curiosity <= 0 || firstNew === undefined || this.vitals.linksToday() >= dailyCap) return;
+        if (!opener?.access || curiosity <= 0 || firstNew === undefined || this.vitals.linksToday() >= dailyCap) return [];
         const now = clock.now();
         for (const [url, at] of this.#consideredLinks) if (now - at > LINK_MEMORY_MS) this.#consideredLinks.delete(url);
         const perPerson = Math.max(1, Math.ceil(dailyCap * LINK_SHARE_PER_PERSON));
@@ -2254,36 +2261,91 @@ export class Runtime {
             persona.maxCharsRead,
             (url, message) => this.#consideredLinks.has(url) || this.vitals.linksFrom(this.#people.personOf(userKey(message))) >= perPerson,
         );
-        if (!candidate) return;
+        if (!candidate) return [];
         const { message, link } = candidate;
         const idFields = { channel: key, messageId: message.messageId };
         this.#consideredLinks.set(link.url, now);
+        const skills = this.#offerableSkills(key, [message]);
+        const target = skills.length ? await opener.inputsFor(link.url, signal) : undefined;
+        const match =
+            target && skills.flatMap((skill) => target.inputs.filter((input) => acceptsInput(skill, input)).map((input) => ({ skill, input })))[0];
+        // Sent to her, a link one of her skills reads is as good as being asked to look.
+        const asked = !!match && isAddressed(message);
         const chance = openChance(curiosity, { addressed: isAddressed(message), lowBattery: this.vitals.battery() < LOW_BATTERY });
-        if (!this.#linkRng.chance(chance)) {
+        if (!asked && !this.#linkRng.chance(chance)) {
             trace.record("link.skipped", { ...idFields, detail: { reason: "not_curious" } });
-            return;
+            return [];
         }
         const user = userKey(message);
         this.vitals.noteLink(this.#people.personOf(user));
+        if (match && target) {
+            const read = await this.#readLinkWithSkill(match.skill.id, match.input, target.host, idFields, signal);
+            if (read && this.#replaceLink(key, perception, message, link, read.caption)) {
+                trace.record("link.read", { ...idFields, detail: { site: target.site, layer: "skill", skill: match.skill.id } });
+                return read.pictures;
+            }
+            if (signal.aborted) return [];
+        }
         const controller = new AbortController();
         const cancelTimeout = clock.setTimer(LINK_TIMEOUT_MS, () => controller.abort());
         const outcome = await opener.open(link.url, AbortSignal.any([signal, controller.signal])).finally(cancelTimeout);
         if (outcome.kind === "skipped") {
             trace.record("link.skipped", { ...idFields, detail: { reason: outcome.reason, site: outcome.site } });
-            return;
+            return [];
         }
-        // It may have been taken back, edited, or its author may have opted out while the page was loading.
+        if (this.#replaceLink(key, perception, message, link, outcome.caption))
+            trace.record("link.read", { ...idFields, detail: { site: outcome.site, layer: outcome.layer } });
+        else trace.record("link.skipped", { ...idFields, detail: { reason: "gone", site: outcome.site } });
+        return [];
+    }
+
+    /** Puts what she read in place of the link, unless it was taken back, edited, or its author opted out while it was loading. */
+    #replaceLink(key: string, perception: ChannelPerception, message: ChatMessage, link: FoundLink, caption: string): boolean {
         const current = perception.window().find((candidate) => candidate.messageId === message.messageId);
         const replaced = message.text.slice(link.start, link.end);
         const at = current?.text.indexOf(replaced) ?? -1;
-        if (!current || at < 0 || this.#state.isOptedOut(user)) {
-            trace.record("link.skipped", { ...idFields, detail: { reason: "gone", site: outcome.site } });
-            return;
-        }
-        const text = `${current.text.slice(0, at)}${outcome.caption}${current.text.slice(at + replaced.length)}`;
-        perception.noteLink(message.messageId, text, { replaced, caption: outcome.caption });
+        if (!current || at < 0 || this.#state.isOptedOut(userKey(message))) return false;
+        const text = `${current.text.slice(0, at)}${caption}${current.text.slice(at + replaced.length)}`;
+        perception.noteLink(message.messageId, text, { replaced, caption });
         this.memory.store.updateText(key, message.messageId, text);
-        trace.record("link.read", { ...idFields, detail: { site: outcome.site, layer: outcome.layer } });
+        return true;
+    }
+
+    /** A learned skill's reading of a link. Undefined if it fails or is revoked meanwhile, and the built-in readers get their turn. */
+    async #readLinkWithSkill(
+        skill: number,
+        input: string,
+        host: string,
+        idFields: { channel: string; messageId: string },
+        signal: AbortSignal,
+    ): Promise<{ caption: string; pictures: SkillPicture[] } | undefined> {
+        const { learning, clock, trace } = this.#options;
+        const run = learning?.review?.run;
+        if (!run || !learning) return;
+        const timeout = new AbortController();
+        const stop = clock.setTimer(SKILL_TIMEOUT_MS, () => timeout.abort());
+        try {
+            const output = await run(skill, input, AbortSignal.any([signal, timeout.signal]));
+            if (signal.aborted || !learning.catalog.skill(skill)) return;
+            const pictures = await this.#skillPictures(output, signal);
+            const text = plainResult(output.text);
+            if (!text && !pictures.length) return;
+            return {
+                caption: skillCaption(
+                    host,
+                    text,
+                    pictures.map((picture) => picture.description),
+                ),
+                pictures,
+            };
+        } catch {
+            if (signal.aborted) return;
+            trace.record("learning.failed", { ...idFields, detail: { reason: "skill_failed", skill } });
+            this.#alert("skill_failed", { ...idFields, skill });
+            return;
+        } finally {
+            stop();
+        }
     }
 
     /** One attempt per approved attachment. The background job receives only the fixed practice request. */

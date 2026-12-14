@@ -32,7 +32,7 @@ export type Updates = { clock: Clock; offer: (update: ResearchUpdate) => void };
 export const updateSchema = z.strictObject({ message: z.string().trim().min(1).max(500) });
 
 /** A picture from a skill, already checked and described. */
-export type SkillPicture = { inline: InlineImage; caption: string };
+export type SkillPicture = { inline: InlineImage; description: string; caption: string };
 
 export async function composeUpdate(
     llm: LlmRegistry,

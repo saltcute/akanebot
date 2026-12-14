@@ -4,6 +4,7 @@ import { People } from "../src/control/people.ts";
 import { downloadImage, type ImageFetcher, isImageSource, MAX_IMAGE_BYTES, sniffImageType } from "../src/images/download.ts";
 import { findDuplicates, fingerprint, fingerprintSavedImages, isSamePicture, type PrintedImage } from "../src/images/fingerprint.ts";
 import { frameSheet, pickFrames, sheetGrid } from "../src/images/frames.ts";
+import { judgeImage } from "../src/images/keep.ts";
 import { canUseHere, offerChance } from "../src/images/offer.ts";
 import { shrinkImage } from "../src/images/shrink.ts";
 import { ManualClock } from "../src/lib/clock.ts";
@@ -346,5 +347,25 @@ describe("fingerprints", () => {
             { id: 1, sameAs: 3 },
         ]);
         expect(findDuplicates([image(1), image(2, { fingerprint: (await still(2)) ?? "" })])).toEqual([]);
+    });
+});
+
+describe("keeping pictures", () => {
+    const look = { description: "猫猫", reactionImage: true, sensitive: false, explicit: false, appeal: 1, useFor: "开心的时候" };
+    const message = {
+        platform: "qq" as const,
+        channelId: "g",
+        messageId: "m",
+        sender: { id: "1", displayName: "a", isBot: false },
+        text: "[image]",
+        sentAt: 0,
+        mentionsSelf: false,
+        repliesToSelf: false,
+        isSelf: false,
+        isBacklog: false,
+    };
+    it("never keeps the picture a shared card shows, however much she likes it", () => {
+        expect(judgeImage(look, message, 0.5, { url: "https://gchat.qpic.cn/a.png" })).toBe("keep");
+        expect(judgeImage(look, message, 0.5, { url: "https://p.qpic.cn/cover.jpg", preview: true })).toBe("not_theirs");
     });
 });

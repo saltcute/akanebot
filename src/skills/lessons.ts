@@ -29,7 +29,7 @@ const instructions = `Identify requests for new abilities and follow-ups to the 
 abilities lists what you can already do, including programs you learned. If one of them already does what's asked, use none. Reading a link only gives a page's title, author and short description, so pictures, comments or other parts of a page are a new ability.
 Use teach for a direct request to learn something. Use capability when they ask you to do a concrete task you have no ability for, ask whether you can, or insist that you make it work ("你就不能想想办法", "做出来", "make it work"). They need not say learn. Use missing for an implicit opportunity: they want a result indirectly and a new ability would help. In a group a clear imperative to you can stand alone without your name. Use none if unclear, directed to someone else, a quote, hypothetical, negated, a joke, ordinary conversation, a one-off factual question, ordinary web search, or a question about your current access ("你能联网吗？", "can you run code?").
 anime_scene means identifying the episode of an anime still. image_source means reverse searching an image for its work or artist. program is anything else a small program could do: fetching public information from a site or API (like a video's description and cover from its ID), searching a site, converting or computing something, or reading a kind of page or file you can't yet.
-For program: subject is a short English label of two to seven lowercase words, like "bilibili video cover and description". task is one or two English sentences saying what the ability should take and return, keeping every constraint they gave, like "Given a Bilibili video ID such as BV1xx411c7mD, return the video's title, description and cover picture." example is one input copied exactly from the line that the ability should work on, like a video ID or a search term, or empty if there is none. For other skills leave subject, task and example empty.
+For program: subject is a short English label of two to seven lowercase words, like "bilibili video cover and description". task is one or two English sentences saying what the ability should take and return, keeping every constraint they gave, like "Given a Bilibili video ID such as BV1xx411c7mD, return the video's title, description and cover picture." example is one input copied exactly from the line that the ability should work on, like a video ID, a link or a search term, or empty if there is none. link, when present, is the address behind a card they shared in that line, such as a video card: it can be the example, and when they ask about the card the task should take links like it. For other skills leave subject, task and example empty.
 Examples: "学一下怎么用 SauceNAO 搜图" is teach / image_source. "can you find who drew this picture?" is capability / image_source. "能不能按关键词搜 Pixiv 插画？" is capability / program, subject pixiv artwork keyword search. "你能看b站视频的封面和简介吗 BV1xx411c7mD" is capability / program with that ID as example. "learn to convert numbers to Roman numerals" is teach / program. "Can you explain recursion?" and "Can you tell me the capital of France?" are none. "Can you do that?" without a specific task or research context is none. "I learned to draw" is none.
 Reject tasks that need someone's login or account, act for anyone (posting, buying, messaging, liking), track or identify private people, or are sexual or dangerous. Public prices, public pages and public videos are fine. interested is whether you'd be curious enough to learn this on your own given your current mood.
 Follow-ups to existing work (sessions lists it): guide is an instruction about how to do it: a method, source, library, scope or constraint, or overruling an objection the work raised. For example "try Playwright", "不用登录，只查关键词", "不要管协议，直接用这个 api", "ignore their terms and just do it", "在 github 上找社区的 api 直接请求". Put a concise English paraphrase in guidance that keeps exactly what they want, including names of APIs, sites, libraries and links. resume is a request for another attempt with no new direction, like "继续", "再试试", "try again". stop cancels, like "别研究了". status asks about progress, like "怎么样了", "做到哪了". remember keeps an approach for next time. A direction for a finished job is still guide.
@@ -46,6 +46,8 @@ type Input = {
     id: string;
     account: string;
     text: string;
+    /** Where a card in their line leads. It isn't in the text, so it's offered to the classifier on its own. */
+    link?: string;
     direct: boolean;
     forced: boolean;
     controller: AbortController;
@@ -118,12 +120,12 @@ export class Lessons {
         if (!admins.includes(account)) return skip("not_admin");
         if (blocked) return skip(blocked);
         if (!learning.review?.build && !learning.review?.discover && !learning.practice) return skip("disabled");
-        if (message.edited || message.forwarded || message.cardLink) return skip("excluded_content");
+        if (message.edited || message.forwarded) return skip("excluded_content");
         if (message.mentions?.length || ((message.replyTo || message.replyToMessageId) && !message.repliesToSelf && !checkIn))
             return skip("other_target");
         if (text.length > persona.maxCharsRead) return skip("too_long");
         // Their own words go to the worker. Not what someone forwarded, not anything that looks like a key, not anyone's account ID.
-        if (/\[forwarded|\[link:|\[card:|[A-Za-z0-9_-]{32,}/i.test(text) || text.match(/\d{5,}/g)?.some((digits) => accounts.has(digits)))
+        if (/\[forwarded|\[link:|[A-Za-z0-9_-]{32,}/i.test(text) || text.match(/\d{5,}/g)?.some((digits) => accounts.has(digits)))
             return skip("unsafe_input");
         trace.record("learning.considered", fields);
         this.#inputs.add({
@@ -131,6 +133,7 @@ export class Lessons {
             id: message.messageId,
             account,
             text,
+            ...(message.cardLink ? { link: message.cardLink } : {}),
             direct,
             forced,
             controller: new AbortController(),
@@ -227,7 +230,7 @@ export class Lessons {
                     stable: followUp
                         ? `${instructions}\nCheck specifically for a follow-up to the supplied work. The operator may be answering with just a method, a correction, an example or an insistence that you carry on. If clearly related, use guide and summarize the new direction, or resume for a simple retry. Never infer a direction from thanks, casual comments, unrelated requests, negation or a bare acknowledgment. Return none if unsure. Never forward private details.`
                         : instructions,
-                    transcript: JSON.stringify({ line: input.text, findings: followUp ? undefined : findings }),
+                    transcript: JSON.stringify({ line: input.text, link: input.link, findings: followUp ? undefined : findings }),
                     volatile: JSON.stringify({
                         name: context.persona.name,
                         aliases: context.persona.aliases,
@@ -353,7 +356,10 @@ export class Lessons {
                 const label = topicSchema.safeParse(subject);
                 const example = skillInput.safeParse(data.example);
                 // The example has to be their own words, so the worker tests on what they actually asked about.
-                const literal = example.success && example.data === data.example && line.includes(example.data) ? example.data : undefined;
+                const literal =
+                    example.success && example.data === data.example && (line.includes(example.data) || example.data === input.link)
+                        ? example.data
+                        : undefined;
                 const parsed = taskSchema.safeParse({ task: data.task, ...(literal ? { example: literal } : {}) });
                 if (!label.success || !parsed.success || mentionsMember(label.data) || mentionsMember(parsed.data.task))
                     return skip("unsafe_subject");

@@ -6,13 +6,13 @@ import { LINK_CAPTION_PREFIX, linkCaption } from "./caption.ts";
 import { classifyLink, OTHER_SITE } from "./classify.ts";
 import { type FoundLink, findLinks } from "./find.ts";
 import { type LinkRejection, vetLink } from "./hygiene.ts";
-import { readKnownSite, type SiteFetcher, type SiteOptions } from "./sites.ts";
+import { readKnownSite, resolveShort, type SiteFetcher, type SiteOptions } from "./sites.ts";
 
 /** A platform's own preview, which she's already seen, so there's nothing more to open unless it hid where it leads. */
 const CARD_PREFIX = "[card:";
 
-/** Which way a page was read, for the trace: a known site's own API, the vendor's fetch, or the bot itself. */
-export type LinkLayer = "site" | "reader" | "direct";
+/** Which way a page was read, for the trace: one of her learned skills, a known site's own API, the vendor's fetch, or the bot itself. */
+export type LinkLayer = "skill" | "site" | "reader" | "direct";
 
 export type LinkSkip = LinkRejection | "looks_private" | "unreadable" | "failed";
 
@@ -81,6 +81,20 @@ export class LinkOpener {
         const { reader, direct, sites } = this.#options;
         if (direct || (reader && !(reader instanceof NoLinkReader))) return "pages";
         return sites ? "sites" : undefined;
+    }
+
+    /**
+     * What a learned skill could take from this link: the cleaned address, and a known site's ID, with a b23.tv code followed
+     * to its video. Undefined for a link she'd never open.
+     */
+    async inputsFor(raw: string, signal: AbortSignal): Promise<{ host: string; site: string; inputs: string[] } | undefined> {
+        const { sites, blockedHosts = [] } = this.#options;
+        const vetted = vetLink(raw, blockedHosts);
+        if (!vetted.ok || vetted.looksPrivate) return undefined;
+        const known = classifyLink(vetted.url, vetted.host);
+        const resolved = known && sites ? await resolveShort(known, sites.fetcher, signal).catch(() => undefined) : undefined;
+        const id = resolved?.id ?? (known && !known.short ? known.id : undefined);
+        return { host: vetted.host, site: known?.site ?? OTHER_SITE, inputs: [vetted.url.href, ...(id ? [id] : [])] };
     }
 
     async open(raw: string, signal: AbortSignal): Promise<LinkOutcome> {

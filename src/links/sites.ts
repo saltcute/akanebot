@@ -124,16 +124,18 @@ async function readTweet(id: string, fetcher: SiteFetcher, signal: AbortSignal):
     return reading(undefined, data.author_name, text);
 }
 
+/** A b23.tv code, followed to the video it names. b23.tv only says where it leads, which must be a Bilibili video. */
+export async function resolveShort(link: KnownLink, fetcher: SiteFetcher, signal: AbortSignal): Promise<KnownLink | undefined> {
+    if (!link.short) return link;
+    const location = await fetcher.redirect(`https://b23.tv/${link.id}`, signal);
+    const vetted = location ? vetLink(location) : undefined;
+    const target = vetted?.ok ? classifyLink(vetted.url, vetted.host) : undefined;
+    return target?.site === "bilibili" && !target.short ? target : undefined;
+}
+
 async function readBilibili(link: KnownLink, fetcher: SiteFetcher, signal: AbortSignal): Promise<LinkReading | undefined> {
-    let id = link.id;
-    if (link.short) {
-        // b23.tv only says where it leads. That must be a Bilibili video, or nothing is read.
-        const location = await fetcher.redirect(`https://b23.tv/${link.id}`, signal);
-        const vetted = location ? vetLink(location) : undefined;
-        const target = vetted?.ok ? classifyLink(vetted.url, vetted.host) : undefined;
-        if (target?.site !== "bilibili" || target.short) return undefined;
-        id = target.id;
-    }
+    const id = (await resolveShort(link, fetcher, signal))?.id;
+    if (!id) return undefined;
     const params = new URLSearchParams(id.startsWith("av") ? { aid: id.slice(2) } : { bvid: id });
     const data = asObject(await fetcher.json(`https://api.bilibili.com/x/web-interface/view?${params}`, signal));
     if (data.code !== 0) return undefined;

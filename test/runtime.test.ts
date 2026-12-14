@@ -13,6 +13,7 @@ import { CostMeter } from "../src/lib/cost.ts";
 import { Rng } from "../src/lib/rng.ts";
 import { DecisionTrace } from "../src/lib/trace.ts";
 import { LinkOpener } from "../src/links/open.ts";
+import type { SiteFetcher } from "../src/links/sites.ts";
 import type { LlmResult, Usage } from "../src/llm/backend.ts";
 import { NullEmbedder } from "../src/llm/embedder.ts";
 import { FakeBackend, type FakeResponder, type FakeResponse } from "../src/llm/fake.ts";
@@ -312,6 +313,73 @@ describe("Runtime", () => {
                 expect(answer?.transcript.includes("一张红色的封面")).toBe(!explicit);
                 catalog.close();
             }
+        });
+        function siteOpener() {
+            const asked: string[] = [];
+            const fetcher: SiteFetcher = {
+                json: async (url) => {
+                    asked.push(url);
+                    return { code: 0, data: { title: "内置标题", owner: { name: "UP" }, desc: "内置简介" } };
+                },
+                redirect: async () => "https://www.bilibili.com/video/BV1zz411c7mD?share_source=qq",
+            };
+            return { links: new LinkOpener({ clock: new ManualClock(), sites: { fetcher, options: {} } }), asked };
+        }
+        it("reads an operator's link with a learned skill ahead of the built-in reader, and shows her what it brought back", async () => {
+            const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
+                .png()
+                .toBuffer();
+            const { links, asked } = siteOpener();
+            const output: SkillOutput = {
+                text: "Example title. A video about cats.",
+                images: [{ data: png.toString("base64"), mediaType: "image/png" }],
+            };
+            const { adapter, settle, reply, calls, trace, catalog, id } = await skilled(
+                { links, persona: { links: { curiosity: 0.01, dailyCap: 10 } }, gate: {}, pictureMaxEdge: 64 },
+                output,
+            );
+            // Sent to her, the link is read even though she's hardly ever curious.
+            adapter.say("admin", "@akane 看 https://www.bilibili.com/video/BV1xx411c7mD?spm_id_from=333");
+            await settle();
+            expect(calls).toEqual([[id, "BV1xx411c7mD"]]);
+            expect(asked).toEqual([]);
+            const answer = reply.calls.at(-1);
+            expect(chatLines(answer?.transcript).at(-1)).toContain("[link: bilibili.com — Example title. A video about cats. · picture: 一只橘猫]");
+            expect(answer?.images?.map((image) => image.label)).toContain("[picture 1 from the link you opened]");
+            expect(trace.ofKind("link.read").map((event) => event.detail)).toEqual([{ site: "bilibili", layer: "skill", skill: id }]);
+            expect(JSON.stringify(trace.ofKind("link.read"))).not.toContain("BV1xx411c7mD");
+            catalog.close();
+        });
+        it("follows a card's b23.tv link to the video for a skill, and falls back to the built-in reader when the skill fails", async () => {
+            const { links, asked } = siteOpener();
+            const { adapter, settle, calls, review, reply, trace, catalog, id } = await skilled({
+                links,
+                persona: { links: { curiosity: 1, dailyCap: 10 } },
+                gate: {},
+            });
+            adapter.say("admin", "@akane [share:https://b23.tv/abc123 哔哩哔哩]");
+            await settle();
+            expect(calls).toEqual([[id, "BV1zz411c7mD"]]);
+            expect(chatLines(reply.calls.at(-1)?.transcript).at(-1)).toContain("[link: b23.tv — Example title.");
+            review.run = async () => {
+                throw new Error("broken");
+            };
+            adapter.say("admin", "@akane https://www.bilibili.com/video/BV1yy411c7mD");
+            await settle();
+            expect(asked).toHaveLength(1);
+            expect(chatLines(reply.calls.at(-1)?.transcript).at(-1)).toContain("[link: bilibili.com · 内置标题 · UP — 内置简介]");
+            expect(trace.ofKind("learning.failed").at(-1)?.detail).toEqual({ reason: "skill_failed", skill: id });
+            catalog.close();
+        });
+        it("reads anyone else's link the built-in way", async () => {
+            const { links, asked } = siteOpener();
+            const { adapter, settle, calls, reply, catalog } = await skilled({ links, persona: { links: { curiosity: 1, dailyCap: 10 } }, gate: {} });
+            adapter.say("guest", "@akane https://www.bilibili.com/video/BV1xx411c7mD");
+            await settle();
+            expect(calls).toEqual([]);
+            expect(asked).toHaveLength(1);
+            expect(chatLines(reply.calls.at(-1)?.transcript).at(-1)).toContain("内置简介");
+            catalog.close();
         });
         it("learns a missing ability, puts it in use, answers the original request with it and then just uses it", async () => {
             const catalog = new Catalog(":memory:", new ManualClock());
@@ -1174,6 +1242,34 @@ describe("Runtime", () => {
             expect(runtime.decisionsAbout(blocked)).toContainEqual(
                 expect.objectContaining({ kind: "learning.skipped", detail: { reason: "unsafe_input" } }),
             );
+            catalog.close();
+        });
+        it("learns from a shared card, testing on the link behind it", async () => {
+            const { adapter, settle, learning, reply, catalog } = await school(
+                {},
+                {
+                    intent: () =>
+                        JSON.stringify({
+                            request: "capability",
+                            skill: "program",
+                            subject: "bilibili video cover",
+                            task: "Given a Bilibili video link, show its cover.",
+                            example: "https://b23.tv/abc123",
+                            interested: true,
+                        }),
+                },
+            );
+            const tasks: SkillTask[] = [];
+            if (learning.review)
+                learning.review.build = async (task) => {
+                    tasks.push(task);
+                    return reportFixture;
+                };
+            adapter.say("admin", "@akane 这种你能看到封面吗 [share:https://b23.tv/abc123 哔哩哔哩]");
+            await settle();
+            const classified = reply.calls.find((call) => call.schema === intentSchema);
+            expect(JSON.parse(classified?.transcript ?? "{}").link).toBe("https://b23.tv/abc123");
+            expect(tasks).toEqual([{ task: "Given a Bilibili video link, show its cover.", example: "https://b23.tv/abc123" }]);
             catalog.close();
         });
         it("isolates the authenticated line from other speakers, images and quoted content", async () => {

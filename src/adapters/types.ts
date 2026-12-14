@@ -71,7 +71,11 @@ export type ForwardedLine = {
 };
 
 /** `url` is what to look at. `link` is set when posting this link again is how to share the picture, because there's no file to keep. */
-export type ChatImage = { url: string; link?: string };
+/**
+ * `preview` marks the picture a shared card shows, like a video's cover. She looks at it like any picture, but it's the site's,
+ * not the sender's, so it's never kept.
+ */
+export type ChatImage = { url: string; link?: string; preview?: true };
 
 /** A picture the platform only worked out after delivering the message. */
 export type LateImages = ChannelRef & { messageId: string; images: readonly ChatImage[] };

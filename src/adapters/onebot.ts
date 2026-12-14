@@ -4,6 +4,7 @@ import type { CancelTimer, Clock } from "../lib/clock.ts";
 import type {
     Adapter,
     ChannelRef,
+    ChatImage,
     ChatMessage,
     ForwardedLine,
     GroupEvent,
@@ -178,14 +179,17 @@ function describeSegment({ type, data }: Segment, selfId: string, { selfName, na
         case "forward":
             return "[forwarded messages]";
         case "json":
-        case "xml":
-            return shareCard(readCard({ type, data })?.parts ?? []);
+        case "xml": {
+            // A card's picture, such as a video's cover, follows it as a picture of its own.
+            const card = readCard({ type, data });
+            return `${shareCard(card?.parts ?? [])}${card?.preview ? "[image]" : ""}`;
+        }
         default:
             return "";
     }
 }
 
-type Card = { parts: (string | undefined)[]; link: string | undefined };
+type Card = { parts: (string | undefined)[]; link: string | undefined; preview?: string | undefined };
 
 /** A card's address, if it's one a browser would open. */
 function webLink(url: string): URL | undefined {
@@ -198,9 +202,11 @@ function webLink(url: string): URL | undefined {
 }
 
 /** Where a share card links to goes in the text by name only, so the address can't be pasted back. `cardLink` carries the rest. */
-function withLink(parts: (string | undefined)[], url: string): Card {
+function withLink(parts: (string | undefined)[], url: string, picture = ""): Card {
     const link = webLink(url);
-    return { parts: [...parts, link?.hostname.replace(/^www\./, "")], link: link?.href };
+    // QQ often leaves the scheme off a card's picture.
+    const preview = picture ? webLink(/^[a-z][a-z\d+.-]*:/i.test(picture) ? picture : `https://${picture.replace(/^\/\//, "")}`) : undefined;
+    return { parts: [...parts, link?.hostname.replace(/^www\./, "")], link: link?.href, ...(preview ? { preview: preview.href } : {}) };
 }
 
 /**
@@ -222,7 +228,7 @@ function jsonCard(raw: string): Card {
     const title = asText(fields.title);
     const desc = asText(fields.desc);
     const link = asText(fields.jumpUrl) || asText(fields.qqdocurl) || asText(fields.url);
-    return withLink([asText(fields.tag), title, desc, title || desc ? undefined : asText(prompt)], link);
+    return withLink([asText(fields.tag), title, desc, title || desc ? undefined : asText(prompt)], link, asText(fields.preview));
 }
 
 function xmlField(raw: string, pattern: RegExp): string {
@@ -235,7 +241,8 @@ function xmlCard(raw: string): Card {
     const summary = xmlField(raw, /<summary[^>]*>([^<]*)<\/summary>/);
     // Only `&amp;` is common in an address, and the rest would spoil one anyway.
     const url = (/\burl="([^"]*)"/.exec(raw)?.[1] ?? "").replaceAll("&amp;", "&");
-    return withLink([title, summary, title || summary ? undefined : xmlField(raw, /\bbrief="([^"]*)"/)], url);
+    const cover = (/<picture[^>]*\bcover="([^"]*)"/.exec(raw)?.[1] ?? /\bcover="([^"]*)"/.exec(raw)?.[1] ?? "").replaceAll("&amp;", "&");
+    return withLink([title, summary, title || summary ? undefined : xmlField(raw, /\bbrief="([^"]*)"/)], url, cover);
 }
 
 function readCard({ type, data }: Segment): Card | undefined {
@@ -339,7 +346,12 @@ export function toChatMessage(
         .join("")
         .trim();
     if (text === "") return undefined;
-    const images = event.message.filter(isDescribableImage).map(({ data }) => ({ url: asText(data.url) }));
+    // In the order their placeholders appear: pictures sent as such, and the pictures cards show.
+    const images = event.message.flatMap((segment): ChatImage[] => {
+        if (isDescribableImage(segment)) return [{ url: asText(segment.data.url) }];
+        const preview = readCard(segment)?.preview;
+        return preview ? [{ url: preview, preview: true }] : [];
+    });
     const replyTo = asText(event.message.find((segment) => segment.type === "reply")?.data.id);
     const sentAt = event.time * 1000;
     const mentions = mentionedOthers(event.message, event.self_id, lookup.names);

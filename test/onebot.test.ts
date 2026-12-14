@@ -194,6 +194,27 @@ describe("OneBot message mapping", () => {
         expect(map([{ type: "xml", data: { data: xml } }])?.text).toBe("[card: T · S more · example.com]");
     });
 
+    it("passes a card's own picture on as a picture after the card, marked as the card's", () => {
+        const miniApp = {
+            meta: {
+                detail_1: { title: "哔哩哔哩", desc: "汤圆", qqdocurl: "https://b23.tv/abc", preview: "pubminishare-30161.picsz.qpic.cn/cover.jpg" },
+            },
+        };
+        const card = { type: "json", data: { data: JSON.stringify(miniApp) } };
+        expect(map([card])).toMatchObject({
+            text: "[card: 哔哩哔哩 · 汤圆 · b23.tv][image]",
+            images: [{ url: "https://pubminishare-30161.picsz.qpic.cn/cover.jpg", preview: true }],
+            cardLink: "https://b23.tv/abc",
+        });
+        const xml = '<msg url="https://example.com/a"><item><picture cover="https://p.qpic.cn/c.png?a=1&amp;b=2"/><title>T</title></item></msg>';
+        expect(map([{ type: "xml", data: { data: xml } }])?.images).toEqual([{ url: "https://p.qpic.cn/c.png?a=1&b=2", preview: true }]);
+        // A picture sent alongside keeps its own place, in order.
+        const both = map([{ type: "image", data: { url: "https://gchat.qpic.cn/a.png" } }, card]);
+        expect(both?.images?.map((image) => image.preview ?? false)).toEqual([false, true]);
+        const unsafe = { meta: { x: { title: "T", preview: "javascript:alert(1)" } } };
+        expect(map([{ type: "json", data: { data: JSON.stringify(unsafe) } }])).not.toHaveProperty("images");
+    });
+
     it("keeps a card's address on the message for her to open, never in the text, a quote or a forward", () => {
         const news = { meta: { news: { title: "标题", jumpUrl: "https://www.zhihu.com/q/1?a=1" } } };
         const card = { type: "json", data: { data: JSON.stringify(news) } };
