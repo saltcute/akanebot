@@ -33,12 +33,14 @@ export function buildWorker() {
             filter: (source) => !source.endsWith("/node_modules"),
         });
         cpSync(new URL("./", import.meta.resolve("zod")), join(app, "node_modules/zod"), { recursive: true });
+        // The slim image has no system CA store. Supply the same public trust roots as Node to the native CLI.
         writeFileSync(
             join(root, "Dockerfile"),
             `FROM node:24-bookworm-slim
 COPY codex /usr/local/bin/codex
 COPY app /app
 RUN mkdir /account && chown node:node /account && chmod 700 /account
+RUN node -e 'require("node:fs").writeFileSync("/app/roots.pem",require("node:tls").rootCertificates.join("\\n")+"\\n")'
 USER node
 WORKDIR /tmp
 ENTRYPOINT ["timeout", "--kill-after=5s", "180s", "node", "/app/llm/learning-worker.ts"]
@@ -67,6 +69,7 @@ export function workerArgs(action: "scene" | "login" | "status" | "research" | "
         "--cpus=1",
         "--pids-limit=96",
         "--tmpfs=/tmp:rw,nosuid,nodev,size=128m,mode=1777",
+        "--tmpfs=/home/node:rw,nosuid,nodev,size=64m,mode=0700,uid=1000,gid=1000",
         ...(action === "verify" ? ["--network=none"] : ["--mount=type=volume,src=akanebot-learning-account,dst=/account"]),
         image,
         action,

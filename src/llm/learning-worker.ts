@@ -1,15 +1,17 @@
 // biome-ignore-all lint/style/useNamingConvention: Codex configuration keys and process environment
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { rootCertificates } from "node:tls";
 import { Codex } from "@openai/codex-sdk";
 import { z } from "zod";
 import { improvementPrompt, prompt, proposalSchema } from "../skills/recipe.ts";
 import { reportSchema, researchPrompt } from "../skills/research.ts";
 
-const home = "/tmp/session";
+// Codex refuses to create its helper aliases under the system temporary directory.
+const home = "/home/node/.codex";
 const account = "/account/auth.json";
 const auth = `${home}/auth.json`;
-const env = { HOME: "/tmp", CODEX_HOME: home, PATH: "/usr/local/bin:/usr/bin:/bin" };
+const env = { HOME: "/home/node", CODEX_HOME: home, PATH: "/usr/local/bin:/usr/bin:/bin", SSL_CERT_FILE: "/app/roots.pem" };
 const binary = "/usr/local/bin/codex";
 
 function loggedIn(): boolean {
@@ -23,6 +25,8 @@ async function run() {
     const action = process.argv[2];
     if (action === "verify") {
         const cli = spawnSync(binary, ["--version"], { env, encoding: "utf8" });
+        if (cli.stderr?.includes("PATH aliases")) throw new Error("Codex helper setup failed");
+        if (readFileSync(env.SSL_CERT_FILE, "utf8") !== `${rootCertificates.join("\n")}\n`) throw new Error("Missing or invalid CA bundle");
         if (
             cli.status !== 0 ||
             process.getuid?.() === 0 ||
@@ -35,7 +39,10 @@ async function run() {
     }
     if (action === "login") {
         const login = spawnSync(binary, ["login", "--device-auth"], { env, stdio: "inherit" });
-        if (login.status !== 0) throw new Error("Login failed");
+        if (login.status !== 0) {
+            process.exitCode = 1;
+            return;
+        }
     }
     if (!loggedIn()) {
         console.error("ChatGPT login required. Run pnpm learn login.");
@@ -96,7 +103,7 @@ async function run() {
 
 try {
     await run();
-} catch {
-    console.error("Codex could not complete the learning job.");
+} catch (error) {
+    console.error(process.argv[2] === "verify" && error instanceof Error ? error.message : "Codex could not complete the learning job.");
     process.exitCode = 1;
 }

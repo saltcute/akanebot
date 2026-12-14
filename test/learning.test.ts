@@ -157,6 +157,9 @@ describe("learning jobs", () => {
         expect(args).toContain("--read-only");
         expect(args).toContain("--cap-drop=ALL");
         expect(args).toContain("--user=node");
+        for (const action of ["verify", "login", "scene"] as const) {
+            expect(workerArgs(action)).toContain("--tmpfs=/home/node:rw,nosuid,nodev,size=64m,mode=0700,uid=1000,gid=1000");
+        }
         expect(args.filter((a) => a.startsWith("--mount"))).toEqual(["--mount=type=volume,src=akanebot-learning-account,dst=/account"]);
         expect(args.join(" ")).not.toMatch(/--env|type=bind|--privileged|--network=host/);
     });
