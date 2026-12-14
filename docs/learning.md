@@ -92,6 +92,12 @@ The reply role assesses each eligible operator line separately, even when severa
 
 The socket accepts fixed image jobs, short public lookup subjects and references to research sessions. For public lookups, the model suggests a generic English phrase such as “steam game prices”. The runtime filters it before it can go to Codex and public web search. Use public topics only. The filter cannot detect every private reference. Editing or removing a source or guidance message drops the associated conversation and its research draft. Forgetting the requester covers their linked accounts. Information already sent cannot be recalled.
 
+### Asking about access
+
+Ask “你能联网吗？” or “Can you make HTTP requests?” to ask about existing access. Akane gets a fresh description of web search, remaining search availability and supported link reading when she replies. A specific request such as “Can you compare Steam prices across regions?” can start research.
+
+When an authorized operator is the only new speaker, Akane also gets the research worker’s connection state and the public names of usable approved tools. A busy worker can queue requests. A reachable worker does not guarantee that an individual site or login will work. Private image lookup depends on an active provider and upload permission. Replies that include the approved tool list in their input are excluded from replay capture.
+
 ## Guide ongoing research
 
 Use the same operator account and chat where you started the task. Address Akane directly and put your instruction in your own message. Akane remembers the last task you started or discussed in that chat for 30 minutes, including across restarts. After asking “How is the Pixiv research going?” you can say “Try again with keyword search.” Another job running in the background does not change that focus.

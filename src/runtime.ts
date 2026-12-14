@@ -57,7 +57,7 @@ import type { DecisionTrace, TraceEvent } from "./lib/trace.ts";
 import { type LinkOpener, openChance, pickLink } from "./links/open.ts";
 import type { Embedder } from "./llm/embedder.ts";
 import type { LlmRegistry } from "./llm/registry.ts";
-import type { SearchBackend } from "./llm/search.ts";
+import { NoSearch, type SearchBackend } from "./llm/search.ts";
 import type { LoggedMessage, LogQuery, MemoryStats, MemoryStore, ReplyCaptureDraft, SavedImageQuery, SavedImageView } from "./memory/store.ts";
 import { type MemorySettings, MemorySystem } from "./memory/system.ts";
 import {
@@ -73,6 +73,7 @@ import {
 import { type Persona, reactionChoicesIn } from "./persona/schema.ts";
 import { explainAliases, explainClocks, timeThere } from "./reply/aliases.ts";
 import { exceedsCodeLimit, toBursts } from "./reply/bursts.ts";
+import { capabilities } from "./reply/capabilities.ts";
 import { type GuardLimits, SendGuard } from "./reply/guards.ts";
 import { answeredMessage, mentionablePeople, numberNewMessages, resolveMentions } from "./reply/mentions.ts";
 import { choosePictures, pictureLabel, type ShownPicture } from "./reply/pictures.ts";
@@ -1549,11 +1550,12 @@ export class Runtime {
             if (!lease.signal.aborted) perception.settle(seenSeq);
             return;
         }
-        const lookup = lesson?.evidence
+        const searchResult = lesson?.evidence
             ? renderLookup(lesson.evidence)
             : source || lesson
               ? ""
               : await this.#maybeLookUp(key, features.lookUp, newMessages, searchAsked, lease.signal);
+        const lookup = searchResult ?? "";
         const assessment = looked.find((item) => item.message.messageId === source?.messageId && item.image === source?.seenImage);
         const eligiblePicture =
             assessment &&
@@ -1590,8 +1592,27 @@ export class Runtime {
         const notifications = newMessages
             .filter((message) => !message.forced && (message.mentionsSelf || message.repliesToSelf))
             .map((message) => `#${replyNumbers.get(message.messageId)}`);
+        const { search, links, learning, workerStatus, control } = this.#options;
+        const access = await capabilities({
+            search,
+            links,
+            learning,
+            workerStatus,
+            searchesLeft: this.vitals.searchesToday() < persona.search.dailyCap,
+            canReadLinks: persona.links.curiosity > 0 && this.vitals.linksToday() < persona.links.dailyCap,
+            privateChat: chatKind(channel.ref) === "private",
+            operator:
+                !!askerKey &&
+                !!learning?.operators.includes(askerKey) &&
+                control.admins.includes(askerKey) &&
+                !this.#shadowChannels.has(key) &&
+                !features.isExplicit &&
+                newMessages.every((m) => userKey(m) === askerKey),
+        });
+        if (lease.signal.aborted) return;
         const situation = [
             ...day.notes,
+            access.state,
             timezoneNote(channel.ref.platform, now),
             ...(notifications.length ? [`The chat app shows a mention of you or a reply to you on ${notifications.join(", ")}.`] : []),
             ...(lowBattery ? ["You've been chatting all day and are running out of energy for it. Keep it very short."] : []),
@@ -1610,7 +1631,11 @@ export class Runtime {
                   ]
                 : []),
             ...(searchAsked && !lookup && !source && !lesson
-                ? ["If someone wanted you to search online, you couldn't just now. Don't pretend you did."]
+                ? [
+                      searchResult === undefined
+                          ? "You didn't run a web search for this request. Don't pretend you did."
+                          : "A web search was attempted but returned no usable result. This says nothing about general internet access.",
+                  ]
                 : []),
             ...(requested && !technical ? [pictureRequestNote(declined)] : []),
             ...(forced ? [forcedNote(persona)] : []),
@@ -1635,7 +1660,7 @@ export class Runtime {
                 detail: { groups, ...(privateChats ? { privateChats } : {}), lines: sources.length },
             });
         }
-        const context = `${renderPeople(people)}${memories}${evidence ? renderLookup(evidence.note) : lookup}${renderSavedImages(offered)}${recent?.block ?? ""}`;
+        const context = `${access.tools}${renderPeople(people)}${memories}${evidence ? renderLookup(evidence.note) : lookup}${renderSavedImages(offered)}${recent?.block ?? ""}`;
         // A source can disappear while the request is in flight or while she types.
         const lostContext = () => {
             if (sourceValid() && (!lesson?.valid || lesson.valid()) && (!evidence?.valid || evidence.valid()) && (!recent || recent.valid()))
@@ -1699,7 +1724,7 @@ export class Runtime {
             feeling.reply = { change: result.data.affinityChange, user: answered ? userKey(answered) : askerKey };
         }
         const shouldReply = forced !== undefined || result.data.shouldReply;
-        if (this.#options.captureReplies && !source && !lesson) {
+        if (this.#options.captureReplies && !source && !lesson && !access.tools) {
             this.#captureReply(key, messageId, window, {
                 role,
                 stable,
@@ -2109,7 +2134,7 @@ export class Runtime {
         const { links: opener, trace, clock } = this.#options;
         const { curiosity, dailyCap } = persona.links;
         const firstNew = perception.firstNewIndex();
-        if (!opener || curiosity <= 0 || firstNew === undefined || this.vitals.linksToday() >= dailyCap) return;
+        if (!opener?.access || curiosity <= 0 || firstNew === undefined || this.vitals.linksToday() >= dailyCap) return;
         const now = clock.now();
         for (const [url, at] of this.#consideredLinks) if (now - at > LINK_MEMORY_MS) this.#consideredLinks.delete(url);
         const perPerson = Math.max(1, Math.ceil(dailyCap * LINK_SHARE_PER_PERSON));
@@ -2278,16 +2303,22 @@ export class Runtime {
     }
 
     /** Only when the gate spotted something unfamiliar and today's cap has room, and then if curiosity strikes or someone asked her to. */
-    async #maybeLookUp(key: string, query: string, newMessages: readonly ChatMessage[], asked: boolean, signal: AbortSignal): Promise<string> {
+    async #maybeLookUp(
+        key: string,
+        query: string,
+        newMessages: readonly ChatMessage[],
+        asked: boolean,
+        signal: AbortSignal,
+    ): Promise<string | undefined> {
         const { search, trace } = this.#options;
         const topic = query.trim();
-        if (!search || topic === "") return "";
-        if (this.vitals.searchesToday() >= this.#persona.search.dailyCap) return "";
+        if (!search || search instanceof NoSearch || topic === "") return;
+        if (this.vitals.searchesToday() >= this.#persona.search.dailyCap) return;
         if (newMessages.some((message) => topic.includes(message.sender.displayName))) {
             trace.record("search.skipped_personal", { channel: key });
-            return "";
+            return;
         }
-        if (!asked && !this.#searchRng.chance(this.#persona.search.curiosity)) return "";
+        if (!asked && !this.#searchRng.chance(this.#persona.search.curiosity)) return;
         this.vitals.noteSearch();
         const result = await search.search(topic, signal);
         trace.record("search.done", { channel: key, detail: { query: topic, note: result.kind === "found" ? result.note : "", asked } });

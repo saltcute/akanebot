@@ -73,7 +73,7 @@ Fields:
 - safeToRepeat: would it be harmless for ${persona.name} to post the latest message word for word as their own? true for ordinary memes, jokes and reactions. false for anything hateful, sexual, attacking a specific person or revealing someone's personal details, and for anything that would have ${persona.name} agree to meet in person, join a game, call or anything else outside this chat, or confess or promise something about themselves.
 - aboutPicture: are the new messages talking about a picture in the chat, shown as [image: ...], [animated image: ...] or [animated image, first frame only: ...]? true if they ask about one, comment on one, compare pictures, or only make sense to someone who can see one, even a picture posted a while ago.
 - asksForPicture: are the new messages asking ${persona.name} to post a picture, meme, sticker or reaction image? false if they ask someone else, or only talk about pictures.
-- asksToSearch: are the new messages asking ${persona.name} to search for something online, look it up or google it? false if they ask someone else, or only mention searching.
+- asksToSearch: are the new messages asking ${persona.name} to search for something online, look it up or google it? false if they ask someone else, only mention searching or ask whether you have internet access. Leave lookUp empty for questions about your own capabilities.
 - isExplicit: are the new messages sexually explicit, or flirting, asking or steering ${persona.name} toward sexual or adult content? false for ordinary jokes, innuendo nobody follows up on, and talk about relationships.${shareContext ? contextFields + CONTEXT_LIMITS : ""}
 
 Profile of ${persona.name}:

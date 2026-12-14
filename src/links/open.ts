@@ -1,6 +1,6 @@
 import type { ChatMessage } from "../adapters/types.ts";
 import type { Clock } from "../lib/clock.ts";
-import type { LinkReader } from "../llm/links.ts";
+import { type LinkReader, NoLinkReader } from "../llm/links.ts";
 import { isAddressed } from "../perception/channel.ts";
 import { LINK_CAPTION_PREFIX, linkCaption } from "./caption.ts";
 import { classifyLink, OTHER_SITE } from "./classify.ts";
@@ -75,6 +75,12 @@ export class LinkOpener {
 
     constructor(options: LinkOpenerOptions) {
         this.#options = options;
+    }
+
+    get access() {
+        const { reader, direct, sites } = this.#options;
+        if (direct || (reader && !(reader instanceof NoLinkReader))) return "pages";
+        return sites ? "sites" : undefined;
     }
 
     async open(raw: string, signal: AbortSignal): Promise<LinkOutcome> {

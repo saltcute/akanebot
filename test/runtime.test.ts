@@ -18,13 +18,14 @@ import { NullEmbedder } from "../src/llm/embedder.ts";
 import { FakeBackend, type FakeResponder, type FakeResponse } from "../src/llm/fake.ts";
 import type { LinkReader, LinkReaderResult } from "../src/llm/links.ts";
 import { LlmRegistry, llmConfigSchema } from "../src/llm/registry.ts";
-import type { SearchBackend } from "../src/llm/search.ts";
+import { NoSearch, type SearchBackend } from "../src/llm/search.ts";
 import { MemoryStore, type SavedImageDraft } from "../src/memory/store.ts";
 import type { Persona } from "../src/persona/schema.ts";
 import { type Pacing, pacingSchema } from "../src/reply/timing.ts";
 import { type ControlOptions, Runtime } from "../src/runtime.ts";
 import { Catalog } from "../src/skills/catalog.ts";
 import { intentSchema, selectLookupSchema } from "../src/skills/lessons.ts";
+import type { WorkerStatus } from "../src/skills/practice.ts";
 import type { SourceLearning } from "../src/skills/scene.ts";
 import { origin } from "../src/skills/sessions.ts";
 import { updateSchema } from "../src/skills/updates.ts";
@@ -36,6 +37,7 @@ type Setup = {
     intent?: FakeResponder;
     update?: FakeResponder;
     learning?: SourceLearning;
+    workerStatus?: () => Promise<WorkerStatus | null>;
     people?: People;
     reply?: FakeResponder;
     technical?: FakeResponder;
@@ -156,6 +158,7 @@ async function setup(options: Setup) {
     );
     const runtime = new Runtime({
         ...(options.learning ? { learning: options.learning } : {}),
+        ...(options.workerStatus ? { workerStatus: options.workerStatus } : {}),
         clock,
         rng: new Rng(options.rngSeed ?? 1),
         trace,
@@ -354,6 +357,97 @@ describe("Runtime", () => {
             });
             return { ...env, topics, learning, catalog };
         }
+        it("describes actual research access for technical replies even with automatic practice exhausted", async () => {
+            const worker: WorkerStatus = { available: false, startedAt: 0, current: null, last: null, queued: 0 };
+            let online = true;
+            const { adapter, technical, settle, catalog, topics } = await school(
+                { request: "none", skill: "none", subject: "" },
+                {
+                    workerStatus: async () => (online ? worker : null),
+                    gate: { isTechnical: true, domain: "web", difficulty: 2 },
+                    search: { search: async () => ({ kind: "nothing" }) },
+                },
+            );
+            adapter.say("admin", "@akane can you make HTTP requests?");
+            await settle();
+            const first = technical.calls.at(-1);
+            expect(first?.volatile).toContain("public HTTP/HTTPS requests");
+            expect(first?.volatile).toContain("Research is online.");
+            expect(first?.volatile).toContain("search the public web");
+            expect(first?.stable).not.toContain("You can't run code");
+            expect(first?.stable).toContain("when the supplied evidence confirms it");
+            worker.current = { kind: "training", startedAt: 1 };
+            adapter.say("admin", "@akane can you run code?");
+            await settle();
+            expect(technical.calls.at(-1)?.volatile).toContain("online and busy");
+            expect(technical.calls.at(-1)?.volatile).not.toContain("training");
+            online = false;
+            adapter.say("admin", "@akane 还能联网吗");
+            await settle();
+            expect(technical.calls.at(-1)?.volatile).toContain("temporarily offline");
+            expect(technical.calls.at(-1)?.volatile).toContain("search the public web");
+            expect(topics).toEqual([]);
+            catalog.close();
+        });
+        it("limits approved tool descriptions to eligible operators and updates them on revocation or outage", async () => {
+            let online = true;
+            let probes = 0;
+            const { adapter, reply, settle, learning, catalog, runtime } = await school(
+                { request: "none", skill: "none", subject: "" },
+                {
+                    workerStatus: async () => {
+                        probes++;
+                        if (!online) throw new Error("private socket error");
+                        return { available: true, startedAt: 0, current: null, last: null, queued: 0 };
+                    },
+                },
+            );
+            if (!learning.review) throw new Error("Expected review");
+            learning.review.lookup = async () => undefined;
+            learning.review.program = async () => "unused";
+            const id = catalog.stageResearch("number conversion", programFixture, "cli:group", "m1", "cli:admin");
+            const decide = (action: "approve" | "revoke") => runtime.decideLookup(id, catalog.researchReports()[0]?.revision ?? "", action);
+            const ask = async (user = "admin") => {
+                adapter.say(user, "@akane what tools can you use?");
+                await settle();
+                return reply.calls.at(-1);
+            };
+            expect(decide("approve")).toBe(true);
+            const guest = await ask("guest");
+            expect(guest?.transcript).not.toContain("number conversion");
+            expect(probes).toBe(0);
+            const available = await ask();
+            expect(available?.transcript).toContain("<available_tools>number conversion");
+            expect(available?.volatile).not.toContain("number conversion");
+            expect(available?.transcript).not.toMatch(/printf|example.com|cli:admin/);
+            online = false;
+            const offline = await ask();
+            expect(offline?.volatile).toContain("temporarily offline");
+            expect(offline?.volatile).not.toContain("socket error");
+            expect(offline?.transcript).not.toContain("number conversion");
+            online = true;
+            expect(decide("revoke")).toBe(true);
+            expect((await ask())?.transcript).not.toContain("number conversion");
+            catalog.close();
+        });
+        it("describes an eligible source lookup only in private after upload consent", async () => {
+            const { adapter, settle, reply, catalog, runtime, topics } = await school({ request: "none", skill: "none", subject: "" });
+            const id = catalog.stageProvider(providerFixture);
+            const ask = async (channel = "private:admin") => {
+                adapter.say("admin", "@akane what can you do?", channel);
+                await settle();
+                return reply.calls.at(-1)?.volatile;
+            };
+            expect(runtime.decideLearning("install", id)).toBe(true);
+            expect(await ask()).not.toContain("private source command");
+            expect(runtime.decideLearning("allow", id)).toBe(true);
+            expect(await ask()).toContain("image sources");
+            expect(await ask("group")).not.toContain("private source command");
+            expect(runtime.decideLearning("revoke", id)).toBe(true);
+            expect(await ask()).not.toContain("private source command");
+            expect(topics).toEqual([]);
+            catalog.close();
+        });
         it.each(["group", "other", "private:admin"])("allows the operator to teach without a command in %s", async (channel) => {
             const { adapter, settle, topics, reply, catalog, memoryStore, runtime } = await school();
             adapter.say("admin", text, channel);
@@ -2554,6 +2648,33 @@ describe("senses", () => {
     const curious = { search: { curiosity: 1, dailyCap: 5 } };
 
     describe("web search", () => {
+        it("reports only enabled link reading paths", async () => {
+            const links = new LinkOpener({ clock: new ManualClock(), reader: { read: async () => ({ kind: "nothing" }) } });
+            const { adapter, settle, reply } = await setup({ links, persona: { links: { dailyCap: 1, curiosity: 1 } } });
+            adapter.say("alice", "@小茜 can you open a link?");
+            await settle();
+            expect(reply.calls.at(-1)?.volatile).toContain("read some public pages");
+            adapter.say("alice", "@小茜 https://example.com/article");
+            await settle();
+            expect(reply.calls.at(-1)?.volatile).not.toContain("read some public pages");
+        });
+        it("distinguishes a disabled backend from an empty search and a spent allowance", async () => {
+            const gate = { lookUp: "topic", asksToSearch: true };
+            const offline = await setup({ search: new NoSearch(), gate, persona: curious });
+            offline.adapter.say("alice", "@小茜 搜一下");
+            await offline.settle();
+            expect(offline.reply.calls[0]?.volatile).toContain("Web search is disabled");
+            expect(offline.runtime.vitals.searchesToday()).toBe(0);
+            const { search } = searcher("");
+            const { adapter, reply, settle } = await setup({ search, gate, persona: { search: { curiosity: 1, dailyCap: 1 } } });
+            adapter.say("alice", "@小茜 查一下");
+            await settle();
+            expect(reply.calls[0]?.volatile).toContain("attempted but returned no usable result");
+            adapter.say("alice", "@小茜 再查一遍");
+            await settle();
+            expect(reply.calls[1]?.volatile).toContain("search allowance is spent");
+            expect(reply.calls[1]?.volatile).toContain("didn't run a web search");
+        });
         it("looks up something unfamiliar and hands the reply only a short note, as data", async () => {
             const { search, queries } = searcher();
             const { adapter, reply, settle } = await setup({ search, persona: curious, gate: { lookUp: "rust language" } });
