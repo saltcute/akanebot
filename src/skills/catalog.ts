@@ -176,6 +176,10 @@ export class Catalog {
         }
     }
 
+    practiceAvailable(): boolean {
+        return !this.#db.prepare("SELECT 1 FROM practice WHERE day=?").get(Math.floor(this.#clock.now() / 86_400_000));
+    }
+
     // At most one automatic subscription job per UTC day, even across restarts or failed jobs.
     reservePractice() {
         return this.#db.prepare("INSERT OR IGNORE INTO practice VALUES(?)").run(Math.floor(this.#clock.now() / 86_400_000)).changes === 1;

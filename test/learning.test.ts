@@ -10,7 +10,7 @@ import { appConfigSchema } from "../src/config.ts";
 import { ManualClock } from "../src/lib/clock.ts";
 import { workerArgs } from "../src/llm/learning.ts";
 import { Catalog, evaluate } from "../src/skills/catalog.ts";
-import { discover, practice, serveLearning } from "../src/skills/practice.ts";
+import { discover, practice, serveLearning, workerStatus } from "../src/skills/practice.ts";
 import { createUpload, credentialName, possibleTitle, validateDiscovery } from "../src/skills/provider.ts";
 import { improvementPrompt, type Proposal } from "../src/skills/recipe.ts";
 import { reportSchema, researchPrompt } from "../src/skills/research.ts";
@@ -23,6 +23,57 @@ const proposal: Proposal = {
 };
 
 describe("learning jobs", () => {
+    it("reports socket health, running jobs and failures without consuming a run or disclosing job data", async () => {
+        const root = mkdtempSync(join(tmpdir(), "akane-health-"));
+        const path = join(root, "worker.sock");
+        const clock = new ManualClock(1000);
+        const catalog = new Catalog(":memory:", clock);
+        const started = Promise.withResolvers<void>();
+        const done = Promise.withResolvers<Proposal>();
+        expect(await workerStatus(clock, path)).toBeNull();
+        const server = serveLearning(
+            path,
+            catalog,
+            clock,
+            async () => {
+                started.resolve();
+                return done.promise;
+            },
+            async () => {
+                throw new Error("private worker error");
+            },
+        );
+        await once(server, "listening");
+        try {
+            const signal = new AbortController().signal;
+            expect(await workerStatus(clock, path)).toEqual({ available: true, current: null, last: null, startedAt: 1000 });
+            await clock.advance(200);
+            const job = practice(signal, path);
+            await started.promise;
+            await expect(practice(signal, path)).rejects.toThrow();
+            expect(await workerStatus(clock, path)).toMatchObject({ available: false, current: { kind: "training", startedAt: 1200 } });
+            await clock.advance(300);
+            done.resolve(proposal);
+            await job;
+            expect(await workerStatus(clock, path)).toEqual({
+                available: false,
+                startedAt: 1000,
+                current: null,
+                last: { kind: "training", result: "completed", startedAt: 1200, finishedAt: 1500 },
+            });
+            await clock.advance(86_400_000);
+            expect((await workerStatus(clock, path))?.available).toBe(true);
+            await expect(discover(signal, path)).rejects.toThrow();
+            const failed = await workerStatus(clock, path);
+            expect(failed).toMatchObject({ available: false, current: null, last: { kind: "discovery", result: "failed" } });
+            expect(JSON.stringify(failed)).not.toContain("private worker error");
+        } finally {
+            server.close();
+            server.closeAllConnections();
+            catalog.close();
+            rmSync(root, { recursive: true });
+        }
+    });
     it("pins the vetted address, scopes credentials and refuses redirects", async () => {
         const adapter = { ...providerFixture.adapter, auth: "bearer" as const };
         const credential = credentialName(adapter);

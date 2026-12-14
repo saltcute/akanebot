@@ -93,6 +93,7 @@ import {
 import { type ContextGroup, copiesExcerpt, RecentConversations } from "./reply/recent-context.ts";
 import { type Pacing, readingDelay, thinkingDelay, typingDelay } from "./reply/timing.ts";
 import { evaluate, type ProviderAction } from "./skills/catalog.ts";
+import type { WorkerStatus } from "./skills/practice.ts";
 import { cropFor, selectScene } from "./skills/recipe.ts";
 import { blackBorders, type SourceLearning } from "./skills/scene.ts";
 
@@ -108,6 +109,7 @@ export type ControlOptions = {
 
 export type RuntimeOptions = {
     learning?: SourceLearning;
+    workerStatus?: () => Promise<WorkerStatus | null>;
     clock: Clock;
     rng: Rng;
     trace: DecisionTrace;
@@ -790,6 +792,12 @@ export class Runtime {
     /** Leaves a record of what an operator changed. IDs only, so a deleted memory's text doesn't live on in the trace. */
     noteOperatorAction(action: string, detail: Record<string, unknown>): void {
         this.#options.trace.record("control.web", { detail: { action, ...detail } });
+    }
+
+    async learningWorker() {
+        if (!this.#options.workerStatus) return { state: "unavailable" as const };
+        const status = await this.#options.workerStatus();
+        return status ? { state: "online" as const, status } : { state: "offline" as const };
     }
 
     learningReview() {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
-import type { LearningAction, LearningReview } from "../api-types.ts";
+import type { LearningAction, LearningReview, LearningWorker } from "../api-types.ts";
 import type { Tab } from "./app.tsx";
-import { act, api, confirm, Facts, Loading } from "./ui.tsx";
+import { act, api, confirm, Facts, Loading, Pill, Time, tick, useStore } from "./ui.tsx";
 
 type Review = NonNullable<LearningReview>;
 type Provider = Review["providers"][number];
@@ -113,8 +113,79 @@ function Service({ item, review, decide }: { item: Provider; review: Review; dec
     );
 }
 
+function Worker({ refreshId }: { refreshId: number }) {
+    const poll = useStore(tick);
+    const [worker, setWorker] = useState<LearningWorker | "error">();
+    useEffect(() => {
+        let live = true;
+        api<LearningWorker>("/learning/worker").then(
+            (value) => {
+                if (live) setWorker(value);
+            },
+            () => {
+                if (live) setWorker("error");
+            },
+        );
+        return () => {
+            live = false;
+        };
+    }, [poll, refreshId]);
+
+    const status = worker && worker !== "error" && worker.state === "online" ? worker.status : null;
+    const jobName = (kind: "discovery" | "training") => (kind === "discovery" ? "Provider discovery" : "Scene training");
+    return (
+        <section class="card card-border bg-base-100" aria-label="Learning worker">
+            <div class="card-body gap-3">
+                <div class="flex flex-wrap items-center gap-2">
+                    <h2 class="card-title">Learning worker</h2>
+                    <span role="status">
+                        {status ? (
+                            <Pill tone={status.current ? "accent" : "ok"}>{status.current ? "Running job" : "Online · Idle"}</Pill>
+                        ) : !worker ? (
+                            <Pill>Checking…</Pill>
+                        ) : worker === "error" ? (
+                            <Pill tone="warn">Check failed</Pill>
+                        ) : worker.state === "offline" ? (
+                            <Pill tone="danger">Unreachable</Pill>
+                        ) : (
+                            <Pill>Unavailable</Pill>
+                        )}
+                    </span>
+                </div>
+                {status ? (
+                    <Facts
+                        rows={[
+                            ["Online since", <Time at={status.startedAt} />],
+                            status.current !== null && [
+                                "Current job",
+                                <>
+                                    {jobName(status.current.kind)} started <Time at={status.current.startedAt} />
+                                </>,
+                            ],
+                            [
+                                "Last job",
+                                status.last ? (
+                                    <>
+                                        {jobName(status.last.kind)} · {status.last.result} · <Time at={status.last.finishedAt} />
+                                    </>
+                                ) : (
+                                    "None since startup"
+                                ),
+                            ],
+                            ["Automatic run", status.available ? "Available today" : "Used today · resets at 00:00 UTC"],
+                        ]}
+                    />
+                ) : worker && worker !== "error" && worker.state === "offline" ? (
+                    <p>The worker did not respond. Check the service logs. Approved lookups can still run.</p>
+                ) : null}
+            </div>
+        </section>
+    );
+}
+
 function View() {
     const [review, setReview] = useState<LearningReview | undefined>(undefined);
+    const [refreshId, setRefreshId] = useState(0);
     const refresh = async () => setReview((await api<{ review: LearningReview }>("/learning")).review);
     useEffect(() => {
         void act(refresh);
@@ -129,10 +200,18 @@ function View() {
             <div class="mx-auto max-w-4xl p-4 sm:p-6 grid gap-4">
                 <header class="flex items-center justify-between gap-2">
                     <h1 class="text-xl font-bold">Image source tools</h1>
-                    <button class="btn btn-sm" type="button" onClick={() => act(refresh)}>
+                    <button
+                        class="btn btn-sm"
+                        type="button"
+                        onClick={() => {
+                            setRefreshId((v) => v + 1);
+                            void act(refresh);
+                        }}
+                    >
                         Refresh
                     </button>
                 </header>
+                <Worker refreshId={refreshId} />
                 {review === undefined ? (
                     <Loading />
                 ) : review === null ? (

@@ -20,6 +20,7 @@ export type Named = { key: string; name: string };
 
 export type StatusResponse = RuntimeStatus & { alerts: TraceEvent[] };
 export type LearningReview = ReturnType<Runtime["learningReview"]>;
+export type LearningWorker = Awaited<ReturnType<Runtime["learningWorker"]>>;
 export type LearningAction = Parameters<Runtime["decideLearning"]>[0];
 
 export type MemoryItem = MemoryView & { scopeName: string; shareable: boolean; subjectName: string | null; attributedToName: string | null };

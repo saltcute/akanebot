@@ -136,6 +136,13 @@ async function setup(options: { people?: People; configView?: () => unknown; lea
 }
 
 describe("web console access", () => {
+    it("protects the learning worker status and keeps simulated runtimes off the production socket", async () => {
+        const { call, json } = await setup();
+        const path = "/api/learning/worker";
+        expect((await call(path, {}, null)).status).toBe(401);
+        expect((await call(path, { method: "POST" })).status).toBe(405);
+        expect(await json(path)).toEqual({ state: "unavailable" });
+    });
     it("authorizes only reviewed transitions and audits IDs without provider content", async () => {
         const catalog = new Catalog(":memory:", new ManualClock());
         const id = catalog.stageProvider(providerFixture);

@@ -21,7 +21,7 @@ import { loadPersona } from "./persona/loader.ts";
 import { watchPersona } from "./persona/watch.ts";
 import { Runtime } from "./runtime.ts";
 import { Catalog, SKILL_PATH } from "./skills/catalog.ts";
-import { discover, practice } from "./skills/practice.ts";
+import { discover, practice, workerStatus } from "./skills/practice.ts";
 import { createUpload } from "./skills/provider.ts";
 import { traceMoe } from "./skills/scene.ts";
 import { createConfigView } from "./web/config-view.ts";
@@ -93,6 +93,7 @@ const catalog = settings && (!("enabled" in settings) || settings.enabled) ? new
 const permissions = settings && "permissions" in settings ? settings.permissions : undefined;
 if (permissions) catalog?.enableProviderReview();
 const runtime = new Runtime({
+    workerStatus: () => workerStatus(clock),
     ...(catalog && settings
         ? {
               learning: {

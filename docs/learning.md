@@ -73,6 +73,8 @@ Linking accounts under `people` shares person-level protections such as opt-out.
 
 ## Discover and approve a service
 
+The **Learning worker** panel on the Learning tab checks the local socket every three seconds while the tab is visible. It shows the current automatic job, the last outcome since startup and whether the UTC day's run is available. Checking status consumes no allowance. This measures worker reachability. Use `pnpm learn status` separately to verify ChatGPT sign-in. Manual CLI jobs run outside this listener.
+
 1. Start `pnpm learn serve` and `pnpm start` in separate terminals. Use the operator console's **Learning** tab. To use the built-in [trace.moe](https://github.com/soruly/trace.moe-api/blob/master/swagger.yaml) service, allow uploads on its card and approve a scene recipe. You can skip unrelated provider discovery.
 2. For a new service, send an eligible source request while no service has upload permission and no earlier discovery report exists. Codex receives a fixed public research task for reverse illustration search. The local socket accepts only fixed jobs. An automatic attempt, including failure, uses the single shared daily allowance for discovery and training. To request another proposal yourself run `pnpm learn discover`. CLI jobs use subscription quota separately.
 3. Refresh **Learning**. Inspect the service's documentation, terms, exact destination, request fields and result mapping. Verify them independently. The test checks a synthetic JSON response supplied by Codex. It cannot prove the actual API works. Unsupported APIs produce a report without an install button.

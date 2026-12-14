@@ -296,6 +296,7 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
 
     return [
         { method: "GET", path: /^\/api\/learning$/, handle: () => ({ review: runtime.learningReview() }) },
+        { method: "GET", path: /^\/api\/learning\/worker$/, handle: () => runtime.learningWorker() },
         {
             method: "POST",
             path: /^\/api\/learning$/,
