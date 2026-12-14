@@ -1411,6 +1411,31 @@ describe("Runtime", () => {
             expect(trace.ofKind("learning.check_in").map((e) => e.detail?.stage)).toEqual(["method_found", "need_example", "review"]);
             catalog.close();
         });
+        it("tells her the direction she passed on, so she says that rather than guessing a method", async () => {
+            const direction = "Do not treat 外国 as a tag; filter by the artist's public region instead.";
+            const { adapter, reply, trace, settle, catalog } = await school(
+                {},
+                {
+                    intent: (req) =>
+                        JSON.stringify(
+                            req.transcript.includes("Steam")
+                                ? intent
+                                : { request: "guide", skill: "none", guidance: direction, interested: true, subject: "" },
+                        ),
+                },
+            );
+            adapter.say("admin", text);
+            await settle();
+            adapter.say("admin", "@akane 傻子吧 我说外国又不是让你搜外国 tag");
+            await settle();
+            expect(trace.ofKind("learning.control").at(-1)?.detail).toMatchObject({ action: "guide", resumed: true });
+            const answer = reply.calls.filter((call) => call.schema !== intentSchema && call.schema !== updateSchema).at(-1);
+            expect(answer?.transcript).toContain(`<lookup>\n${direction}\n</lookup>`);
+            expect(answer?.volatile).toContain("<lookup> is the direction you passed on");
+            expect(answer?.volatile).toContain("Don't say you've searched, changed, run or tested anything yet.");
+            expect(answer?.volatile).not.toContain("You just looked this up online");
+            catalog.close();
+        });
         it("shows each update what she already said about the request, so it carries on instead of answering the request again", async () => {
             let replies = 0;
             const { learning, clock, runtime, catalog, adapter, reply } = await school(

@@ -106,7 +106,7 @@ export class Conversations {
             if (!catalog.sessions.add(s, action === "resume" ? "guide" : action, guidance, ref?.source)) return;
             return action === "remember"
                 ? "You saved the preference for this skill and passed it on."
-                : "You passed this direction on to the ongoing work. There's no new result yet.";
+                : "You passed this direction on to the ongoing work. There's no new result yet, so don't say you've searched, changed, run or tested anything for it.";
         }
         if (action === "remember") {
             if (!catalog.sessions.add(s, action, guidance, ref?.source)) return;
@@ -120,7 +120,7 @@ export class Conversations {
                 .then(() => {})
                 .catch(() => this.#trace.record("alert", { detail: { reason: "learning_failed", session: s.id } })),
         );
-        return "You started another attempt with the previous findings and this direction. There's no result yet, and you'll follow up when there is. Don't claim you've run anything.";
+        return "You started another attempt with the previous findings and this direction. There's no result yet, and you'll follow up when there is. Don't say you've searched, changed, run or tested anything yet.";
     }
     #enabled(skill: SkillKind) {
         const { practice, review } = this.#learning;

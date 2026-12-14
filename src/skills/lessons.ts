@@ -81,6 +81,9 @@ type LessonContext = {
     /** Lines the gate judged were meant for her, though they don't name her, like a follow-up in a conversation with her. */
     meantForHer?: ReadonlySet<string>;
 };
+const DIRECTION_NOTE =
+    "<lookup> is the direction you passed on, as you understood their line. Go by it when you say what you're doing, without adding a method, tag or detail it doesn't have, even one you remember.";
+
 export type LessonNote = {
     id: string;
     session?: SessionKey;
@@ -414,7 +417,15 @@ export class Lessons {
                             },
                         };
                 }
-                return { id: input.id, note, session: key, ...(resumed ? { started: true } : {}) };
+                // Without the direction she passed on, she'd guess at one, from their line or from what she remembers.
+                const direction = guidance && action.data !== "status" && action.data !== "stop" ? guidance : undefined;
+                return {
+                    id: input.id,
+                    note: direction ? `${note} ${DIRECTION_NOTE}` : note,
+                    session: key,
+                    ...(direction ? { evidence: direction } : {}),
+                    ...(resumed ? { started: true } : {}),
+                };
             }
             if (skill === "none") return skip("unsupported");
             if (!input.direct && request !== "teach") return skip("not_direct");
