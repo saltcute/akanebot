@@ -101,7 +101,7 @@ const runtime = new Runtime({
                   catalog,
                   operators: settings.operators,
                   ...(("practice" in settings ? settings.practice : settings.permissions.createSkills === "automatic")
-                      ? { practice: (signal, origin) => practice(signal, undefined, origin) }
+                      ? { practice: (signal, origin, session) => practice(signal, undefined, origin, session) }
                       : {}),
                   ...(("traceMoe" in settings ? settings.traceMoe : settings.permissions.externalUploads === "approval") ? { match: traceMoe } : {}),
                   ...(permissions
@@ -113,8 +113,8 @@ const runtime = new Runtime({
                                     : {}),
                                 ...(permissions.research === "automatic" && permissions.createSkills === "automatic"
                                     ? {
-                                          discover: (signal, origin) => discover(signal, undefined, origin),
-                                          research: (topic, signal, origin) => researchTopic(topic, signal, undefined, origin),
+                                          discover: (signal, origin, session) => discover(signal, undefined, origin, session),
+                                          research: (topic, signal, origin, session) => researchTopic(topic, signal, undefined, origin, session),
                                       }
                                     : {}),
                                 ...(permissions.externalUploads === "approval"

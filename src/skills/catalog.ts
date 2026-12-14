@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Clock } from "../lib/clock.ts";
 import type { Discovery } from "./discovery.ts";
@@ -6,6 +5,7 @@ import { checkLookup } from "./lookup.ts";
 import { credentialName, validateDiscovery } from "./provider.ts";
 import { type Correction, cropFor, type Proposal, proposalSchema, type Recipe, selectScene } from "./recipe.ts";
 import { publicTopicSchema, type Report, reportSchema } from "./research.ts";
+import { type Origin, reference, SessionStore } from "./sessions.ts";
 
 // These fixtures stay with the evaluator. Scores measure policy behaviour on synthetic examples only.
 const cases = [
@@ -31,9 +31,6 @@ export function evaluate(recipe: Recipe) {
 }
 
 export const SKILL_PATH = "data/skills.db";
-function reference(...ids: string[]) {
-    return createHash("sha256").update(JSON.stringify(ids)).digest("hex");
-}
 export type ProviderAction = "install" | "allow" | "revoke" | "dismiss";
 export type LookupAction = "approve" | "reject" | "revoke";
 export type Provider = Discovery & {
@@ -47,6 +44,7 @@ export type Provider = Discovery & {
 type Stored = Proposal & { id: number; active: boolean; created: number };
 
 export class Catalog {
+    readonly sessions: SessionStore;
     #db: DatabaseSync;
     #clock: Clock;
     constructor(path: string, clock: Clock) {
@@ -76,17 +74,21 @@ export class Catalog {
             );
             CREATE UNIQUE INDEX IF NOT EXISTS one_provider ON providers(state) WHERE state='active';
         `);
+        this.sessions = new SessionStore(this.#db, clock);
     }
 
     hasResearch(topic: string) {
         return !!this.#db.prepare("SELECT 1 FROM research WHERE topic=?").get(publicTopicSchema.parse(topic));
     }
     stageResearch(topic: string, report: Report, channel: string, messageId: string, account: string) {
+        return this.storeResearch(topic, report, { source: reference(channel, messageId), owner: reference(account) });
+    }
+    storeResearch(topic: string, report: Report, ref: Pick<Origin, "source" | "owner">) {
         const subject = publicTopicSchema.parse(topic);
         this.#db
             .prepare(`INSERT INTO research(topic,created,report,source,requester) VALUES(?,?,?,?,?)
                 ON CONFLICT(topic) DO UPDATE SET created=excluded.created, report=excluded.report, source=excluded.source, requester=excluded.requester`)
-            .run(subject, this.#clock.now(), JSON.stringify(reportSchema.parse(report)), reference(channel, messageId), reference(account));
+            .run(subject, this.#clock.now(), JSON.stringify(reportSchema.parse(report)), ref.source, ref.owner);
         return Number(this.#db.prepare("SELECT id FROM research WHERE topic=?").get(subject)?.id);
     }
     // The browser can select an existing report, but cannot choose the worker's input.
@@ -180,9 +182,11 @@ export class Catalog {
         return row && reportSchema.parse(JSON.parse(String(row.report)));
     }
     forgetResearchSource(channel: string, id: string) {
+        this.sessions.forget(reference(channel, id));
         this.#db.prepare("DELETE FROM research WHERE source=?").run(reference(channel, id));
     }
     forgetResearchAccount(account: string) {
+        this.sessions.forgetOwner(reference(account));
         this.#db.prepare("DELETE FROM research WHERE requester=?").run(reference(account));
     }
 

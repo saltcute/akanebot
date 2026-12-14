@@ -48,7 +48,15 @@ async function main() {
     try {
         switch (command) {
             case "serve": {
-                const server = serveLearning(LEARNING_SOCKET, catalog, clock, runWorker, discoverWorker, research, executeProgram);
+                const server = serveLearning(
+                    LEARNING_SOCKET,
+                    catalog,
+                    clock,
+                    (c, s, live) => runWorker(c, s, undefined, live),
+                    discoverWorker,
+                    research,
+                    executeProgram,
+                );
                 await new Promise<void>((resolve, reject) => {
                     server.once("error", reject);
                     server.once("listening", () => console.log("Ready for operator requests and one self-initiated job per UTC day."));

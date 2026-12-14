@@ -8,8 +8,9 @@ import { checkLookup } from "./lookup.ts";
 import { validateDiscovery } from "./provider.ts";
 import { type Proposal, proposalSchema } from "./recipe.ts";
 import { type Program, programInput, programOutput, publicTopicSchema, type Report, reportSchema } from "./research.ts";
+import type { LiveJob, SessionKey } from "./sessions.ts";
 
-export type Train = (clock: Clock, signal: AbortSignal) => Promise<Proposal>;
+export type Train = (clock: Clock, signal: AbortSignal, live?: LiveJob) => Promise<Proposal>;
 export type JobOrigin = "operator" | "automatic";
 export const LEARNING_SOCKET = "data/learn.sock";
 const jobInfo = z.strictObject({ kind: z.enum(["discovery", "training", "research", "program"]), startedAt: z.number().int() });
@@ -42,14 +43,20 @@ export async function invokeProgram(id: number, input: string, signal: AbortSign
     return programOutput.parse(await callWorker("/program", signal, socketPath, "operator", JSON.stringify(payload)));
 }
 
-export function researchTopic(topic: string, signal: AbortSignal, socketPath = LEARNING_SOCKET, origin: JobOrigin = "automatic") {
-    return callWorker("/research", signal, socketPath, origin, publicTopicSchema.parse(topic)).then((value) => reportSchema.parse(value));
+export function researchTopic(
+    topic: string,
+    signal: AbortSignal,
+    socketPath = LEARNING_SOCKET,
+    origin: JobOrigin = "automatic",
+    session?: SessionKey,
+) {
+    return callWorker("/research", signal, socketPath, origin, publicTopicSchema.parse(topic), session).then((value) => reportSchema.parse(value));
 }
-export function practice(signal: AbortSignal, socketPath = LEARNING_SOCKET, origin: JobOrigin = "automatic") {
-    return callWorker("/scene", signal, socketPath, origin).then((value) => proposalSchema.parse(value));
+export function practice(signal: AbortSignal, socketPath = LEARNING_SOCKET, origin: JobOrigin = "automatic", session?: SessionKey) {
+    return callWorker("/scene", signal, socketPath, origin, undefined, session).then((value) => proposalSchema.parse(value));
 }
-export function discover(signal: AbortSignal, socketPath = LEARNING_SOCKET, origin: JobOrigin = "automatic") {
-    return callWorker("/discover", signal, socketPath, origin).then(validateDiscovery);
+export function discover(signal: AbortSignal, socketPath = LEARNING_SOCKET, origin: JobOrigin = "automatic", session?: SessionKey) {
+    return callWorker("/discover", signal, socketPath, origin, undefined, session).then(validateDiscovery);
 }
 function callWorker(
     path: "/status" | "/scene" | "/discover" | "/research" | "/program",
@@ -57,10 +64,17 @@ function callWorker(
     socketPath: string,
     origin: JobOrigin = "automatic",
     topic?: string,
+    session?: SessionKey,
 ) {
     return new Promise<unknown>((resolve, reject) => {
         const req = request(
-            { socketPath, method: path === "/status" ? "GET" : "POST", path, signal, headers: { "x-learning-origin": origin } },
+            {
+                socketPath,
+                method: path === "/status" ? "GET" : "POST",
+                path,
+                signal,
+                headers: { "x-learning-origin": origin, ...(session ? { "x-learning-session": `${session.id}.${session.run}` } : {}) },
+            },
             (response) => {
                 let data = "";
                 response.setEncoding("utf8");
@@ -89,8 +103,8 @@ export function serveLearning(
     catalog: Catalog,
     clock: Clock,
     train: Train,
-    discoverJob?: (clock: Clock, signal: AbortSignal) => Promise<Discovery>,
-    researchJob?: (clock: Clock, signal: AbortSignal, brief: string) => Promise<Report>,
+    discoverJob?: (clock: Clock, signal: AbortSignal, live?: LiveJob) => Promise<Discovery>,
+    researchJob?: (clock: Clock, signal: AbortSignal, brief: string, live?: LiveJob) => Promise<Report>,
     execute?: (clock: Clock, signal: AbortSignal, program: Program, input: string) => Promise<string>,
 ) {
     const startedAt = clock.now();
@@ -169,6 +183,21 @@ export function serveLearning(
                 res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(output));
                 return;
             }
+            let live: LiveJob | undefined;
+            const key = req.headers["x-learning-session"];
+            if (key !== undefined) {
+                if (typeof key !== "string" || !/^\d+\.\d+$/.test(key)) throw new Error("Invalid session");
+                const [id, run] = key.split(".");
+                const ref = { id: Number(id), run: Number(run) };
+                const session = catalog.sessions.queued(ref);
+                if (
+                    !session ||
+                    session.skill !== (topic ? "public_lookup" : req.url === "/discover" ? "image_source" : "anime_scene") ||
+                    (topic && session.topic !== topic)
+                )
+                    throw new Error("Stale session");
+                live = catalog.sessions.connect(ref);
+            }
             if (!operator && !catalog.reservePractice()) {
                 res.writeHead(429).end();
                 return;
@@ -181,11 +210,12 @@ export function serveLearning(
                               clock,
                               job.signal,
                               `Learn the reusable skill: ${topic}. Build and test a local program or a public information lookup. Do not look up specific people or perform external actions on anyone's behalf.`,
+                              live,
                           ),
                       )
                     : req.url === "/discover" && discoverJob
-                      ? validateDiscovery(await discoverJob(clock, job.signal))
-                      : proposalSchema.parse(await train(clock, job.signal));
+                      ? validateDiscovery(await discoverJob(clock, job.signal, live))
+                      : proposalSchema.parse(await train(clock, job.signal, live));
             job.signal.throwIfAborted();
             last = { ...current, finishedAt: clock.now(), result: "completed" };
             res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(proposal));

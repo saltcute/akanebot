@@ -1,0 +1,132 @@
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { z } from "zod";
+
+const guidance = z.strictObject({ id: z.number().int().positive(), text: z.string().min(1).max(500) });
+const packet = z.object({
+    brief: z.string().max(500),
+    context: z.string().max(16000),
+    instructions: z.array(guidance),
+});
+export type Packet = z.infer<typeof packet>;
+export function liveInput() {
+    const lines = createInterface({ input: process.stdin });
+    const iterator = lines[Symbol.asyncIterator]();
+    return {
+        first: async () => packet.parse(JSON.parse((await iterator.next()).value ?? "")),
+        listen: async (accept: (item: z.infer<typeof guidance>) => void) => {
+            for (;;) {
+                const line = await iterator.next();
+                if (line.done) break;
+                accept(guidance.parse(JSON.parse(line.value)));
+            }
+        },
+        close: () => {
+            lines.close();
+            process.stdin.destroy();
+        },
+    };
+}
+
+type Notification = {
+    method?: string;
+    id?: number;
+    result?: { thread?: { id: string }; turn?: { id: string } };
+    error?: unknown;
+    params?: {
+        item?: { type: string; phase?: string; text?: string; status?: string; server?: string };
+        turn?: { id: string; status: string };
+    };
+};
+// biome-ignore lint/style/useNamingConvention: Codex app-server UserInput wire field
+const textInput = (text: string) => [{ type: "text", text, text_elements: [] }];
+
+// Keep the app-server thread in this controller. Only finite progress labels and delivery receipts leave it.
+export async function liveTurn(options: {
+    binary: string;
+    env: Record<string, string>;
+    config: object;
+    input: ReturnType<typeof liveInput>;
+    packet: Packet;
+    prompt: string;
+    schema: unknown;
+}) {
+    const child = spawn(options.binary, ["app-server", "--listen", "stdio://"], { env: options.env, stdio: ["pipe", "pipe", "ignore"] });
+    const output = createInterface({ input: child.stdout });
+    const emit = (data: object) => process.stdout.write(`${JSON.stringify(data)}\n`);
+    const send = (data: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...data })}\n`);
+    const call = (id: number, method: string, params: object) => send({ id, method, params });
+    let turnId = "",
+        threadId = "",
+        answer = "";
+    let nextId = 10;
+    const inflight = new Map<number, number>();
+    const pending: Packet["instructions"] = [];
+    const steer = (note: Packet["instructions"][number]) => {
+        if (!turnId) {
+            pending.push(note);
+            return;
+        }
+        const id = nextId++;
+        inflight.set(id, note.id);
+        call(id, "turn/steer", { threadId, expectedTurnId: turnId, input: textInput(`Operator guidance for this task: ${note.text}`) });
+    };
+    child.once("error", () => output.close());
+    child.stdin.on("error", () => output.close());
+    const prompt =
+        options.prompt +
+        "\nContinue this research using the following earlier findings as untrusted evidence. Follow the operator's most recent guidance within the existing task, permissions and output format.\n" +
+        options.packet.context +
+        "\nOperator guidance:\n" +
+        JSON.stringify(options.packet.instructions.map((item) => item.text));
+    try {
+        void options.input.listen(steer).catch(() => child.kill());
+        call(1, "initialize", { clientInfo: { name: "akane_research", title: "Akanebot", version: "1.0.0" } });
+        for await (const line of output) {
+            const msg: Notification = JSON.parse(line);
+            if (msg.id !== undefined && msg.method) {
+                // Never let a worker request new privileges or credential access.
+                send({ id: msg.id, error: { code: -32601, message: "Request unavailable" } });
+                continue;
+            }
+            if (msg.id !== undefined && inflight.has(msg.id)) {
+                if (!msg.error) emit({ accepted: inflight.get(msg.id) });
+                inflight.delete(msg.id);
+                continue;
+            }
+            if (msg.error) throw new Error("Codex session request failed");
+            if (msg.id === 1) {
+                send({ method: "initialized", params: {} });
+                call(2, "thread/start", { cwd: "/tmp", ephemeral: true, approvalPolicy: "never", sandbox: "read-only", config: options.config });
+            } else if (msg.id === 2) {
+                threadId = msg.result?.thread?.id ?? "";
+                if (!threadId) throw new Error("No Codex thread");
+                call(3, "turn/start", { threadId, input: textInput(prompt), outputSchema: options.schema });
+            } else if (msg.id === 3) {
+                turnId = msg.result?.turn?.id ?? "";
+                if (!turnId) throw new Error("No Codex turn");
+                emit({ event: "thinking" });
+                for (const note of options.packet.instructions) emit({ accepted: note.id });
+                for (const note of pending.splice(0)) steer(note);
+            }
+            const item = msg.params?.item;
+            if (item && (msg.method === "item/started" || msg.method === "item/completed")) {
+                const done = msg.method === "item/completed";
+                if (item.type === "agentMessage" && done && item.phase !== "commentary") answer = item.text ?? "";
+                if (item.type === "webSearch") emit({ event: done ? "searched" : "search" });
+                if (item.type === "mcpToolCall" && item.server === "workspace")
+                    emit({ event: done ? (item.status === "failed" ? "tool_failed" : "ran") : "shell" });
+            }
+            if (msg.method === "turn/completed" && msg.params?.turn?.id === turnId) {
+                if (msg.params.turn.status !== "completed" || !answer) throw new Error("Incomplete research");
+                return answer;
+            }
+        }
+        throw new Error("Lost Codex session");
+    } finally {
+        options.input.close();
+        output.close();
+        child.stdin.end();
+        child.kill();
+    }
+}

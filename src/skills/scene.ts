@@ -8,19 +8,20 @@ import type { JobOrigin } from "./practice.ts";
 import type { Upload } from "./provider.ts";
 import type { Proposal, Scene } from "./recipe.ts";
 import type { Report } from "./research.ts";
+import type { SessionKey } from "./sessions.ts";
 
 export type SourceLearning = {
     operators: readonly string[];
     catalog: Catalog;
     review?: {
-        discover?: (signal: AbortSignal, origin?: JobOrigin) => Promise<Discovery>;
-        research?: (topic: string, signal: AbortSignal, origin?: JobOrigin) => Promise<Report>;
+        discover?: (signal: AbortSignal, origin?: JobOrigin, session?: SessionKey) => Promise<Discovery>;
+        research?: (topic: string, signal: AbortSignal, origin?: JobOrigin, session?: SessionKey) => Promise<Report>;
         install: boolean;
         lookup?: PublicLookup;
         program?: (id: number, input: string, signal: AbortSignal) => Promise<string>;
         upload?: Upload;
     };
-    practice?: (signal: AbortSignal, origin?: JobOrigin) => Promise<Proposal>;
+    practice?: (signal: AbortSignal, origin?: JobOrigin, session?: SessionKey) => Promise<Proposal>;
     match?: SceneMatcher;
 };
 export type SceneMatcher = (image: InlineImage, crop: boolean, signal: AbortSignal) => Promise<Scene[]>;

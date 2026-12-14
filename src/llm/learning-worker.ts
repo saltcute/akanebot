@@ -7,6 +7,7 @@ import { z } from "zod";
 import { discoveryPrompt, discoverySchema } from "../skills/discovery.ts";
 import { improvementPrompt, prompt, proposalSchema } from "../skills/recipe.ts";
 import { programInput, programOutput, programSchema, researchPrompt, workerReportSchema } from "../skills/research.ts";
+import { liveInput, liveTurn } from "./live-codex.ts";
 import { shell, startGateway } from "./workspace.ts";
 
 // Codex refuses to create its helper aliases under the system temporary directory.
@@ -99,34 +100,31 @@ git --version && npm --version`);
         const setup = await shell("python3 -m venv /work/venv");
         if (setup.exitCode !== 0) throw new Error("Could not prepare the workspace");
         const research = action === "research";
-        const client = new Codex({
-            codexPathOverride: binary,
-            env,
-            config: {
-                forced_login_method: "chatgpt",
-                mcp_servers: {
-                    workspace: {
-                        command: "/usr/local/bin/node",
-                        args: ["/app/llm/workspace-mcp.ts"],
-                        enabled_tools: ["shell"],
-                        required: true,
-                        default_tools_approval_mode: "approve",
-                        tool_timeout_sec: 200,
-                    },
-                },
-                features: {
-                    shell_tool: false,
-                    unified_exec: false,
-                    apps: false,
-                    plugins: false,
-                    hooks: false,
-                    multi_agent: false,
-                    browser_use: false,
-                    computer_use: false,
-                    image_generation: false,
+        const config = {
+            forced_login_method: "chatgpt",
+            mcp_servers: {
+                workspace: {
+                    command: "/usr/local/bin/node",
+                    args: ["/app/llm/workspace-mcp.ts"],
+                    enabled_tools: ["shell"],
+                    required: true,
+                    default_tools_approval_mode: "approve",
+                    tool_timeout_sec: 200,
                 },
             },
-        });
+            features: {
+                shell_tool: false,
+                unified_exec: false,
+                apps: false,
+                plugins: false,
+                hooks: false,
+                multi_agent: false,
+                browser_use: false,
+                computer_use: false,
+                image_generation: false,
+            },
+        };
+        const client = new Codex({ codexPathOverride: binary, env, config });
         const thread = client.startThread({
             workingDirectory: "/tmp",
             skipGitRepoCheck: true,
@@ -143,17 +141,31 @@ git --version && npm --version`);
             return;
         }
         const schema = action === "discover" ? discoverySchema : research ? workerReportSchema : proposalSchema;
+        const stream = process.argv[3] === "live" ? liveInput() : undefined;
+        const packet = await stream?.first();
         const input =
             action === "discover"
                 ? discoveryPrompt
                 : research
-                  ? researchPrompt(readFileSync(0, "utf8"))
+                  ? researchPrompt(packet?.brief ?? readFileSync(0, "utf8"))
                   : action === "improve"
                     ? improvementPrompt(JSON.parse(readFileSync(0, "utf8")))
                     : prompt;
-        const result = await thread.run(access + input, { outputSchema: z.toJSONSchema(schema) });
-        if (result.finalResponse.length > (research ? 56000 : action === "discover" ? 16000 : 4096)) throw new Error("Oversize");
-        const proposal = schema.parse(JSON.parse(result.finalResponse));
+        const outputSchema = z.toJSONSchema(schema);
+        const answer =
+            packet && stream
+                ? await liveTurn({
+                      binary,
+                      env,
+                      config: { ...config, web_search: research || action === "discover" ? "live" : "disabled" },
+                      prompt: access + input,
+                      schema: outputSchema,
+                      input: stream,
+                      packet,
+                  })
+                : (await thread.run(access + input, { outputSchema })).finalResponse;
+        if (answer.length > (research ? 56000 : action === "discover" ? 16000 : 4096)) throw new Error("Oversize");
+        const proposal = schema.parse(JSON.parse(answer));
         console.log(JSON.stringify(proposal));
     } finally {
         close?.();

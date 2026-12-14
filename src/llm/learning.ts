@@ -3,11 +3,13 @@ import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } f
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import type { Clock } from "../lib/clock.ts";
 import { validateDiscovery } from "../skills/provider.ts";
 import { type Correction, type Proposal, proposalSchema } from "../skills/recipe.ts";
 import { briefSchema, type Program, programInput, programOutput, type Report, reportSchema, workerReportSchema } from "../skills/research.ts";
+import type { LiveJob } from "../skills/sessions.ts";
 
 const image = "akanebot-learning:1";
 const workspaceImage = "akanebot-workspace:1";
@@ -33,7 +35,8 @@ export function buildWorker() {
         mkdirSync(join(app, "skills"));
         mkdirSync(join(app, "links"));
         copyFileSync(join(import.meta.dirname, "../links/address.ts"), join(app, "links/address.ts"));
-        for (const file of ["workspace.ts", "workspace-mcp.ts"]) copyFileSync(join(import.meta.dirname, file), join(app, "llm", file));
+        for (const file of ["workspace.ts", "workspace-mcp.ts", "live-codex.ts"])
+            copyFileSync(join(import.meta.dirname, file), join(app, "llm", file));
         copyFileSync(join(import.meta.dirname, "learning-worker.ts"), join(app, "llm/learning-worker.ts"));
         copyFileSync(join(import.meta.dirname, "../skills/recipe.ts"), join(app, "skills/recipe.ts"));
         copyFileSync(join(import.meta.dirname, "../skills/research.ts"), join(app, "skills/research.ts"));
@@ -96,12 +99,13 @@ export function account(action: "login" | "status" | "verify") {
     execFileSync("docker", workerArgs(action), { stdio: "inherit" });
 }
 
-export async function runWorker(clock: Clock, signal: AbortSignal, correction?: Correction): Promise<Proposal> {
-    return proposalSchema.parse(await runJob(clock, signal, correction ? "improve" : "scene", correction && JSON.stringify(correction)));
+export async function runWorker(clock: Clock, signal: AbortSignal, correction?: Correction, live?: LiveJob): Promise<Proposal> {
+    return proposalSchema.parse(await runJob(clock, signal, correction ? "improve" : "scene", correction && JSON.stringify(correction), live));
 }
 
-export async function research(clock: Clock, signal: AbortSignal, brief: string) {
-    const draft = workerReportSchema.parse(await runJob(clock, signal, "research", briefSchema.parse(brief)));
+export async function research(clock: Clock, signal: AbortSignal, brief: string, live?: LiveJob) {
+    const draft = workerReportSchema.parse(await runJob(clock, signal, "research", briefSchema.parse(brief), live));
+    if (draft.program) live?.event("testing");
     return testProgram(draft, signal, (program, input) => executeProgram(clock, signal, program, input));
 }
 
@@ -126,8 +130,8 @@ export async function executeProgram(clock: Clock, signal: AbortSignal, program:
     return programOutput.parse(await runJob(clock, signal, "execute", JSON.stringify({ program, input: programInput.parse(input) })));
 }
 
-export async function discoverWorker(clock: Clock, signal: AbortSignal) {
-    return validateDiscovery(await runJob(clock, signal, "discover"));
+export async function discoverWorker(clock: Clock, signal: AbortSignal, live?: LiveJob) {
+    return validateDiscovery(await runJob(clock, signal, "discover", undefined, live));
 }
 
 export function workspaceArgs(network: string) {
@@ -193,14 +197,60 @@ export async function checkWorkspace(clock: Clock) {
     return runJob(clock, new AbortController().signal, "check");
 }
 
-async function runJob(clock: Clock, signal: AbortSignal, action: Task, brief?: string): Promise<unknown> {
+async function runJob(clock: Clock, signal: AbortSignal, action: Task, brief?: string, live?: LiveJob): Promise<unknown> {
     signal.throwIfAborted();
     const deadline = new AbortController();
     const stop = clock.setTimer(600_000, () => deadline.abort());
     const combined = AbortSignal.any([signal, deadline.signal]);
     try {
         return await withWorkspace(combined, action === "check", async (networks) => {
-            const job = docker("docker", workerArgs(action, networks), { signal: combined, maxBuffer: 256_000 });
+            const args = workerArgs(action, networks);
+            if (live) {
+                if (!args.includes("--interactive")) args.splice(1, 0, "--interactive");
+                args.push("live");
+            }
+            const job = docker("docker", args, { signal: combined, maxBuffer: 256_000 });
+            if (live) {
+                const { stdin, stdout: stream } = job.child;
+                if (!stream || !stdin) throw new Error("Missing worker streams");
+                const lines = createInterface({ input: stream });
+                lines.on("line", (line) => {
+                    try {
+                        const packet = JSON.parse(line);
+                        if (Number.isSafeInteger(packet.accepted)) live.accepted(packet.accepted);
+                        if (packet.event) live.event(packet.event);
+                    } catch {
+                        deadline.abort();
+                    }
+                });
+                const instructions = live.pending();
+                const sent = new Set(instructions.map((item) => item.id));
+                stdin.on("error", () => {});
+                stdin.write(`${JSON.stringify({ brief: brief ?? "", context: live.context, instructions })}\n`);
+                let cancel = () => {};
+                const poll = () => {
+                    try {
+                        for (const item of live.pending())
+                            if (!sent.has(item.id)) {
+                                sent.add(item.id);
+                                stdin.write(`${JSON.stringify(item)}\n`);
+                            }
+                        cancel = clock.setTimer(350, poll);
+                    } catch {
+                        deadline.abort();
+                    }
+                };
+                poll();
+                try {
+                    const { stdout } = await job;
+                    combined.throwIfAborted();
+                    return JSON.parse(stdout.trimEnd().split("\n").at(-1) ?? "");
+                } finally {
+                    cancel();
+                    lines.close();
+                    stdin.end();
+                }
+            }
             if (brief !== undefined) {
                 job.child.stdin?.on("error", () => deadline.abort());
                 job.child.stdin?.end(brief);

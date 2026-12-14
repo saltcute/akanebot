@@ -1,0 +1,205 @@
+import { createHash } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
+import type { Clock } from "../lib/clock.ts";
+import { publicTopicSchema } from "./research.ts";
+
+export function reference(...ids: string[]) {
+    return createHash("sha256").update(JSON.stringify(ids)).digest("hex");
+}
+export const guidanceSchema = z
+    .string()
+    .trim()
+    .min(2)
+    .max(500)
+    .refine(
+        (text) =>
+            !/[\p{Cc}\p{Cf}]|https?:|www\.|@|\d{6}|[a-z\d_-]{32}|\b(?:token|password|secret|api[ _-]?key|credential|bearer|cookie)s?\b/iu.test(text),
+    );
+export const skillKinds = z.enum(["public_lookup", "image_source", "anime_scene"]);
+export type SkillKind = z.infer<typeof skillKinds>;
+export const controlSchema = z.enum(["guide", "remember", "resume", "stop", "status"]);
+export type Control = z.infer<typeof controlSchema>;
+export const progressSchema = z.enum(["thinking", "search", "searched", "shell", "ran", "tool_failed", "testing"]);
+export type Progress = z.infer<typeof progressSchema>;
+export type SessionKey = { id: number; run: number };
+export type Phase = "queued" | "running" | "completed" | "failed" | "stopped" | "interrupted";
+export const activePhase = (state: Phase) => state === "queued" || state === "running";
+export type Origin = { room: string; owner: string; source: string };
+export function origin(channel: string, account: string, id: string): Origin {
+    return { room: reference(channel), owner: reference(account), source: reference(channel, id) };
+}
+type Entry = {
+    seq: number;
+    run: number;
+    at: number;
+    kind: Phase | Progress | "guide" | "remember" | "resume" | "accepted" | "status";
+    text: string;
+    source?: string;
+    delivered?: boolean;
+};
+export type Session = SessionKey & Origin & { topic: string; skill: SkillKind; state: Phase; updated: number; entries: Entry[]; checkpoint: string };
+export type LiveJob = {
+    context: string;
+    pending: () => { id: number; text: string }[];
+    accepted: (id: number) => void;
+    event: (event: Progress) => void;
+};
+export function publicSession(session: Session) {
+    const { id, run, topic, skill, state, updated, entries } = session;
+    return { id, run, topic, skill, state, updated, entries: entries.slice(-100).map(({ source: _, ...entry }) => entry) };
+}
+
+export class SessionStore {
+    #db: DatabaseSync;
+    #clock: Clock;
+    constructor(db: DatabaseSync, clock: Clock) {
+        this.#db = db;
+        this.#clock = clock;
+        db.exec(`CREATE TABLE IF NOT EXISTS learningSessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,room TEXT NOT NULL,owner TEXT NOT NULL,topic TEXT NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL
+        ); CREATE INDEX IF NOT EXISTS learningOwner ON learningSessions(room,owner,updated);`);
+    }
+    get(id: number): Session | undefined {
+        const row = this.#db.prepare("SELECT body FROM learningSessions WHERE id=?").get(id);
+        return row ? JSON.parse(String(row.body)) : undefined;
+    }
+    list(scope?: Pick<Origin, "room" | "owner">): Session[] {
+        const rows = scope
+            ? this.#db
+                  .prepare("SELECT body FROM learningSessions WHERE room=? AND owner=? ORDER BY updated DESC,id DESC LIMIT 12")
+                  .all(scope.room, scope.owner)
+            : this.#db.prepare("SELECT body FROM learningSessions ORDER BY updated DESC,id DESC LIMIT 40").all();
+        return rows.map((row) => JSON.parse(String(row.body)));
+    }
+    // The worker and bot can both append events. Serialize the short read/modify/write transaction.
+    #edit(key: SessionKey, change: (s: Session) => void) {
+        this.#db.exec("BEGIN IMMEDIATE");
+        try {
+            const s = this.get(key.id);
+            if (!s || s.run !== key.run) {
+                this.#db.exec("ROLLBACK");
+                return;
+            }
+            change(s);
+            s.updated = this.#clock.now();
+            this.#db.prepare("UPDATE learningSessions SET updated=?,body=? WHERE id=?").run(s.updated, JSON.stringify(s), key.id);
+            this.#db.exec("COMMIT");
+            return s;
+        } catch (error) {
+            this.#db.exec("ROLLBACK");
+            throw error;
+        }
+    }
+    #append(s: Session, kind: Entry["kind"], text = "", source?: string) {
+        const seq = (s.entries.at(-1)?.seq ?? 0) + 1;
+        s.entries.push({ seq, run: s.run, at: this.#clock.now(), kind, text, ...(source ? { source } : {}) });
+        // Retain guidance even if the worker executes many commands.
+        if (s.entries.length > 200) {
+            const index = s.entries.findIndex((e) => !["guide", "remember", "resume"].includes(e.kind));
+            if (index >= 0) s.entries.splice(index, 1);
+        }
+    }
+    create(ref: Origin, skill: SkillKind, topic: string, checkpoint = "") {
+        const s: Session = {
+            ...ref,
+            skill,
+            topic: publicTopicSchema.parse(topic),
+            state: checkpoint ? "completed" : "queued",
+            run: 1,
+            id: 0,
+            updated: this.#clock.now(),
+            entries: [],
+            checkpoint,
+        };
+        const saved = this.list(ref).find((item) => item.topic === topic && item.skill === skill);
+        this.#append(s, s.state, checkpoint);
+        for (const e of saved?.entries.filter((item) => item.kind === "remember").slice(-10) ?? []) this.#append(s, "remember", e.text, e.source);
+        // Use SQLite's own row ID to avoid using user input as an identifier.
+        this.#db.exec("BEGIN IMMEDIATE");
+        try {
+            s.id = Number(
+                this.#db
+                    .prepare("INSERT INTO learningSessions(room,owner,topic,updated,body) VALUES(?,?,?,?,?)")
+                    .run(s.room, s.owner, s.topic, s.updated, "{}").lastInsertRowid,
+            );
+            this.#db.prepare("UPDATE learningSessions SET body=? WHERE id=?").run(JSON.stringify(s), s.id);
+            this.#db.exec("COMMIT");
+            return s;
+        } catch (e) {
+            this.#db.exec("ROLLBACK");
+            throw e;
+        }
+    }
+    add(key: SessionKey, kind: "guide" | "remember" | "resume" | "status", text: string, source?: string) {
+        return this.#edit(key, (s) => {
+            if (kind === "resume") {
+                if (activePhase(s.state)) throw new Error("Already active");
+                s.run++;
+                s.state = "queued";
+            }
+            this.#append(s, kind, text ? guidanceSchema.parse(text) : "", source);
+        });
+    }
+    finish(key: SessionKey, state: Exclude<Phase, "queued" | "running">, summary = "") {
+        return this.#edit(key, (s) => {
+            if (!activePhase(s.state)) return;
+            s.state = state;
+            if (summary) s.checkpoint = summary.slice(0, 1800);
+            this.#append(s, state, summary.slice(0, 1800));
+        });
+    }
+    recover() {
+        for (const row of this.#db.prepare("SELECT id FROM learningSessions").all()) {
+            const s = this.get(Number(row.id));
+            if (s && activePhase(s.state)) this.finish(s, "interrupted");
+        }
+    }
+    forget(source: string) {
+        for (const row of this.#db.prepare("SELECT id,body FROM learningSessions WHERE instr(body,?)>0").all(source)) {
+            const s: Session = JSON.parse(String(row.body));
+            if (s.source === source || s.entries.some((e) => e.source === source)) {
+                this.#db.prepare("DELETE FROM learningSessions WHERE id=?").run(s.id);
+                this.#db.prepare("DELETE FROM research WHERE source=?").run(s.source);
+            }
+        }
+    }
+    forgetOwner(owner: string) {
+        this.#db.prepare("DELETE FROM learningSessions WHERE owner=?").run(owner);
+    }
+    queued(key: SessionKey) {
+        const s = this.get(key.id);
+        return s && s.run === key.run && activePhase(s.state) ? s : undefined;
+    }
+    connect(key: SessionKey): LiveJob {
+        const s = this.#edit(key, (row) => {
+            if (row.state !== "queued") throw new Error("Inactive");
+            row.state = "running";
+            this.#append(row, "running");
+        });
+        if (!s) throw new Error("Missing session");
+        const context = JSON.stringify({
+            previousFindings: s.checkpoint,
+            previousGuidance: s.entries
+                .filter((e) => e.run < s.run && e.text && ["guide", "remember", "resume"].includes(e.kind))
+                .slice(-16)
+                .map((e) => e.text),
+        });
+        return {
+            context,
+            pending: () =>
+                this.queued(key)
+                    ?.entries.filter((e) => e.run === key.run && !e.delivered && e.text && ["guide", "remember", "resume"].includes(e.kind))
+                    .map((e) => ({ id: e.seq, text: e.text })) ?? [],
+            accepted: (id) =>
+                this.#edit(key, (row) => {
+                    const e = row.entries.find((item) => item.seq === id && item.run === key.run);
+                    if (e && activePhase(row.state)) e.delivered = true;
+                }),
+            event: (event) =>
+                this.#edit(key, (row) => {
+                    if (activePhase(row.state)) this.#append(row, progressSchema.parse(event));
+                }),
+        };
+    }
+}
