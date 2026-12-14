@@ -3,7 +3,7 @@ import { NoSearch, type SearchBackend } from "../llm/search.ts";
 import { checkpoints } from "../skills/checkpoints.ts";
 import type { WorkerStatus } from "../skills/practice.ts";
 import type { SourceLearning } from "../skills/scene.ts";
-import { activePhase, type Session } from "../skills/sessions.ts";
+import { activePhase, lastUse, RECENT_USE_MS, type Session, type UseOutcome } from "../skills/sessions.ts";
 
 type Access = {
     search: SearchBackend | undefined;
@@ -18,6 +18,18 @@ type Access = {
     sessions?: readonly Session[];
     /** Whoever she's answering can have her use what she learned. True for operators, and for anyone when skills are open to all. */
     usesSkills?: boolean;
+    now?: number;
+};
+
+/** How her last use of a program went, in fixed words. Its reason and output are untrusted and stay with the evidence. */
+const USED: Record<UseOutcome, string> = {
+    found: "it found what was asked",
+    empty: "it found nothing",
+    invalid: "it couldn't use what it was given",
+    unavailable: "the site it reads refused or wasn't answering",
+    error: "it broke",
+    crashed: "it never reported back",
+    timeout: "it ran out of time",
 };
 
 /** What a link shows her, for the reply and for deciding whether something is a new ability. */
@@ -29,7 +41,14 @@ export function linkAbility(links: LinkOpener | undefined): string | undefined {
     return undefined;
 }
 
-function sessionLine(s: Session, learning: SourceLearning) {
+function sessionLine(s: Session, learning: SourceLearning, now: number | undefined) {
+    const use = now === undefined ? undefined : lastUse(s, now - RECENT_USE_MS);
+    const used =
+        use?.outcome && now !== undefined ? `. When you last used it, ${Math.floor((now - use.at) / 60_000)} min ago, ${USED[use.outcome]}` : "";
+    return `${workLine(s, learning)}${used}`;
+}
+
+function workLine(s: Session, learning: SourceLearning) {
     if (activePhase(s.state)) {
         const step = s.entries.findLast((e) => e.run === s.run && (e.kind === "testing" || checkpoints.some((c) => c === e.kind)));
         return `${s.topic}: ${s.state === "queued" ? "waiting for the sandbox" : "in progress"}${step ? `, latest step ${step.kind}` : ", nothing to report yet"}`;
@@ -116,11 +135,11 @@ export async function capabilities(access: Access) {
             state.push(
                 "For something only a change to how you yourself work would allow, you can write that change to your own code for the operator to review. It never takes effect until they apply it and restart you.",
             );
-        const work = (access.sessions ?? []).slice(0, 4).map((s) => sessionLine(s, learning));
+        const work = (access.sessions ?? []).slice(0, 4).map((s) => sessionLine(s, learning, access.now));
         if (work.length) {
             blocks.push(`<learning_now>\n${work.map((line) => `- ${line}`).join("\n")}\n</learning_now>`);
             state.push(
-                "<learning_now> is the real state of abilities you're working on here. You can't see any more of that work than this. Never say you ran, sent or queued anything, or that it's nearly done, unless it says so.",
+                "<learning_now> is the real state of abilities you're working on here. You can't see any more of that work than this. Never say you ran, sent or queued anything, or that it's nearly done, unless it says so. When a program failed, you know only that it did: don't guess why. Finding out means looking into it.",
             );
         }
         if (searchesLeft && access.privateChat) {

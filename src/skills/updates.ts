@@ -6,7 +6,7 @@ import type { Persona } from "../persona/schema.ts";
 import { type Catalog, evaluate } from "./catalog.ts";
 import { type Checkpoint, checkpoints, finding } from "./checkpoints.ts";
 import { plainResult, type SkillOutput } from "./research.ts";
-import type { Origin, Session, SessionKey } from "./sessions.ts";
+import { lastUse, type Origin, type Session, type SessionKey } from "./sessions.ts";
 
 // learned: the skill is in use. review: it works and waits for approval. blocked: no acceptable method without the operator's help.
 // unverified: it didn't pass its fresh-workspace run.
@@ -73,8 +73,16 @@ export function statusEvidence(s: Session) {
         .filter((e) => e.run === s.run && e.text && (e.kind === "testing" || checkpoints.some((c) => c === e.kind)))
         .map((e) => finding(e.text))
         .filter(Boolean);
-    if (s.state === "completed" && s.checkpoint) return finding(s.checkpoint, 1600);
-    return evidence.filter(Boolean).join(" · ");
+    // How the program did when she last used it, line by line, so one line the filter drops doesn't take the rest with it.
+    const use = lastUse(s, 0);
+    const latest = use?.text
+        .split("\n")
+        .map((line) => finding(line, 400))
+        .filter(Boolean)
+        .join(" ");
+    const used = latest ? `Latest use of the program: ${latest}` : "";
+    if (s.state === "completed" && s.checkpoint) return [finding(s.checkpoint, 1600), used].filter(Boolean).join(" · ");
+    return [...evidence, used].filter(Boolean).join(" · ");
 }
 
 type Notice = { stage: Result; revision?: string; facts: Record<string, unknown> };

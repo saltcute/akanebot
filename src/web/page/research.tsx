@@ -49,6 +49,8 @@ function describe(event: Entry) {
             return "Interrupted by a restart";
         case "failed":
             return "Research failed. Check the worker and resume to try again.";
+        case "used":
+            return `Used in chat · ${event.outcome ?? "unknown"}`;
         default:
             return event.kind;
     }

@@ -272,6 +272,12 @@ describe("Runtime", () => {
             expect(memoryStore.replyCaptures()).toEqual([]);
             expect(trace.ofKind("learning.used")[0]?.detail).toEqual({ skill: id, status: "found", pictures: 0 });
             expect(JSON.stringify(trace.ofKind("learning.used"))).not.toContain("BV1xx411c7mD");
+            const used = catalog.sessions
+                .list()
+                .flatMap((s) => s.entries)
+                .filter((e) => e.kind === "used");
+            expect(used).toMatchObject([{ outcome: "found", text: expect.stringContaining("A video about cats.") }]);
+            expect(used[0]?.text).not.toContain("tracker.example");
             catalog.close();
         });
         it.each(["guest", "wrong format", "unknown", "shadow", "no runner", "revoked"])("doesn't run a skill for %s", async (why) => {
@@ -294,6 +300,55 @@ describe("Runtime", () => {
             expect(calls).toEqual([]);
             if (["guest", "no runner", "revoked", "shadow"].includes(why))
                 expect(gate.calls.at(-1)?.volatile ?? "").not.toContain("learned_abilities");
+            catalog.close();
+        });
+        it("tells her, her reading of the operator's follow-ups and the worker how her last use of a program went", async () => {
+            const contexts: string[] = [];
+            const { adapter, settle, reply, catalog, review, id } = await skilled({
+                gate: {},
+                gates: [choice],
+                intent: (req) => {
+                    const { line } = JSON.parse(req.transcript);
+                    return JSON.stringify(
+                        line.includes("为啥")
+                            ? { request: "status", skill: "none", subject: "", interested: false }
+                            : {
+                                  request: "guide",
+                                  guidance: "Find out why the video lookup fails and fix it",
+                                  skill: "none",
+                                  subject: "",
+                                  interested: true,
+                              },
+                    );
+                },
+            });
+            review.run = async () => {
+                throw new Error("sandbox down");
+            };
+            review.build = async (_task, _signal, _origin, key) => {
+                if (!key) throw new Error("Missing session");
+                contexts.push(catalog.sessions.connect(key).context);
+                return reportFixture;
+            };
+            adapter.say("admin", line);
+            await settle();
+            const session = catalog.skillRecord(id)?.session ?? 0;
+            adapter.say("admin", "@akane 为啥坏了");
+            await settle();
+            const classified = reply.calls.filter((call) => call.schema === intentSchema).at(-1);
+            expect(JSON.parse(classified?.volatile ?? "{}")).toMatchObject({
+                lastDiscussed: session,
+                sessions: [{ id: session, lastUse: { outcome: "crashed", minutesAgo: 0 } }],
+            });
+            // She answers from what happened, and knows not to guess why.
+            const answer = reply.calls.at(-1);
+            expect(answer?.transcript).toContain("Latest use of the program: Input");
+            expect(answer?.transcript).toContain("never reported back");
+            expect(answer?.transcript).toContain("When you last used it, 0 min ago, it never reported back");
+            expect(answer?.volatile).toContain("don't guess why");
+            adapter.say("admin", "@akane 看一下为什么失败");
+            await settle();
+            expect(JSON.parse(contexts[0] ?? "{}").recentUses).toEqual(['Input "BV1xx411c7mD": never reported back: the sandbox couldn\'t run it.']);
             catalog.close();
         });
         it("lets anyone use what she learned when skills are open to all, while only operators can have her learn", async () => {
@@ -380,6 +435,13 @@ describe("Runtime", () => {
             await gatePicked.settle();
             expect(gatePicked.calls).toEqual([[gatePicked.id, "BV1xx411c7mD"]]);
             expect(gatePicked.reply.calls.at(-1)?.transcript).toContain("<learned_abilities>");
+            // Nothing from the chat goes on the work, where a later run would pass it to the worker.
+            expect(
+                gatePicked.catalog.sessions
+                    .list()
+                    .flatMap((s) => s.entries)
+                    .filter((e) => e.kind === "used"),
+            ).toEqual([]);
             gatePicked.catalog.close();
             // Picked by her reading of the request, and a request to learn something new, which goes nowhere.
             const catalog = new Catalog(":memory:", new ManualClock());
@@ -410,6 +472,7 @@ describe("Runtime", () => {
             adapter.say("admin", "@akane 来看这个 BV1xx411c7mD");
             await settle();
             expect(runs).toEqual(["BV1xx411c7mD"]);
+            expect(catalog.sessions.get(session.id)?.entries.filter((e) => e.kind === "used")).toEqual([]);
             intent = { request: "capability", skill: "program", subject: "lewd art search", task: "Search for lewd art." };
             const asked = adapter.say("admin", "@akane 你能不能学会找色图");
             await settle();

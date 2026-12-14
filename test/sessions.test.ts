@@ -116,6 +116,39 @@ it("feeds a new run only its own session's last version, never another operator'
     catalog.close();
 });
 
+it("tells the next run how the operator's uses of the program went, each kept only as long as its line", () => {
+    const clock = new ManualClock();
+    const catalog = new Catalog(":memory:", clock);
+    const scope = origin("room", "cli:admin", "m1");
+    const s = catalog.sessions.create(scope, "program", "artwork search", task);
+    const skill = catalog.storeSkill(s, reportFixture);
+    catalog.sessions.finish(s, "completed", "Findings");
+    const use = (id: string, input: string, account = "cli:admin", channel = "room") =>
+        catalog.noteUse(skill, { channel, messageId: id, account, input, outcome: "crashed" });
+    for (let i = 0; i < 6; i++) use(`u${i}`, `tag ${i}`);
+    use("guest", "guest tag", "cli:guest");
+    catalog.noteUse(skill, { channel: "room", messageId: "u6", account: "cli:admin", input: "白裤袜", outcome: "error", reason: "HTTP 403" });
+    // Only the last few uses, and only the operator's own.
+    const uses = catalog.sessions.get(s.id)?.entries.filter((e) => e.kind === "used") ?? [];
+    expect(uses.map((e) => e.outcome)).toEqual(["crashed", "crashed", "crashed", "crashed", "error"]);
+    expect(JSON.stringify(uses)).not.toMatch(/tag 0|tag 1|guest tag/);
+    // Asking about "it" now means this work.
+    expect(catalog.sessions.focused(origin("room", "cli:admin", "later"))?.id).toBe(s.id);
+    // A deleted line takes its use with it, and nothing else.
+    catalog.forgetResearchSource("room", "u2");
+    expect(JSON.stringify(catalog.sessions.get(s.id)?.entries)).not.toContain("tag 2");
+    expect(catalog.skillRecord(skill)).toBeDefined();
+    const run = catalog.sessions.add(s, "resume", "Check why it fails");
+    if (!run) throw Error();
+    const { recentUses } = JSON.parse(catalog.sessions.connect(run).context);
+    expect(recentUses).toHaveLength(4);
+    expect(recentUses.at(-1)).toBe(
+        'Input "白裤袜": broke: the script exited with a code that isn\'t one of its statuses.\nIts last line of stderr: HTTP 403',
+    );
+    expect(recentUses[0]).toBe('Input "tag 3": never reported back: the sandbox couldn\'t run it.');
+    catalog.close();
+});
+
 it("reads a session from before skills were programs as a program session", () => {
     const dir = mkdtempSync(join(tmpdir(), "legacy-"));
     const path = join(dir, "skills.db");

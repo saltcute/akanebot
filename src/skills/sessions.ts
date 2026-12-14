@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { Clock } from "../lib/clock.ts";
 import { checkpoints, finding } from "./checkpoints.ts";
-import { type SkillTask, taskSchema, topicSchema } from "./research.ts";
+import { plainResult, type SkillStatus, type SkillTask, taskSchema, topicSchema } from "./research.ts";
 
 export function reference(...ids: string[]) {
     return createHash("sha256").update(JSON.stringify(ids)).digest("hex");
@@ -34,14 +34,24 @@ export type Origin = { room: string; owner: string; source: string };
 export function origin(channel: string, account: string, id: string): Origin {
     return { room: reference(channel), owner: reference(account), source: reference(channel, id) };
 }
+/**
+ * How a use of the program a session built went: a skill's own status, or crashed when it never reported back, as when the
+ * sandbox couldn't start, or timeout.
+ */
+export type UseOutcome = SkillStatus | "crashed" | "timeout";
+/** A use this recent is still what "it" means, like the focus on a session. */
+export const RECENT_USE_MS = 30 * 60_000;
+/** How many uses a session keeps. Each goes with the line it ran for. */
+const KEPT_USES = 5;
 type Entry = {
     seq: number;
     run: number;
     at: number;
-    kind: Phase | Progress | "guide" | "remember" | "resume";
+    kind: Phase | Progress | "guide" | "remember" | "resume" | "used";
     text: string;
     source?: string;
     delivered?: boolean;
+    outcome?: UseOutcome;
 };
 export type Session = SessionKey &
     Origin & {
@@ -56,6 +66,35 @@ export type Session = SessionKey &
         checkpoint: string;
         inheritedFrom?: string;
     };
+const OUTCOMES: Record<UseOutcome, string> = {
+    found: "found a result",
+    empty: "found nothing that matches",
+    invalid: "said the input doesn't work",
+    unavailable: "said the site refused or isn't answering",
+    error: "broke: the script exited with a code that isn't one of its statuses",
+    crashed: "never reported back: the sandbox couldn't run it",
+    timeout: "ran out of time",
+};
+/** A use as the worker reads it. Plain facts, then the untrusted reason and output. */
+export function describeUse(use: { input: string; outcome: UseOutcome; reason?: string | undefined; text?: string | undefined }) {
+    const reason = use.reason && plainResult(use.reason, 300);
+    const text = use.text && plainResult(use.text, 400);
+    return [
+        `Input ${JSON.stringify(use.input)}: ${OUTCOMES[use.outcome]}.`,
+        reason && `Its last line of stderr: ${reason}`,
+        text && `It printed: ${text}`,
+    ]
+        .filter(Boolean)
+        .join("\n");
+}
+
+const PHASES: readonly string[] = ["queued", "running", "completed", "failed", "stopped", "interrupted"] satisfies Phase[];
+/** The newest use of the program since the work on it last changed phase, if it was at `since` or later. */
+export function lastUse(s: Pick<Session, "entries">, since: number) {
+    const latest = s.entries.findLast((e) => e.kind === "used" || PHASES.includes(e.kind));
+    return latest?.kind === "used" && latest.at >= since ? latest : undefined;
+}
+
 /** What the worker builds for a session. One from before tasks were stored goes by its label. */
 export function sessionTask(s: Pick<Session, "task" | "example" | "topic">): SkillTask {
     return { task: s.task ?? `Build a reusable ability for: ${s.topic}.`, ...(s.example ? { example: s.example } : {}) };
@@ -208,6 +247,22 @@ export class SessionStore {
             this.#append(s, kind, text ? guidanceSchema.parse(text) : "", source);
         });
     }
+    /**
+     * A use of the program this session built, so later work on it knows how it did. `source` is the line it ran for, and the
+     * use goes when that line does. Only the last few are kept.
+     */
+    used(id: number, outcome: UseOutcome, text: string, source: string) {
+        const s = this.get(id);
+        if (!s) return;
+        return this.#edit(s, (row) => {
+            this.#append(row, "used", text.slice(0, 900), source);
+            const entry = row.entries.at(-1);
+            if (entry) entry.outcome = outcome;
+            const uses = row.entries.filter((e) => e.kind === "used");
+            const dropped = new Set(uses.slice(0, -KEPT_USES));
+            row.entries = row.entries.filter((e) => !dropped.has(e));
+        });
+    }
     finish(key: SessionKey, state: Exclude<Phase, "queued" | "running">, summary = "") {
         return this.#edit(key, (s) => {
             if (!activePhase(s.state)) return;
@@ -226,11 +281,16 @@ export class SessionStore {
         this.#db.prepare("DELETE FROM learningFocus WHERE source=?").run(source);
         for (const row of this.#db.prepare("SELECT id,body FROM learningSessions WHERE instr(body,?)>0").all(source)) {
             const s = decode(row.body);
-            if (s.source === source || s.inheritedFrom === source || s.entries.some((e) => e.source === source)) {
+            if (s.source === source || s.inheritedFrom === source || s.entries.some((e) => e.source === source && e.kind !== "used")) {
                 this.#db.prepare("DELETE FROM learningSessions WHERE id=?").run(s.id);
                 this.#db.prepare("DELETE FROM skills WHERE session=?").run(s.id);
                 this.#db.prepare("DELETE FROM changes WHERE session=?").run(s.id);
+                continue;
             }
+            // A use of the program goes with its line. The program and the work on it stay.
+            const entries = s.entries.filter((e) => e.source !== source);
+            if (entries.length !== s.entries.length)
+                this.#db.prepare("UPDATE learningSessions SET body=? WHERE id=?").run(JSON.stringify({ ...s, entries }), s.id);
         }
     }
     forgetOwner(owner: string) {
@@ -263,6 +323,8 @@ export class SessionStore {
                 .filter((e) => e.run < s.run && e.kind === "remember")
                 .slice(-10)
                 .map((e) => e.text),
+            // "Check why it fails" means nothing to the worker without what happened.
+            recentUses: s.entries.filter((e) => e.run < s.run && e.kind === "used").map((e) => e.text),
         });
         return {
             context,

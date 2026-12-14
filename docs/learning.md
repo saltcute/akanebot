@@ -118,6 +118,10 @@ Name another topic to switch, or reply directly to a visible research update or 
 | “Stop researching Pixiv.” | Cancels the queue entry or interrupts the active worker. |
 | “Try another approach on the Pixiv research.” | Continues with the earlier findings in a fresh workspace. |
 | “Remember to prefer keyword search for this skill.” | Saves a preference for future research on this topic by the same account in this chat. |
+| “为啥坏了” right after a skill failed | Answers from how that run went, without guessing why. |
+| “看一下为什么搜索失败” / “Check why it fails.” | Starts another run on that skill, telling Codex the input, outcome, stderr line and output of your recent uses. |
+
+**Uses of a skill.** When a skill runs for your own line, how it went is noted on the work that built it: the input, whether it found something, found nothing, broke or never reported back, the last line of its diagnostics and the start of what it printed. Up to five are kept, each deleted with the line it ran for, and none from an explicit chat or from anyone else's line. In the chat where the work began, that run becomes what you're talking about for 30 minutes, so "it" means that skill. Akane is told how her last use went and that she can't know why without looking. A question about why is answered from the record, and asking her to look into it or fix it passes the recent uses to Codex with your guidance.
 
 In **Learning → Research conversation**, choose the task and enter a public instruction. **Send guidance** updates the current job. **Remember** also saves the instruction for future work. **Stop** cancels the current run. **Resume research** starts a new run and can take additional direction. These actions never post from the console into a chat.
 

@@ -104,7 +104,16 @@ import type { WorkerStatus } from "./skills/practice.ts";
 import { cropFor, selectScene } from "./skills/recipe.ts";
 import { acceptsInput, plainResult, type SkillOutput, skillOutputSchema } from "./skills/research.ts";
 import { blackBorders, type SourceLearning } from "./skills/scene.ts";
-import { activePhase, type Control, publicSession, reference, type Session, type SessionKey, origin as sessionOrigin } from "./skills/sessions.ts";
+import {
+    activePhase,
+    type Control,
+    publicSession,
+    reference,
+    type Session,
+    type SessionKey,
+    origin as sessionOrigin,
+    type UseOutcome,
+} from "./skills/sessions.ts";
 import { type CheckIn, composeUpdate, type ResearchUpdate, type SkillPicture } from "./skills/updates.ts";
 import { chooseSkill, renderSkillChoices, skillChoiceSchema } from "./skills/use.ts";
 
@@ -1656,7 +1665,7 @@ export class Runtime {
         const usedFor = lesson?.use && newMessages.find((message) => message.messageId === lesson?.id);
         if (lesson?.use && usedFor) {
             if (!skillRun && decision.speak)
-                skillRun = await this.#runSkill(key, lesson.use.skill, lesson.use.input, usedFor, perception, lease.signal);
+                skillRun = await this.#runSkill(key, lesson.use.skill, lesson.use.input, usedFor, perception, lease.signal, features.isExplicit);
             lesson = undefined;
         }
         if (lease.signal.aborted || this.#state.killed || this.#state.isMuted(key)) return;
@@ -1817,6 +1826,7 @@ export class Runtime {
                 newMessages.every((m) => userKey(m) === askerKey),
             sessions: askerKey ? this.#learningHere(key, askerKey) : [],
             usesSkills: !!askerKey && !this.#shadowChannels.has(key) && this.#mayUseSkills(askerKey),
+            now,
         });
         if (lease.signal.aborted) return;
         const situation = [
@@ -2382,10 +2392,13 @@ export class Runtime {
             trace.record("learning.skipped", { channel: key, detail: { reason: "invalid_skill_choice" } });
             return;
         }
-        return this.#runSkill(key, choice.id, choice.input, source, perception, signal);
+        return this.#runSkill(key, choice.id, choice.input, source, perception, signal, features.isExplicit);
     }
 
-    /** Runs one skill for someone's line. The result is discarded if the skill is revoked, or the line edited or deleted, meanwhile. */
+    /**
+     * Runs one skill for someone's line. The result is discarded if the skill is revoked, or the line edited or deleted, meanwhile.
+     * How it went is noted on the work that built it when the line is that work's operator's, unless the chat is explicit.
+     */
     async #runSkill(
         key: string,
         skill: number,
@@ -2393,17 +2406,30 @@ export class Runtime {
         source: ChatMessage,
         perception: ChannelPerception,
         signal: AbortSignal,
+        explicit: boolean,
     ): Promise<{ output?: SkillOutput; pictures: SkillPicture[]; withheld?: Withheld; valid: () => boolean } | undefined> {
         const { learning, trace, clock } = this.#options;
         const run = learning?.review?.run;
         if (!run || !learning) return;
         const fields = { channel: key, messageId: source.messageId };
+        const account = userKey(source);
         const valid = () =>
             !this.#state.killed &&
             !this.#state.isMuted(key) &&
             !!learning.catalog.skill(skill) &&
-            this.#mayUseSkills(userKey(source)) &&
+            this.#mayUseSkills(account) &&
             perception.window().some((message) => message.messageId === source.messageId && !message.edited);
+        const note = (outcome: UseOutcome, output?: SkillOutput) => {
+            if (explicit || !this.#isOperator(account)) return;
+            learning.catalog.noteUse(skill, {
+                ...fields,
+                account,
+                input,
+                outcome,
+                ...(output?.reason ? { reason: output.reason } : {}),
+                ...(output?.text ? { text: output.text } : {}),
+            });
+        };
         const timeout = new AbortController();
         const stop = clock.setTimer(SKILL_TIMEOUT_MS, () => timeout.abort());
         try {
@@ -2414,6 +2440,7 @@ export class Runtime {
                 ...fields,
                 detail: { skill, status: output.status, pictures: pictures.length, ...withheldDetail(withheld) },
             });
+            note(output.status, output);
             // Finding nothing, or being given something it can't use, is an answer. Only a broken skill is the operator's problem.
             if (output.status === "error") this.#alert("skill_failed", { ...fields, skill });
             return { output, pictures, withheld, valid };
@@ -2421,6 +2448,7 @@ export class Runtime {
             if (signal.aborted) return { pictures: [], valid: () => false };
             trace.record("learning.failed", { ...fields, detail: { reason: "skill_failed", skill } });
             this.#alert("skill_failed", { ...fields, skill });
+            if (valid()) note(timeout.signal.aborted ? "timeout" : "crashed");
             return { pictures: [], valid };
         } finally {
             stop();
