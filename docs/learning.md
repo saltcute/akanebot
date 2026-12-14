@@ -90,7 +90,17 @@ The reply role assesses each eligible operator line separately, even when severa
 
 The socket accepts fixed image jobs and short public lookup subjects. For public lookups, the model suggests a generic English phrase such as “steam game prices”. The runtime filters it before it can go to Codex and public web search. Use public topics only. The filter cannot detect every private reference. Editing or removing the source or forgetting the requester drops the saved research draft. Information already sent cannot be recalled.
 
-Learning never grants upload permission or sends a group picture to a search provider. Only approved image connectors and scene recipes are executable. Other research drafts contain untrusted suggestions and possible code for review. They require integration before Akane can actually perform those lookups.
+Learning never grants upload permission or sends a group picture to a search provider. Akane can run approved public lookups, image connectors and scene recipes. The bot never imports or runs generated scripts.
+
+## Approve a public lookup
+
+1. Ask Akane to learn a public lookup, for example “Akane, learn to check GitHub repository statistics.” Refresh **Learning → Capability research** after research finishes. Existing candidates from an older worker can use **Retry research** to request a mapping.
+2. A compatible **candidate** has a **Public lookup** panel. Check the documentation, destination, identifier format, terms, returned fields and sample. The synthetic test proves that the mapping extracts the expected fields from the supplied example. It cannot prove the service works or permits automation.
+3. For a bearer-authenticated lookup, set the dedicated environment variable shown on the card in the untracked `.env` and restart. Select **Approve lookup** to authorize that version for all configured operator accounts. Choose **Reject draft** to keep it inactive. No separate image permission is involved.
+4. Use the number displayed on the active card. For example, if it is 3, send `/akanebot do lookup 3 owner/repo`. Alternatively ask a direct question with the single public identifier in backticks, for example “Akane, how many stars does `owner/repo` have?” Replace the example with a real public identifier. The model can select an approved tool from the topic list. Code takes the identifier from your message.
+5. **Revoke lookup** stops future use and discards in-flight results. Replacing, deleting or forgetting the originating research invalidates the approval. Approving again assigns a fresh tool number. Data already sent cannot be recalled.
+
+The connector performs one HTTPS GET with a fixed host. Its only variable input is a short ASCII slug, a public number of up to eight digits or an owner/repository pair. Use public identifiers only. It accepts JSON and extracts up to six reviewed scalar fields. URLs, private addresses, redirects, arbitrary headers, free-form queries, scripts and write operations are outside this format. These requests count against the normal daily search cap, run only on individual eligible operator messages, and skip replay capture. Disabling `learning.permissions.installTools` suspends lookup execution.
 
 ## Discover and approve a service
 
@@ -114,7 +124,7 @@ Search requires room under the persona's daily search limit and `pictures.maxEdg
 
 Under **Learning → Capability research**, choose **Retry research** on an unresolved report. Confirm the saved public topic to run another Codex search against your subscription. Refresh the page if you left the tab during the job. Failures leave the old draft intact. The retry cannot restore a deleted draft or overwrite a more recent request.
 
-An **unresolved** result means the worker could not verify a method. A **manual** result describes a workflow a person can perform. A **candidate** is a proposed connector and tests for separate review. None of these cards can execute generated code. For a supported reverse image provider, use **Image source tools** for installation and upload approval.
+An **unresolved** result means the worker could not verify a method. A **manual** result describes a workflow a person can perform. A **candidate** can be approved only when its read-only mapping passes validation. Source-code-only proposals still require separate implementation and review. For a supported reverse image provider, use **Image source tools** for installation and upload approval.
 
 ```sh
 pnpm learn research "Find an illustration's original artist using a documented reverse image search API"

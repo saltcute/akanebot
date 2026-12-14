@@ -92,7 +92,7 @@ import {
 } from "./reply/prompt.ts";
 import { type ContextGroup, copiesExcerpt, RecentConversations } from "./reply/recent-context.ts";
 import { type Pacing, readingDelay, thinkingDelay, typingDelay } from "./reply/timing.ts";
-import { evaluate, type ProviderAction } from "./skills/catalog.ts";
+import { evaluate, type LookupAction, type ProviderAction } from "./skills/catalog.ts";
 import { Lessons } from "./skills/lessons.ts";
 import type { WorkerStatus } from "./skills/practice.ts";
 import { cropFor, selectScene } from "./skills/recipe.ts";
@@ -853,6 +853,7 @@ export class Runtime {
             uploads: Boolean(review.upload),
             automatic: Boolean(review.discover),
             canRetry: Boolean(review.research) && !this.#state.killed,
+            canApproveLookup: review.install && Boolean(review.lookup),
             reports: catalog.researchReports().map((row) => ({ ...row, retrying: this.#researchRetries.has(row.id) })),
             providers: catalog.providers(),
             recipes: catalog.list().map((row) => ({ ...row, ...evaluate(row.recipe) })),
@@ -883,6 +884,16 @@ export class Runtime {
         } finally {
             this.#researchRetries.delete(id);
         }
+    }
+
+    decideLookup(id: number, revision: string, action: LookupAction) {
+        const learning = this.#options.learning;
+        if (!learning?.review || this.#researchRetries.has(id)) return false;
+        if (action === "approve" && (!learning.review.install || !learning.review.lookup)) return false;
+        if (!learning.catalog.decideLookup(id, revision, action)) return false;
+        this.#lessons?.cancelRevoked();
+        this.noteOperatorAction(`lookup_${action}`, { id });
+        return true;
     }
 
     decideLearning(action: ProviderAction | "approveRecipe", id: number) {
@@ -1302,6 +1313,13 @@ export class Runtime {
         const lesson =
             !features.isExplicit && !cost.overBudget() && !this.#shadowChannels.has(key)
                 ? await this.#lessons?.attend(key, newMessages, {
+                      clock,
+                      allowLookup: decision.speak && newMessages.length === 1 && !features.highStakes,
+                      chargeLookup: () => {
+                          if (this.vitals.searchesToday() >= persona.search.dailyCap) return false;
+                          this.vitals.noteSearch();
+                          return true;
+                      },
                       persona,
                       mood: day.mood,
                       battery,
@@ -1315,6 +1333,10 @@ export class Runtime {
                   })
                 : undefined;
         if (lease.signal.aborted || this.#state.killed || this.#state.isMuted(key)) return;
+        if (lesson?.failed || (lesson?.valid && !lesson.valid())) {
+            perception.settle(seenSeq);
+            return;
+        }
         // Answering her counts as talking to her, but only a direct ask gets chased up when she ignores it.
         const talkedTo = decision.addressed || decision.followUp;
         const overruled = features === gate.data ? {} : { addressOverruled: gate.data.addressedToMe };
@@ -1388,7 +1410,11 @@ export class Runtime {
             if (!lease.signal.aborted) perception.settle(seenSeq);
             return;
         }
-        const lookup = source || lesson ? "" : await this.#maybeLookUp(key, features.lookUp, newMessages, searchAsked, lease.signal);
+        const lookup = lesson?.evidence
+            ? renderLookup(lesson.evidence)
+            : source || lesson
+              ? ""
+              : await this.#maybeLookUp(key, features.lookUp, newMessages, searchAsked, lease.signal);
         const assessment = looked.find((item) => item.message.messageId === source?.messageId && item.image === source?.seenImage);
         const eligiblePicture =
             assessment &&
@@ -1431,7 +1457,7 @@ export class Runtime {
             ...(notifications.length ? [`The chat app shows a mention of you or a reply to you on ${notifications.join(", ")}.`] : []),
             ...(lowBattery ? ["You've been chatting all day and are running out of energy for it. Keep it very short."] : []),
             ...lateReplyNote(asker && talkedTo ? now - asker.sentAt : 0),
-            ...(lookup ? ["You just looked this up online and only half get it."] : []),
+            ...(lookup && !lesson?.evidence ? ["You just looked this up online and only half get it."] : []),
             ...(source
                 ? [
                       evidence
@@ -1473,11 +1499,13 @@ export class Runtime {
         const context = `${renderPeople(people)}${memories}${evidence ? renderLookup(evidence.note) : lookup}${renderSavedImages(offered)}${recent?.block ?? ""}`;
         // A source can disappear while the request is in flight or while she types.
         const lostContext = () => {
-            if (sourceValid() && (!evidence?.valid || evidence.valid()) && (!recent || recent.valid())) return false;
+            if (sourceValid() && (!lesson?.valid || lesson.valid()) && (!evidence?.valid || evidence.valid()) && (!recent || recent.valid()))
+                return false;
             perception.settle(seenSeq);
             trace.record("reply.abandoned", { channel: key, ...idField, detail: { contextChanged: true } });
             return true;
         };
+        if (lesson?.valid && lostContext()) return;
         const replyTranscript = renderTranscript(window, persona, firstNewIndex, new Map(), replyNumbers);
         const write = (shown: readonly ShownPicture[]) => {
             const numbers = new Map(shown.map((picture) => [picture.messageId, picture.number]));

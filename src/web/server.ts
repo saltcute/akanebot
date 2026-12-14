@@ -310,6 +310,20 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
         { method: "GET", path: /^\/api\/learning\/worker$/, handle: () => runtime.learningWorker() },
         {
             method: "POST",
+            path: /^\/api\/learning\/lookups$/,
+            handle: ({ body }) => {
+                const { id, revision, action } = z
+                    .strictObject({
+                        id: z.number().int().positive(),
+                        revision: z.string().regex(/^[a-f0-9]{64}$/),
+                        action: z.enum(["approve", "reject", "revoke"]),
+                    })
+                    .parse(body);
+                if (!runtime.decideLookup(id, revision, action)) throw new HttpError(409, "Lookup changed or unavailable. Refresh the Learning tab.");
+            },
+        },
+        {
+            method: "POST",
             path: /^\/api\/learning\/research\/retry$/,
             handle: async ({ body }) => {
                 const { id, created } = z.strictObject({ id: z.number().int().positive(), created: z.number().int().nonnegative() }).parse(body);

@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { InlineImage } from "../images/shrink.ts";
 import type { Catalog } from "./catalog.ts";
 import type { Discovery } from "./discovery.ts";
+import type { PublicLookup } from "./lookup.ts";
 import type { JobOrigin } from "./practice.ts";
 import type { Upload } from "./provider.ts";
 import type { Proposal, Scene } from "./recipe.ts";
@@ -15,6 +16,7 @@ export type SourceLearning = {
         discover?: (signal: AbortSignal, origin?: JobOrigin) => Promise<Discovery>;
         research?: (topic: string, signal: AbortSignal, origin?: JobOrigin) => Promise<Report>;
         install: boolean;
+        lookup?: PublicLookup;
         upload?: Upload;
     };
     practice?: (signal: AbortSignal, origin?: JobOrigin) => Promise<Proposal>;

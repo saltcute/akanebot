@@ -226,6 +226,103 @@ function RecentLearning({ refreshId }: { refreshId: number }) {
     );
 }
 
+function LookupReview({ report, allowed, refresh }: { report: Review["reports"][number]; allowed: boolean; refresh: () => Promise<void> }) {
+    const { lookup, validation, state, toolId, revision, id } = report;
+    const active = state === "active";
+    const [busy, setBusy] = useState(false);
+    if (report.decision !== "candidate") return null;
+    if (state === "rejected") return <p>This version was rejected. A new research request can propose a replacement.</p>;
+    if (!lookup || !validation)
+        return <p>No supported mapping passed validation. Retry research to request a new one. Generated scripts cannot be approved here.</p>;
+    const decide = async (action: "approve" | "reject" | "revoke") => {
+        const title = { approve: "Approve lookup", reject: "Reject draft", revoke: "Revoke lookup" }[action];
+        const message = {
+            approve: `Allow all configured learning operators to send one public ${lookup.input} identifier to ${lookup.endpoint} on request in any live chat. Results may appear in that chat. Approval covers this version only.`,
+            reject: "This version will remain inactive. No network request will be made.",
+            revoke: "Stop pending requests and remove permission for future lookups. Data already sent cannot be recalled.",
+        }[action];
+        if (!(await confirm({ title: `${title}?`, action: title, message, danger: action !== "approve" }))) return;
+        setBusy(true);
+        await act(() => api("/learning/lookups", { method: "POST", body: { id, revision, action } }), "Lookup updated");
+        await act(refresh);
+        setBusy(false);
+    };
+    return (
+        <section class="rounded-box bg-base-200 p-4 grid gap-3">
+            <div class="flex flex-wrap gap-2 items-center">
+                <h4 class="font-semibold">Public lookup</h4>
+                <Pill tone={active ? "ok" : ""}>{state}</Pill>
+            </div>
+            <code class="text-xs break-all">GET {lookup.endpoint}</code>
+            <Facts
+                rows={[
+                    ["Input", lookup.input],
+                    ["Example request", <code class="text-xs break-all">{validation.exampleUrl}</code>],
+                    [
+                        "Response fields",
+                        <div>
+                            {lookup.fields.map((field) => (
+                                <div key={field.path}>
+                                    <code>{field.path}</code> → {field.label} = {field.expected}
+                                </div>
+                            ))}
+                        </div>,
+                    ],
+                    [
+                        "Authentication",
+                        validation.credential ? (
+                            validation.ready ? (
+                                "Bearer key configured"
+                            ) : (
+                                <span>
+                                    Set <code class="break-all">{validation.credential}</code> in .env and restart.
+                                </span>
+                            )
+                        ) : (
+                            "No key"
+                        ),
+                    ],
+                ]}
+            />
+            <details>
+                <summary class="cursor-pointer">Synthetic response test passed</summary>
+                <pre class="text-xs whitespace-pre-wrap break-all">{lookup.exampleJson}</pre>
+            </details>
+            {active && (
+                <p>
+                    Ask Akane about <code>{`\`${lookup.exampleInput}\``}</code> or use{" "}
+                    <code>
+                        /akanebot do lookup {toolId} {lookup.exampleInput}
+                    </code>
+                    . Replace the example with a public identifier.
+                </p>
+            )}
+            {!allowed && <p>Lookup execution is disabled in configuration.</p>}
+            <div class="flex flex-wrap gap-2">
+                {active ? (
+                    <button type="button" class="btn btn-error btn-outline btn-sm" disabled={busy} onClick={() => decide("revoke")}>
+                        Revoke lookup
+                    </button>
+                ) : (
+                    <>
+                        <button
+                            type="button"
+                            class="btn btn-primary btn-sm"
+                            disabled={busy || !allowed || !validation.ready}
+                            onClick={() => decide("approve")}
+                        >
+                            Approve lookup
+                        </button>
+                        <button type="button" class="btn btn-ghost btn-sm" disabled={busy} onClick={() => decide("reject")}>
+                            Reject draft
+                        </button>
+                    </>
+                )}
+            </div>
+        </section>
+    );
+}
+
 function View() {
     const [review, setReview] = useState<LearningReview | undefined>(undefined);
     const [refreshId, setRefreshId] = useState(0);
@@ -298,7 +395,7 @@ function View() {
                                             ? "No verified integration to approve."
                                             : report.decision === "manual"
                                               ? "Manual workflow only. No installation available."
-                                              : "Source code draft. Review and test it separately before integration."}
+                                              : "Only the reviewed GET mapping can run. Check the service documentation before approving."}
                                     </p>
                                     <p class="whitespace-pre-wrap break-words">
                                         <bdi>{report.evidence}</bdi>
@@ -330,7 +427,9 @@ function View() {
                                             </pre>
                                         </details>
                                     )}
-                                    {report.decision === "unresolved" && (
+                                    <LookupReview report={report} allowed={review.canApproveLookup} refresh={refresh} />
+                                    {(report.decision === "unresolved" ||
+                                        (report.decision === "candidate" && !report.validation && report.state !== "rejected")) && (
                                         <div class="card-actions items-center">
                                             <button
                                                 class="btn btn-sm btn-primary"

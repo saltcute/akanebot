@@ -56,6 +56,7 @@ const SHOWN_KEYS: Readonly<Record<string, readonly string[]>> = {
     "learning.provider_proposed": ["id"],
     "learning.scene": ["version", "matched"],
     "learning.source": ["provider", "matched"],
+    "learning.lookup": ["tool", "matched"],
     "link.read": ["site", "layer"],
     "link.skipped": ["reason", "site"],
     "gate.silent": ["result", "category"],

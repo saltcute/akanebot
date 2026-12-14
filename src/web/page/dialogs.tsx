@@ -3,6 +3,9 @@ import type { PersonImpact, TraceEvent } from "../api-types.ts";
 import { act, api, confirm, count, Events, forgotten, ModalTitle, showModal, tick, toast, useStore } from "./ui.tsx";
 
 const reasons = new Map<string, string>([
+    ["lookup_unavailable", "No approved lookup matched this request, or this message was ineligible."],
+    ["invalid_identifier", "The supplied public identifier does not fit this lookup."],
+    ["public_lookup_failed", "The approved lookup failed."],
     ["not_recognized", "The model did not recognize a supported learning request."],
     ["unsupported", "The requested skill falls outside the supported tasks."],
     ["not_direct", "The request was not clearly addressed to Akane."],
@@ -53,8 +56,9 @@ export function learningSummary(event: TraceEvent) {
         case "learning.provider_proposed":
             return "A result is ready for review in the Learning tab.";
         case "learning.scene":
+        case "learning.lookup":
         case "learning.source":
-            return event.detail?.matched ? "Image lookup found a possible match." : "Image lookup found no reliable match.";
+            return event.detail?.matched ? "Lookup returned a result." : "Lookup found no reliable match.";
         default:
             return event.kind;
     }

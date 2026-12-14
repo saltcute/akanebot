@@ -24,7 +24,7 @@ import { Catalog } from "../src/skills/catalog.ts";
 import type { SourceLearning } from "../src/skills/scene.ts";
 import { createConfigView } from "../src/web/config-view.ts";
 import { isLoopback, resolveWebToken, WebServer } from "../src/web/server.ts";
-import { PERSONA, providerFixture, reportFixture } from "./fixtures.ts";
+import { lookupFixture, PERSONA, providerFixture, reportFixture } from "./fixtures.ts";
 
 const TOKEN = "correct-horse-battery-staple";
 const CHANNEL = "cli:group";
@@ -136,6 +136,32 @@ async function setup(options: { people?: People; configView?: () => unknown; lea
 }
 
 describe("web console access", () => {
+    it("approves only reviewed public lookups, checks the revision and audits each operator decision", async () => {
+        const catalog = new Catalog(":memory:", new ManualClock());
+        const id = catalog.stageResearch("repository statistics", lookupFixture, CHANNEL, "m1", "cli:alice");
+        const review: NonNullable<SourceLearning["review"]> = { install: true, lookup: async () => undefined };
+        const { call, trace, json } = await setup({ learning: { catalog, review, operators: ["cli:alice"] } });
+        const path = "/api/learning/lookups";
+        const report = async () => (await json("/api/learning")).review.reports[0];
+        const { revision } = await report();
+        const send = (action: string, version: string, extra = {}) =>
+            call(path, { method: "POST", body: JSON.stringify({ action, revision: version, id, ...extra }) });
+        expect((await call(path, { method: "POST" }, null)).status).toBe(401);
+        expect((await send("approve", revision, { url: "https://a.example.org/" })).status).toBe(400);
+        review.install = false;
+        expect((await send("approve", revision)).status).toBe(409);
+        review.install = true;
+        expect((await send("approve", revision)).status).toBe(200);
+        expect(await report()).toMatchObject({ state: "active", toolId: 1 });
+        expect((await send("approve", revision)).status).toBe(409);
+        expect((await send("revoke", (await report()).revision)).status).toBe(200);
+        expect((await send("reject", (await report()).revision)).status).toBe(200);
+        expect(catalog.activeLookups()).toEqual([]);
+        expect(trace.ofKind("control.web").map((e) => e.detail)).toEqual(
+            ["approve", "revoke", "reject"].map((action) => ({ action: `lookup_${action}`, id })),
+        );
+        catalog.close();
+    });
     it("retries only a saved unresolved subject, keeps its provenance and refuses parallel and stale retries", async () => {
         const catalog = new Catalog(":memory:", new ManualClock(120));
         const id = catalog.stageResearch("pixiv artwork search", { ...reportFixture, decision: "unresolved" }, CHANNEL, "m1", "cli:alice");

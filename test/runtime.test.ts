@@ -24,9 +24,9 @@ import type { Persona } from "../src/persona/schema.ts";
 import { type Pacing, pacingSchema } from "../src/reply/timing.ts";
 import { type ControlOptions, Runtime } from "../src/runtime.ts";
 import { Catalog } from "../src/skills/catalog.ts";
-import { intentSchema } from "../src/skills/lessons.ts";
+import { intentSchema, selectLookupSchema } from "../src/skills/lessons.ts";
 import type { SourceLearning } from "../src/skills/scene.ts";
-import { features, PERSONA, providerFixture, reportFixture } from "./fixtures.ts";
+import { features, lookupFixture, PERSONA, providerFixture, reportFixture } from "./fixtures.ts";
 
 const USAGE: Usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
 
@@ -108,7 +108,7 @@ async function setup(options: Setup) {
     const memoryStore = options.memoryStore ?? new MemoryStore(":memory:");
     const respond = asMessages(options.reply ?? (() => "哈哈"));
     const reply = new FakeBackend(
-        (req) => (req.schema === intentSchema && options.intent ? options.intent(req) : respond(req)),
+        (req) => ((req.schema === intentSchema || req.schema === selectLookupSchema) && options.intent ? options.intent(req) : respond(req)),
         options.replyIsBlind ? { vision: false } : {},
     );
     const technical = new FakeBackend(asMessages(options.technical ?? (() => "技术回复")));
@@ -186,6 +186,83 @@ async function setup(options: Setup) {
 }
 
 describe("Runtime", () => {
+    describe("approved public lookups", () => {
+        const command = "/akanebot do lookup 1 demo/project";
+        async function ready(options: Setup = {}) {
+            const catalog = new Catalog(":memory:", new ManualClock());
+            const id = catalog.stageResearch("repository statistics", lookupFixture, "group", "original", "cli:admin");
+            const calls: string[] = [];
+            const review: NonNullable<SourceLearning["review"]> = {
+                install: true,
+                lookup: async (_, argument) => {
+                    calls.push(argument);
+                    return "Stars = 123";
+                },
+            };
+            const env = await setup({
+                ...options,
+                learning: { operators: ["cli:admin"], review, catalog },
+                captureReplies: true,
+                intent: () => JSON.stringify({ toolId: 1 }),
+            });
+            const decide = (action: "approve" | "revoke") => env.runtime.decideLookup(id, catalog.researchReports()[0]?.revision ?? "", action);
+            return { ...env, review, calls, decide, catalog };
+        }
+        it("reuses an approved mapping for a command or natural request and never captures the evidence", async () => {
+            const { calls, decide, adapter, settle, reply, catalog, trace, memoryStore } = await ready();
+            adapter.say("admin", command);
+            expect(decide("approve")).toBe(true);
+            await settle();
+            expect(calls).toEqual([]);
+            adapter.say("admin", command);
+            await settle();
+            expect(reply.calls.at(-1)?.transcript).toContain("Stars = 123");
+            adapter.say("admin", "@akane how many stars does `test/example` have?");
+            await settle();
+            expect(calls).toEqual(["demo/project", "test/example"]);
+            expect(reply.calls.at(-1)?.transcript).toContain("Stars = 123");
+            expect(memoryStore.replyCaptures()).toEqual([]);
+            expect(JSON.stringify(trace.ofKind("learning.lookup"))).not.toContain("test/example");
+            expect(decide("revoke")).toBe(true);
+            adapter.say("admin", command);
+            await settle();
+            expect(calls).toHaveLength(2);
+            catalog.close();
+        });
+        it.each(["guest", "mixed", "bad input", "unknown", "explicit", "shadow", "cap", "edited"])("blocks %s lookups", async (reason) => {
+            const { calls, decide, adapter, settle, catalog } = await ready({
+                shadow: reason === "shadow",
+                gate: { isExplicit: reason === "explicit" },
+                persona: { search: { curiosity: 0, dailyCap: reason === "cap" ? 0 : 4 } },
+            });
+            decide("approve");
+            const id = adapter.say(
+                reason === "guest" ? "guest" : "admin",
+                reason === "bad input" ? command.replace("demo/project", "../bad") : reason === "unknown" ? command.replace("1", "3") : command,
+            );
+            if (reason === "mixed") adapter.say("guest", "also do mine");
+            if (reason === "edited") adapter.revise(id, "changed");
+            await settle();
+            expect(calls).toEqual([]);
+            catalog.close();
+        });
+        it("cancels the outgoing lookup and suppresses the answer when access is revoked", async () => {
+            const { review, decide, adapter, settle, reply, catalog } = await ready();
+            decide("approve");
+            let aborted = false;
+            review.lookup = async (_, __, signal) => {
+                decide("revoke");
+                aborted = signal.aborted;
+                return "late";
+            };
+            adapter.say("admin", command);
+            await settle();
+            expect(aborted).toBe(true);
+            expect(reply.calls).toHaveLength(0);
+            expect(adapter.sent).toHaveLength(0);
+            catalog.close();
+        });
+    });
     describe("natural language learning", () => {
         const groups = ["group", "other", "private:admin", "shadow"].map((channelId) => ({
             platform: "cli" as const,
