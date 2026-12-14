@@ -35,6 +35,15 @@ type Input = {
     claimed: boolean;
 };
 type Options = { learning: SourceLearning; llm: LlmRegistry; trace: DecisionTrace; background: (work: Promise<void>) => void };
+type LessonContext = {
+    persona: Persona;
+    mood: number;
+    battery: number;
+    interest: number;
+    signal: AbortSignal;
+    valid: (id: string) => boolean;
+    names: readonly string[];
+};
 export type LessonNote = { id: string; note: string };
 
 // Track only live operator lines, before any link, picture or quotation is rendered into a transcript.
@@ -100,29 +109,31 @@ export class Lessons {
             if (input.channel === channel && !window.some((m) => m.messageId === input.id)) this.cancel(channel, input.id);
     }
 
-    async attend(
-        channel: string,
-        messages: readonly ChatMessage[],
-        context: {
-            persona: Persona;
-            mood: number;
-            battery: number;
-            interest: number;
-            signal: AbortSignal;
-            valid: (id: string) => boolean;
-            names: readonly string[];
-        },
-    ): Promise<LessonNote | undefined> {
-        const { llm, trace, learning, background } = this.#options;
-        const { catalog, review } = learning;
-        if (!review?.research) return;
+    async attend(channel: string, messages: readonly ChatMessage[], context: LessonContext): Promise<LessonNote | undefined> {
         const eligible = [...this.#inputs].filter(
             (item) => item.channel === channel && !item.claimed && messages.some((m) => m.messageId === item.id && userKey(m) === item.account),
         );
-        const input = eligible.findLast((item) => item.forced) ?? eligible.at(-1);
-        if (!input) return;
+        // Multiple requests can arrive in the same read. Only the conversational note needs a single target.
+        let latest: LessonNote | undefined;
+        let forced: LessonNote | undefined;
+        for (const input of eligible) {
+            if (context.signal.aborted) break;
+            if (!this.#inputs.has(input)) continue;
+            const note = await this.#consider(input, context);
+            if (note) {
+                latest = note;
+                if (input.forced) forced = note;
+            }
+        }
+        return forced ?? latest;
+    }
+
+    async #consider(input: Input, context: LessonContext): Promise<LessonNote | undefined> {
+        const { llm, trace, learning, background } = this.#options;
+        const { catalog, review } = learning;
+        if (!review?.research) return;
+        const { channel } = input;
         input.claimed = true;
-        this.skipPending(channel, messages, "superseded");
         const signal = AbortSignal.any([context.signal, input.controller.signal]);
         const current = () => !signal.aborted && context.valid(input.id);
         const fields = { channel, messageId: input.id };
@@ -178,7 +189,8 @@ export class Lessons {
                 (!topic.success || context.names.some((n) => n.length > 1 && topic.data.split(" ").includes(n.toLowerCase())))
             )
                 return skip("unsafe_subject");
-            const reason = this.#skip(result.data, topic.data);
+            const origin = input.forced || request === "teach" ? "operator" : "automatic";
+            const reason = this.#skip(result.data, topic.data, origin === "operator");
             const note = (text: string) => ({ id: input.id, note: text });
             if (reason) {
                 skip(reason);
@@ -188,19 +200,19 @@ export class Lessons {
             }
             const work = async () => {
                 if (skill === "anime_scene" && learning.practice) {
-                    const recipe = await learning.practice(signal);
+                    const recipe = await learning.practice(signal, origin);
                     return current() ? catalog.stage(recipe) : undefined;
                 }
                 if (skill === "image_source" && review.discover) {
-                    const provider = await review.discover(signal);
+                    const provider = await review.discover(signal, origin);
                     return current() ? catalog.stageProvider(provider) : undefined;
                 }
                 if (skill === "public_lookup" && topic.success && review.research) {
-                    const report = await review.research(topic.data, signal);
+                    const report = await review.research(topic.data, signal, origin);
                     return current() ? catalog.stageResearch(topic.data, report, channel, input.id, input.account) : undefined;
                 }
             };
-            trace.record("learning.requested", { ...fields, detail: { skill, request } });
+            trace.record("learning.requested", { ...fields, detail: { skill, request, origin } });
             started = true;
             background(
                 work()
@@ -224,12 +236,13 @@ export class Lessons {
         }
     }
 
-    #skip(intent: Intent, topic: string | undefined) {
+    #skip(intent: Intent, topic: string | undefined, explicit: boolean) {
         const { catalog, review, practice } = this.#options.learning;
         if (intent.skill === "anime_scene" && !practice) return "disabled";
+        if (intent.skill === "image_source" && (!review?.discover || !review.install)) return "disabled";
+        if (explicit) return;
         if (intent.skill === "anime_scene" && catalog.list().length) return "known";
         if (intent.skill === "image_source") {
-            if (!review?.discover || !review.install) return "disabled";
             if (catalog.providers().some((p) => !p.native && p.state !== "dismissed" && p.state !== "unsupported")) return "known";
         }
         if (intent.skill === "public_lookup" && topic && catalog.hasResearch(topic)) return "known";

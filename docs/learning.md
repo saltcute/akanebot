@@ -69,7 +69,7 @@ The four permissions shown are the defaults. You can omit the whole `permissions
 
 **Migrating from the first pilot** — replace `practice` and `traceMoe` with `enabled: true` and use the plural `operators` list. Old configurations still run the original fixed connector until you migrate. Your approved scene recipe survives. The new mode starts without any upload grant on first use. Rebuild the worker with `pnpm learn build` and restart both processes. This keeps the existing Docker login volume.
 
-Linking accounts under `people` shares person-level protections such as opt-out. It grants no additional access. Each account submits its own pictures in its own chat. All accounts share the same service grant, recipes, worker login and daily limits.
+Linking accounts under `people` shares person-level protections such as opt-out. It grants no additional access. Each account submits its own pictures in its own chat. All accounts share the same service grant, recipes and worker login.
 
 ## Ask in chat
 
@@ -78,13 +78,15 @@ In any enabled group or private chat, ask Akane directly in a single message. Yo
 | Example | What can happen |
 | --- | --- |
 | “小茜，学一下怎么用 SauceNAO 找插画出处” | Research a reverse image search service for review. |
-| “Learn how to identify the episode from an anime screenshot” | Propose a scene recipe if none exists. |
+| “Learn how to identify the episode from an anime screenshot” | Propose a scene recipe for review. |
 | “Akane, could you learn to check Steam game prices?” | Research the public lookup and save a draft under **Learning → Capability research**. |
 | “Akane, can you find who drew this?” | An unmet request can trigger research when she is interested and has enough energy. |
 
-The optional `/akanebot learn <skill>` command asks for an explicit attempt and answer. It still respects permissions, eligibility, existing work and the daily cap. Natural requests use her usual conversation choices. She can learn without replying. Check the Learning tab for job status and refresh for new results.
+**Direct operator requests have no daily learning cap.** Ask Akane to learn in ordinary language or use `/akanebot learn <skill>` to require an attempt and answer. Both can request another pass on a known topic. A successful research refresh replaces the previous draft for that subject. New recipes and tools still need review. Natural requests use her usual conversation choices. She can learn without replying.
 
-The reply role assesses an eligible operator's own line separately. Quoted content, forwards, web pages, attachments and other speakers' lines stay out of that assessment. This can add a model call. Only the latest eligible line per read is considered, with forced requests taking precedence. Muted, opted-out, killed, shadow, edited and backlog messages cannot start learning.
+Jobs run one at a time in arrival order. The worker holds waiting jobs in memory. Withdrawing the message cancels the request, and restarting the service clears the queue. ChatGPT subscription limits and the bot's normal model budget still apply. Check the Learning tab for job status and refresh for new results.
+
+The reply role assesses each eligible operator line separately, even when several arrive together. Quoted content, forwards, web pages, attachments and other speakers' lines stay out of that assessment. This can add a model call per line. Muted, opted-out, killed, shadow, edited and backlog messages cannot start learning.
 
 The socket accepts fixed image jobs and short public lookup subjects. For public lookups, the model suggests a generic English phrase such as “steam game prices”. The runtime filters it before it can go to Codex and public web search. Use public topics only. The filter cannot detect every private reference. Editing or removing the source or forgetting the requester drops the saved research draft. Information already sent cannot be recalled.
 
@@ -92,12 +94,12 @@ Learning never grants upload permission or sends a group picture to a search pro
 
 ## Discover and approve a service
 
-The **Learning worker** panel on the Learning tab checks the local socket every three seconds while the tab is visible. It shows the current automatic job, the last outcome since startup and whether the UTC day's run is available. Checking status consumes no allowance. This measures worker reachability. Use `pnpm learn status` separately to verify ChatGPT sign-in. Manual CLI jobs run outside this listener.
+The **Learning worker** panel on the Learning tab checks the local socket every three seconds while the tab is visible. It shows the current job, queue length, last outcome since startup and whether Akane's self-initiated run is available. Checking status consumes no allowance. This measures worker reachability. Use `pnpm learn status` separately to verify ChatGPT sign-in. Manual CLI jobs run outside this listener.
 
 **Recent learning decisions** shows the latest outcome for up to ten messages in the current session. Open **Why?** there or on the original message in **Conversations** or **History** for a live timeline. `learning.checking` means Akane is assessing the request. `learning.requested` means she asked the worker to start. A saved result produces `learning.proposed`. Skipped or failed attempts include a reason. For older messages use `pnpm explain <messageId>` while their trace files are retained.
 
 1. Run both the worker and the bot. If your systemd service starts both, avoid starting a second worker. Otherwise use `pnpm learn serve` and `pnpm start` in separate terminals. To use the built-in [trace.moe](https://github.com/soruly/trace.moe-api/blob/master/swagger.yaml) service, allow uploads on its card and approve a scene recipe.
-2. Ask Akane to learn reverse image search. She can also start discovery on a private source request when no service has upload permission and no discovery report exists. Codex receives a fixed public research task for reverse illustration search. Automatic research, discovery and training share one attempt per UTC day, including failures. For another manual proposal use `pnpm learn discover`. CLI jobs use subscription quota separately.
+2. Ask Akane to learn reverse image search. She can also start discovery on a private source request when no service has upload permission and no discovery report exists. Codex receives a fixed public research task for reverse illustration search. When Akane infers a missing capability without being asked to learn, self-initiated research, discovery and training share one attempt per UTC day, including failures. Explicit requests leave that allowance untouched. For another manual proposal use `pnpm learn discover`. CLI jobs use subscription quota separately.
 3. Refresh **Learning**. Inspect the service's documentation, terms, exact destination, request fields and result mapping. Verify them independently. The test checks a synthetic JSON response supplied by Codex. It cannot prove the actual API works. Unsupported APIs produce a report without an install button.
 4. Select **Install tool** to accept a mapping. If a key is needed, the panel shows a service-specific environment variable. Put its value in the untracked `.env` and restart the bot. Keys never go in chat, config, worker prompts or the console.
 5. Select **Allow uploads** and confirm. Only one destination can be active. To switch, choose **Revoke uploads** first. Changed mappings require fresh approvals. Ask again with a new attachment after approval. Decisions survive restarts in `data/skills.db`. No worker is needed for approved lookups.

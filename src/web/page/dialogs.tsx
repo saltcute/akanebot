@@ -11,7 +11,7 @@ const reasons = new Map<string, string>([
     ["low_interest", "The conversation did not interest Akane enough to start research."],
     ["unsafe_subject", "The generated subject failed the privacy or format checks."],
     ["known", "A matching recipe, provider or research report already exists."],
-    ["limit", "The daily automatic learning attempt has been used."],
+    ["limit", "The self-initiated run was used today. You can still ask Akane directly to learn this."],
     ["disabled", "The required learning feature is disabled."],
     ["explicit", "Learning was skipped for an explicit conversation."],
     ["superseded", "Another request took priority in the same batch."],

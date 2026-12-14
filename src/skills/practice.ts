@@ -9,11 +9,13 @@ import { type Proposal, proposalSchema } from "./recipe.ts";
 import { publicTopicSchema, type Report, reportSchema } from "./research.ts";
 
 export type Train = (clock: Clock, signal: AbortSignal) => Promise<Proposal>;
+export type JobOrigin = "operator" | "automatic";
 export const LEARNING_SOCKET = "data/learn.sock";
 const jobInfo = z.strictObject({ kind: z.enum(["discovery", "training", "research"]), startedAt: z.number().int() });
 const statusSchema = z.strictObject({
     startedAt: z.number().int(),
     available: z.boolean(),
+    queued: z.number().int().nonnegative(),
     current: jobInfo.nullable(),
     last: jobInfo.extend({ finishedAt: z.number().int(), result: z.enum(["completed", "cancelled", "failed"]) }).nullable(),
 });
@@ -33,34 +35,43 @@ export async function workerStatus(clock: Clock, socketPath = LEARNING_SOCKET): 
 }
 
 // The worker accepts fixed jobs and short public subjects. It never accepts a transcript, file or shell command.
-export function researchTopic(topic: string, signal: AbortSignal, socketPath = LEARNING_SOCKET) {
-    return callWorker("/research", signal, socketPath, publicTopicSchema.parse(topic)).then((value) => reportSchema.parse(value));
+export function researchTopic(topic: string, signal: AbortSignal, socketPath = LEARNING_SOCKET, origin: JobOrigin = "automatic") {
+    return callWorker("/research", signal, socketPath, origin, publicTopicSchema.parse(topic)).then((value) => reportSchema.parse(value));
 }
-export function practice(signal: AbortSignal, socketPath = LEARNING_SOCKET) {
-    return callWorker("/scene", signal, socketPath).then((value) => proposalSchema.parse(value));
+export function practice(signal: AbortSignal, socketPath = LEARNING_SOCKET, origin: JobOrigin = "automatic") {
+    return callWorker("/scene", signal, socketPath, origin).then((value) => proposalSchema.parse(value));
 }
-export function discover(signal: AbortSignal, socketPath = LEARNING_SOCKET) {
-    return callWorker("/discover", signal, socketPath).then(validateDiscovery);
+export function discover(signal: AbortSignal, socketPath = LEARNING_SOCKET, origin: JobOrigin = "automatic") {
+    return callWorker("/discover", signal, socketPath, origin).then(validateDiscovery);
 }
-function callWorker(path: "/status" | "/scene" | "/discover" | "/research", signal: AbortSignal, socketPath: string, topic?: string) {
+function callWorker(
+    path: "/status" | "/scene" | "/discover" | "/research",
+    signal: AbortSignal,
+    socketPath: string,
+    origin: JobOrigin = "automatic",
+    topic?: string,
+) {
     return new Promise<unknown>((resolve, reject) => {
-        const req = request({ socketPath, method: path === "/status" ? "GET" : "POST", path, signal }, (response) => {
-            let data = "";
-            response.setEncoding("utf8");
-            response.on("data", (chunk) => {
-                data += chunk;
-                if (data.length > (path === "/research" ? 80000 : 16000)) response.destroy(new Error("Invalid learning report"));
-            });
-            response.on("error", reject);
-            response.on("end", () => {
-                try {
-                    if (response.statusCode !== 200) throw new Error("Learning unavailable");
-                    resolve(JSON.parse(data));
-                } catch (err) {
-                    reject(err);
-                }
-            });
-        });
+        const req = request(
+            { socketPath, method: path === "/status" ? "GET" : "POST", path, signal, headers: { "x-learning-origin": origin } },
+            (response) => {
+                let data = "";
+                response.setEncoding("utf8");
+                response.on("data", (chunk) => {
+                    data += chunk;
+                    if (data.length > (path === "/research" ? 80000 : 16000)) response.destroy(new Error("Invalid learning report"));
+                });
+                response.on("error", reject);
+                response.on("end", () => {
+                    try {
+                        if (response.statusCode !== 200) throw new Error("Learning unavailable");
+                        resolve(JSON.parse(data));
+                    } catch (err) {
+                        reject(err);
+                    }
+                });
+            },
+        );
         req.on("error", reject);
         req.end(topic);
     });
@@ -77,10 +88,13 @@ export function serveLearning(
     const startedAt = clock.now();
     let current: WorkerStatus["current"] = null;
     let last: WorkerStatus["last"] = null;
+    // The named container and subscription login are shared. Only start the next job after the previous one exits.
+    let tail = Promise.resolve();
+    const waiting = new Set<AbortController>();
     const server = createServer(async (req, res) => {
         if (req.method === "GET" && req.url === "/status") {
             try {
-                const status: WorkerStatus = { startedAt, current, last, available: catalog.practiceAvailable() };
+                const status: WorkerStatus = { startedAt, current, last, queued: waiting.size, available: catalog.practiceAvailable() };
                 res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(status));
             } catch {
                 res.writeHead(503).end();
@@ -107,14 +121,26 @@ export function serveLearning(
                 return;
             }
         }
-        if (current) {
+        // Only the local, permission-checked runtime sets this header. The model cannot choose it.
+        const operator = req.headers["x-learning-origin"] === "operator";
+        if (!operator && !catalog.practiceAvailable()) {
             res.writeHead(429).end();
             return;
         }
         const job = new AbortController();
-        res.on("close", () => job.abort());
+        res.on("close", () => {
+            waiting.delete(job);
+            job.abort();
+        });
+        const previous = tail;
+        const finished = Promise.withResolvers<void>();
+        tail = finished.promise;
+        waiting.add(job);
+        await previous;
+        waiting.delete(job);
         try {
-            if (!catalog.reservePractice()) {
+            if (job.signal.aborted || res.destroyed) return;
+            if (!operator && !catalog.reservePractice()) {
                 res.writeHead(429).end();
                 return;
             }
@@ -139,6 +165,7 @@ export function serveLearning(
             res.writeHead(503).end();
         } finally {
             current = null;
+            finished.resolve();
         }
     });
     server.listen(socketPath, () => chmodSync(socketPath, 0o600));

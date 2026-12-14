@@ -240,7 +240,36 @@ describe("Runtime", () => {
             expect(memoryStore.replyCaptures()).toHaveLength(0);
             adapter.say("admin", text, channel);
             await settle();
-            expect(topics).toHaveLength(1);
+            expect(topics).toHaveLength(2);
+            expect(catalog.researchReports()).toHaveLength(1);
+            catalog.close();
+        });
+        it("accepts direct teaching and forced learning after the automatic allowance is spent", async () => {
+            const { adapter, settle, learning, catalog, runtime } = await school();
+            expect(catalog.reservePractice()).toBe(true);
+            const origins: string[] = [];
+            if (learning.review)
+                learning.review.research = async (_, __, origin) => {
+                    origins.push(String(origin));
+                    return { ...reportFixture, evidence: `draft ${origins.length}` };
+                };
+            for (const line of [text, "/akanebot learn to check Steam prices"]) {
+                const id = adapter.say("admin", line);
+                await settle();
+                expect(runtime.decisionsAbout(id).find((e) => e.kind === "learning.requested")?.detail?.origin).toBe("operator");
+            }
+            expect(origins).toEqual(["operator", "operator"]);
+            expect(catalog.researchReports()[0]?.evidence).toBe("draft 2");
+            expect(catalog.practiceAvailable()).toBe(false);
+            catalog.close();
+        });
+        it("still limits self-initiated learning when nobody asked her to learn", async () => {
+            const { adapter, settle, topics, runtime, catalog } = await school({ request: "missing" });
+            catalog.reservePractice();
+            const id = adapter.say("admin", "@akane how much is this game?");
+            await settle();
+            expect(topics).toEqual([]);
+            expect(runtime.decisionsAbout(id).find((e) => e.kind === "learning.skipped")?.detail?.reason).toBe("limit");
             catalog.close();
         });
         it.each([
@@ -282,7 +311,7 @@ describe("Runtime", () => {
             const first = adapter.say("admin", text);
             const second = adapter.say("admin", text);
             await settle();
-            expect(runtime.decisionsAbout(first).at(-1)?.detail).toEqual({ reason: "superseded" });
+            expect(runtime.decisionsAbout(first).some((e) => e.kind === "learning.proposed")).toBe(true);
             expect(runtime.decisionsAbout(second).some((e) => e.kind === "learning.proposed")).toBe(true);
             const blocked = adapter.say("admin", "@akane learn this https://example.com/path");
             expect(runtime.decisionsAbout(blocked)).toContainEqual(
@@ -309,7 +338,7 @@ describe("Runtime", () => {
             expect(catalog.active()).toBeUndefined();
             adapter.say("admin", "/akanebot learn to recognize anime scenes");
             await settle();
-            expect(topics).toEqual(["practice"]);
+            expect(topics).toEqual(["practice", "practice"]);
             catalog.close();
         });
         it.each([
@@ -325,14 +354,12 @@ describe("Runtime", () => {
             "killed",
             "optedout",
             "explicit",
-            "budget",
             "disabled",
         ])("prevents %s from starting learning", async (why) => {
             const { adapter, settle, topics, learning, catalog } = await school({}, { gate: { isExplicit: why === "explicit" } });
             if (why === "muted") adapter.say("admin", "/akanebot mute");
             if (why === "killed") adapter.say("admin", "/akanebot kill");
             if (why === "optedout") adapter.say("admin", "/akanebot opt-out");
-            if (why === "budget") catalog.reservePractice();
             if (why === "disabled") learning.review = { install: false };
             const id = adapter.say(
                 ["guest", "otheradmin", "noadmin"].includes(why) ? why : "admin",

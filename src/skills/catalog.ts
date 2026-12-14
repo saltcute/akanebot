@@ -75,13 +75,14 @@ export class Catalog {
     stageResearch(topic: string, report: Report, channel: string, messageId: string, account: string) {
         const subject = publicTopicSchema.parse(topic);
         this.#db
-            .prepare("INSERT OR IGNORE INTO research(topic,created,report,source,requester) VALUES(?,?,?,?,?)")
+            .prepare(`INSERT INTO research(topic,created,report,source,requester) VALUES(?,?,?,?,?)
+                ON CONFLICT(topic) DO UPDATE SET created=excluded.created, report=excluded.report, source=excluded.source, requester=excluded.requester`)
             .run(subject, this.#clock.now(), JSON.stringify(reportSchema.parse(report)), reference(channel, messageId), reference(account));
         return Number(this.#db.prepare("SELECT id FROM research WHERE topic=?").get(subject)?.id);
     }
     researchReports() {
         return this.#db
-            .prepare("SELECT id,topic,created,report FROM research ORDER BY id DESC LIMIT 20")
+            .prepare("SELECT id,topic,created,report FROM research ORDER BY created DESC, id DESC LIMIT 20")
             .all()
             .map((row) => ({
                 id: Number(row.id),

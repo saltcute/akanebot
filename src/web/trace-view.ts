@@ -51,7 +51,7 @@ const SHOWN_KEYS: Readonly<Record<string, readonly string[]>> = {
     "learning.intent": ["skill", "request", "interested"],
     "learning.skipped": ["reason"],
     "learning.failed": ["reason"],
-    "learning.requested": ["skill", "request"],
+    "learning.requested": ["skill", "request", "origin"],
     "learning.proposed": ["skill", "id"],
     "learning.provider_proposed": ["id"],
     "learning.scene": ["version", "matched"],

@@ -174,7 +174,9 @@ function Worker({ refreshId }: { refreshId: number }) {
                                     "None since startup"
                                 ),
                             ],
-                            ["Automatic run", status.available ? "Available today" : "Used today · resets at 00:00 UTC"],
+                            ["Operator requests", "No daily cap"],
+                            ["Queued jobs", status.queued],
+                            ["Self-initiated run", status.available ? "Available today" : "Used today · resets at 00:00 UTC"],
                         ]}
                     />
                 ) : worker && worker !== "error" && worker.state === "offline" ? (

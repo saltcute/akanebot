@@ -99,14 +99,19 @@ const runtime = new Runtime({
               learning: {
                   catalog,
                   operators: settings.operators,
-                  ...(("practice" in settings ? settings.practice : settings.permissions.createSkills === "automatic") ? { practice } : {}),
+                  ...(("practice" in settings ? settings.practice : settings.permissions.createSkills === "automatic")
+                      ? { practice: (signal, origin) => practice(signal, undefined, origin) }
+                      : {}),
                   ...(("traceMoe" in settings ? settings.traceMoe : settings.permissions.externalUploads === "approval") ? { match: traceMoe } : {}),
                   ...(permissions
                       ? {
                             review: {
                                 install: permissions.installTools === "approval",
                                 ...(permissions.research === "automatic" && permissions.createSkills === "automatic"
-                                    ? { discover, research: researchTopic }
+                                    ? {
+                                          discover: (signal, origin) => discover(signal, undefined, origin),
+                                          research: (topic, signal, origin) => researchTopic(topic, signal, undefined, origin),
+                                      }
                                     : {}),
                                 ...(permissions.externalUploads === "approval"
                                     ? { upload: createUpload({ blockedHosts: config.links.blockedHosts }) }

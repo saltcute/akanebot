@@ -39,7 +39,7 @@ async function main() {
                 const server = serveLearning(LEARNING_SOCKET, catalog, clock, runWorker, discoverWorker, research);
                 await new Promise<void>((resolve, reject) => {
                     server.once("error", reject);
-                    server.once("listening", () => console.log("Ready for one automatic practice job per UTC day."));
+                    server.once("listening", () => console.log("Ready for operator requests and one self-initiated job per UTC day."));
                     const finish = () => {
                         server.close(() => resolve());
                         server.closeAllConnections();

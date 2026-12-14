@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { InlineImage } from "../images/shrink.ts";
 import type { Catalog } from "./catalog.ts";
 import type { Discovery } from "./discovery.ts";
+import type { JobOrigin } from "./practice.ts";
 import type { Upload } from "./provider.ts";
 import type { Proposal, Scene } from "./recipe.ts";
 import type { Report } from "./research.ts";
@@ -11,12 +12,12 @@ export type SourceLearning = {
     operators: readonly string[];
     catalog: Catalog;
     review?: {
-        discover?: (signal: AbortSignal) => Promise<Discovery>;
-        research?: (topic: string, signal: AbortSignal) => Promise<Report>;
+        discover?: (signal: AbortSignal, origin?: JobOrigin) => Promise<Discovery>;
+        research?: (topic: string, signal: AbortSignal, origin?: JobOrigin) => Promise<Report>;
         install: boolean;
         upload?: Upload;
     };
-    practice?: (signal: AbortSignal) => Promise<Proposal>;
+    practice?: (signal: AbortSignal, origin?: JobOrigin) => Promise<Proposal>;
     match?: SceneMatcher;
 };
 export type SceneMatcher = (image: InlineImage, crop: boolean, signal: AbortSignal) => Promise<Scene[]>;

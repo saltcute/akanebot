@@ -90,7 +90,7 @@ describe("learning jobs", () => {
         await once(server, "listening");
         try {
             const signal = new AbortController().signal;
-            expect(await workerStatus(clock, path)).toEqual({ available: true, current: null, last: null, startedAt: 1000 });
+            expect(await workerStatus(clock, path)).toEqual({ available: true, queued: 0, current: null, last: null, startedAt: 1000 });
             await clock.advance(200);
             const job = practice(signal, path);
             await started.promise;
@@ -101,6 +101,7 @@ describe("learning jobs", () => {
             await job;
             expect(await workerStatus(clock, path)).toEqual({
                 available: false,
+                queued: 0,
                 startedAt: 1000,
                 current: null,
                 last: { kind: "training", result: "completed", startedAt: 1200, finishedAt: 1500 },
@@ -383,6 +384,62 @@ describe("learning jobs", () => {
         }
         expect(catalog.list()).toEqual([]);
         catalog.close();
+    });
+    it("queues operator jobs in order without spending or depending on the daily automatic allowance", async () => {
+        const root = mkdtempSync(join(tmpdir(), "akane-queue-"));
+        const path = join(root, "worker.sock");
+        const clock = new ManualClock();
+        const catalog = new Catalog(":memory:", clock);
+        const started = Promise.withResolvers<void>();
+        const finish = Promise.withResolvers<void>();
+        const calls: string[] = [];
+        const server = serveLearning(
+            path,
+            catalog,
+            clock,
+            async () => {
+                calls.push("training");
+                started.resolve();
+                await finish.promise;
+                return proposal;
+            },
+            async () => {
+                calls.push("discovery");
+                return providerFixture;
+            },
+            async () => {
+                calls.push("research");
+                return reportFixture;
+            },
+        );
+        await once(server, "listening");
+        try {
+            const signal = new AbortController().signal;
+            const first = practice(signal, path, "operator");
+            await started.promise;
+            expect(catalog.practiceAvailable()).toBe(true);
+            expect(catalog.reservePractice()).toBe(true);
+            const cancelled = new AbortController();
+            const skipped = practice(cancelled.signal, path, "operator");
+            const second = discover(signal, path, "operator");
+            const third = researchTopic("steam prices", signal, path, "operator");
+            await expect.poll(async () => (await workerStatus(clock, path))?.queued).toBe(3);
+            expect(calls).toEqual(["training"]);
+            cancelled.abort();
+            await expect(skipped).rejects.toThrow();
+            await expect.poll(async () => (await workerStatus(clock, path))?.queued).toBe(2);
+            finish.resolve();
+            await Promise.all([first, second, third]);
+            expect(calls).toEqual(["training", "discovery", "research"]);
+            expect(await workerStatus(clock, path)).toMatchObject({ queued: 0, available: false, current: null });
+            await expect(discover(signal, path)).rejects.toThrow();
+        } finally {
+            finish.resolve();
+            server.close();
+            server.closeAllConnections();
+            catalog.close();
+            rmSync(root, { recursive: true });
+        }
     });
     it("passes a fixed request over a private socket, with the daily limit enforced by the worker", async () => {
         const root = mkdtempSync(join(tmpdir(), "akane-ipc-"));
