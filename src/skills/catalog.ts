@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Clock } from "../lib/clock.ts";
 import type { Discovery } from "./discovery.ts";
+import { checkLookup } from "./lookup.ts";
 import { credentialName, validateDiscovery } from "./provider.ts";
 import { type Correction, cropFor, type Proposal, proposalSchema, type Recipe, selectScene } from "./recipe.ts";
 import { publicTopicSchema, type Report, reportSchema } from "./research.ts";
@@ -34,6 +35,7 @@ function reference(...ids: string[]) {
     return createHash("sha256").update(JSON.stringify(ids)).digest("hex");
 }
 export type ProviderAction = "install" | "allow" | "revoke" | "dismiss";
+export type LookupAction = "approve" | "reject" | "revoke";
 export type Provider = Discovery & {
     id: number;
     state: "pending" | "installed" | "active" | "dismissed" | "unsupported";
@@ -62,6 +64,13 @@ export class Catalog {
                 id INTEGER PRIMARY KEY, topic TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, report TEXT NOT NULL,
                 source TEXT NOT NULL, requester TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS lookupReviews (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, draft INTEGER NOT NULL UNIQUE, decision TEXT NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS invalidateLookup AFTER UPDATE ON research
+                BEGIN DELETE FROM lookupReviews WHERE draft=OLD.id; END;
+            CREATE TRIGGER IF NOT EXISTS forgetLookup AFTER DELETE ON research
+                BEGIN DELETE FROM lookupReviews WHERE draft=OLD.id; END;
             CREATE TABLE IF NOT EXISTS providers (
                 id INTEGER PRIMARY KEY, proposal TEXT UNIQUE NOT NULL, state TEXT NOT NULL
             );
@@ -84,7 +93,9 @@ export class Catalog {
     // Keep its original deletion links and refuse a stale result, even if SQLite reused the row ID.
     researchRetry(id: number, created: number) {
         const row = this.#db.prepare("SELECT topic,report,source,requester FROM research WHERE id=? AND created=?").get(id, created);
-        if (!row || reportSchema.parse(JSON.parse(String(row.report))).decision !== "unresolved") return;
+        if (!row) return;
+        const existing = reportSchema.parse(JSON.parse(String(row.report)));
+        if (existing.decision !== "unresolved" && !(existing.decision === "candidate" && !checkLookup(existing))) return;
         const topic = publicTopicSchema.parse(row.topic);
         const args = [id, created, topic, String(row.source), String(row.requester), String(row.report)];
         const where = "id=? AND created=? AND topic=? AND source=? AND requester=? AND report=?";
@@ -99,14 +110,74 @@ export class Catalog {
     }
     researchReports() {
         return this.#db
-            .prepare("SELECT id,topic,created,report FROM research ORDER BY created DESC, id DESC LIMIT 20")
+            .prepare(`SELECT r.*, l.id AS toolId,l.decision AS state FROM research r LEFT JOIN lookupReviews l ON l.draft=r.id
+                 WHERE l.decision='active' OR r.id IN (SELECT id FROM research ORDER BY created DESC,id DESC LIMIT 20)
+                 ORDER BY r.created DESC, r.id DESC`)
             .all()
-            .map((row) => ({
-                id: Number(row.id),
-                topic: String(row.topic),
-                created: Number(row.created),
-                ...reportSchema.parse(JSON.parse(String(row.report))),
-            }));
+            .map((row) => this.#researchView(row));
+    }
+
+    #researchView(row: Record<string, unknown>) {
+        const report = reportSchema.parse(JSON.parse(String(row.report)));
+        const toolId = row.toolId == null ? null : Number(row.toolId);
+        return {
+            id: Number(row.id),
+            topic: String(row.topic),
+            created: Number(row.created),
+            ...report,
+            revision: reference(
+                String(row.topic),
+                String(row.created),
+                String(row.report),
+                String(row.source),
+                String(row.requester),
+                String(toolId),
+            ),
+            validation: checkLookup(report) ?? null,
+            toolId,
+            state: (row.state ?? "pending") as "active" | "rejected" | "pending" | "revoked",
+        };
+    }
+
+    decideLookup(id: number, revision: string, action: LookupAction) {
+        this.#db.exec("BEGIN IMMEDIATE");
+        try {
+            const row = this.#db
+                .prepare("SELECT r.*,l.id AS toolId,l.decision AS state FROM research r LEFT JOIN lookupReviews l ON l.draft=r.id WHERE r.id=?")
+                .get(id);
+            const view = row && this.#researchView(row);
+            if (
+                !view ||
+                view.revision !== revision ||
+                view.decision !== "candidate" ||
+                (action === "revoke" ? view.state !== "active" : view.state !== "pending" && view.state !== "revoked") ||
+                (action === "approve" && !view.validation?.ready)
+            ) {
+                this.#db.exec("ROLLBACK");
+                return false;
+            }
+            this.#db
+                .prepare("INSERT OR REPLACE INTO lookupReviews(draft,decision) VALUES(?,?)")
+                .run(id, action === "approve" ? "active" : action === "revoke" ? "revoked" : "rejected");
+            this.#db.exec("COMMIT");
+            return true;
+        } catch (error) {
+            this.#db.exec("ROLLBACK");
+            throw error;
+        }
+    }
+
+    activeLookups() {
+        return this.#db
+            .prepare("SELECT l.id, r.topic FROM lookupReviews l JOIN research r ON r.id=l.draft WHERE l.decision='active'")
+            .all()
+            .map((row) => ({ id: Number(row.id), topic: String(row.topic) }));
+    }
+    lookupReport(toolId: number) {
+        const row = this.#db
+            .prepare("SELECT r.report FROM lookupReviews l JOIN research r ON r.id=l.draft WHERE l.id=? AND l.decision='active'")
+            .get(toolId);
+        return row && reportSchema.parse(JSON.parse(String(row.report)));
     }
     forgetResearchSource(channel: string, id: string) {
         this.#db.prepare("DELETE FROM research WHERE source=?").run(reference(channel, id));

@@ -69,71 +69,88 @@ export function credentialName(adapter: Adapter) {
 
 export type Upload = (adapter: Adapter, image: InlineImage, signal: AbortSignal, valid: () => boolean) => Promise<string | undefined>;
 
-// Resolve once and pin the checked destination, retaining the original host for certificate checks.
-export function createUpload(
-    options: {
-        resolve?: (host: string) => Promise<readonly { address: string; family: number }[]>;
-        send?: typeof request;
-        env?: NodeJS.ProcessEnv;
-        blockedHosts?: readonly string[];
-    } = {},
-): Upload {
+export type TransportOptions = {
+    resolve?: (host: string) => Promise<readonly { address: string; family: number }[]>;
+    send?: typeof request;
+    env?: NodeJS.ProcessEnv;
+    blockedHosts?: readonly string[];
+};
+
+// Resolve once and connect to a checked public address. Never follow a redirect, even on the original host.
+export async function publicJson(
+    url: URL,
+    signal: AbortSignal,
+    valid: () => boolean,
+    options: TransportOptions,
+    headers: Record<string, string>,
+    body?: Buffer,
+): Promise<unknown> {
+    const target = vetLink(url.href, options.blockedHosts);
+    if (!target.ok || target.looksPrivate || target.url.protocol !== "https:" || target.url.href !== url.href) throw new Error("Blocked destination");
+    const { hostname, pathname, search } = target.url;
+    const addresses = await (options.resolve?.(hostname) ?? lookup(hostname, { all: true }));
+    const address = addresses[0];
+    if (!address || !addresses.every((each) => isPublicAddress(each.address))) throw new Error("Nonpublic address");
+    signal.throwIfAborted();
+    if (!valid()) throw new Error("Cancelled");
+    return new Promise((resolve, reject) => {
+        const req = (options.send ?? request)(
+            {
+                hostname: address.address,
+                servername: hostname,
+                port: 443,
+                agent: false,
+                method: body ? "POST" : "GET",
+                path: pathname + search,
+                signal,
+                headers: { host: hostname, accept: "application/json", "user-agent": "Akanebot public lookup", ...headers },
+            },
+            (response) => {
+                const consume = async () => {
+                    if (response.statusCode !== 200 || !/^application\/(?:[a-z0-9.-]+\+)?json\b/i.test(response.headers["content-type"] ?? ""))
+                        throw new Error("Provider failed");
+                    const chunks: Buffer[] = [];
+                    let bytes = 0;
+                    for await (const chunk of response) {
+                        bytes += chunk.length;
+                        if (bytes > 256000) throw new Error("Oversize response");
+                        chunks.push(chunk);
+                    }
+                    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+                };
+                consume()
+                    .then(resolve, reject)
+                    .finally(() => response.destroy());
+            },
+        );
+        req.once("error", reject);
+        req.end(body);
+    });
+}
+
+export function createUpload(options: TransportOptions = {}): Upload {
     return async (adapter, image, signal, valid) => {
-        const target = vetLink(adapter.endpoint, options.blockedHosts);
-        if (!target.ok || target.looksPrivate || target.url.protocol !== "https:") throw new Error("Blocked destination");
-        const { hostname, pathname } = target.url;
         const name = credentialName(adapter);
         const key = name ? (options.env ?? process.env)[name] : undefined;
         if (name && !key) throw new Error("Missing credential");
-        const addresses = await (options.resolve?.(hostname) ?? lookup(hostname, { all: true }));
-        const address = addresses[0];
-        if (!address || !addresses.every((each) => isPublicAddress(each.address))) throw new Error("Nonpublic address");
         const form = new FormData();
         form.append(adapter.fileField, new Blob([Buffer.from(image.data, "base64")], { type: "image/webp" }), "still.webp");
         for (const field of adapter.fields) form.append(field.name, field.value);
         if (key && adapter.auth === "api_key") form.append("api_key", key);
         const encoded = new Response(form);
         const body = Buffer.from(await encoded.arrayBuffer());
-        signal.throwIfAborted();
-        if (!valid()) throw new Error("Cancelled");
-        return new Promise((resolve, reject) => {
-            const req = (options.send ?? request)(
-                {
-                    hostname: address.address,
-                    servername: hostname,
-                    port: 443,
-                    agent: false,
-                    method: "POST",
-                    path: pathname,
-                    signal,
-                    headers: {
-                        host: hostname,
-                        accept: "application/json",
-                        "content-type": encoded.headers.get("content-type") ?? "",
-                        "content-length": body.length,
-                        ...(key && adapter.auth === "bearer" ? { authorization: `Bearer ${key}` } : {}),
-                    },
-                },
-                (response) => {
-                    const consume = async () => {
-                        if (response.statusCode !== 200 || !/^application\/json\b/i.test(response.headers["content-type"] ?? ""))
-                            throw new Error("Provider failed");
-                        const chunks: Buffer[] = [];
-                        let bytes = 0;
-                        for await (const chunk of response) {
-                            bytes += chunk.length;
-                            if (bytes > 256000) throw new Error("Oversize response");
-                            chunks.push(chunk);
-                        }
-                        return possibleTitle(adapter, JSON.parse(Buffer.concat(chunks).toString("utf8")));
-                    };
-                    consume()
-                        .then(resolve, reject)
-                        .finally(() => response.destroy());
-                },
-            );
-            req.once("error", reject);
-            req.end(body);
-        });
+        const data = await publicJson(
+            new URL(adapter.endpoint),
+            signal,
+            valid,
+            options,
+            {
+                "content-type": encoded.headers.get("content-type") ?? "",
+                "content-length": String(body.length),
+                ...(key && adapter.auth === "bearer" ? { authorization: `Bearer ${key}` } : {}),
+            },
+            body,
+        );
+        return possibleTitle(adapter, data);
     };
 }

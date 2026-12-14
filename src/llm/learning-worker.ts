@@ -6,7 +6,7 @@ import { Codex } from "@openai/codex-sdk";
 import { z } from "zod";
 import { discoveryPrompt, discoverySchema } from "../skills/discovery.ts";
 import { improvementPrompt, prompt, proposalSchema } from "../skills/recipe.ts";
-import { reportSchema, researchPrompt } from "../skills/research.ts";
+import { researchPrompt, workerReportSchema } from "../skills/research.ts";
 
 // Codex refuses to create its helper aliases under the system temporary directory.
 const home = "/home/node/.codex";
@@ -85,7 +85,7 @@ async function run() {
             networkAccessEnabled: false,
             webSearchMode: research || action === "discover" ? "live" : "disabled",
         });
-        const schema = action === "discover" ? discoverySchema : research ? reportSchema : proposalSchema;
+        const schema = action === "discover" ? discoverySchema : research ? workerReportSchema : proposalSchema;
         const input =
             action === "discover"
                 ? discoveryPrompt
@@ -95,7 +95,7 @@ async function run() {
                     ? improvementPrompt(JSON.parse(readFileSync(0, "utf8")))
                     : prompt;
         const result = await thread.run(input, { outputSchema: z.toJSONSchema(schema) });
-        if (result.finalResponse.length > (research ? 40000 : action === "discover" ? 16000 : 4096)) throw new Error("Oversize");
+        if (result.finalResponse.length > (research ? 56000 : action === "discover" ? 16000 : 4096)) throw new Error("Oversize");
         const proposal = schema.parse(JSON.parse(result.finalResponse));
         console.log(JSON.stringify(proposal));
     } finally {

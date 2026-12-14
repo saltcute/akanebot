@@ -10,12 +10,13 @@ import { appConfigSchema } from "../src/config.ts";
 import { ManualClock } from "../src/lib/clock.ts";
 import { workerArgs } from "../src/llm/learning.ts";
 import { Catalog, evaluate } from "../src/skills/catalog.ts";
+import { acceptsInput, checkLookup, createPublicLookup } from "../src/skills/lookup.ts";
 import { discover, practice, researchTopic, serveLearning, workerStatus } from "../src/skills/practice.ts";
 import { createUpload, credentialName, possibleTitle, validateDiscovery } from "../src/skills/provider.ts";
 import { improvementPrompt, type Proposal } from "../src/skills/recipe.ts";
 import { reportSchema, researchPrompt } from "../src/skills/research.ts";
 import { blackBorders, sceneMatches, traceMoe } from "../src/skills/scene.ts";
-import { providerFixture, reportFixture } from "./fixtures.ts";
+import { lookupFixture, providerFixture, reportFixture } from "./fixtures.ts";
 
 const proposal: Proposal = {
     recipe: { tool: "scene_match", crop: "black_borders", minimum: 90, margin: 4 },
@@ -23,6 +24,88 @@ const proposal: Proposal = {
 };
 
 describe("learning jobs", () => {
+    it("validates the endpoint, evidence example, input grammar and review status", () => {
+        const spec = lookupFixture.lookup;
+        expect(checkLookup(lookupFixture)?.exampleUrl).toBe("https://api.example.com/repos/test/project");
+        expect(checkLookup({ ...lookupFixture, decision: "unresolved" })).toBeUndefined();
+        expect(checkLookup({ ...lookupFixture, sources: [] })).toBeUndefined();
+        for (const input of ["../owner", "evil?key=secret", "name%2fuser", "a/b/c", "a//b", "@bob", "1234567890/test", "user name/test"]) {
+            expect(acceptsInput(spec, input)).toBe(false);
+        }
+        for (const endpoint of [
+            "http://api.example.com/{input}",
+            "https://{input}.example.com/data",
+            "https://127.0.0.1/{input}",
+            "https://api.example.com/delete/{input}",
+            "https://api.example.com/{input}?key=test",
+            "https://api.example.com/{input}/../foo",
+            "https://api.example.com/{input}#fragment",
+        ]) {
+            expect(checkLookup({ ...lookupFixture, lookup: { ...spec, endpoint } })).toBeUndefined();
+        }
+        for (const exampleJson of ["{}", "not-json", '{"stats":{"stars":27}}']) {
+            expect(checkLookup({ ...lookupFixture, lookup: { ...spec, exampleJson } })).toBeUndefined();
+        }
+    });
+    it("executes a single pinned GET and only exposes approved JSON fields", async () => {
+        const calls: RequestOptions[] = [];
+        let statusCode = 200;
+        let stars: unknown = 123;
+        const send = (options: RequestOptions, respond: (response: Readable) => void) => {
+            const req = new EventEmitter();
+            return Object.assign(req, {
+                end() {
+                    calls.push(options);
+                    respond(
+                        Object.assign(Readable.from([Buffer.from(JSON.stringify({ stats: { stars }, secret: "private" }))]), {
+                            statusCode,
+                            headers: { "content-type": "application/json" },
+                        }),
+                    );
+                },
+            });
+        };
+        const run = createPublicLookup({ resolve: async () => [{ address: "8.8.8.8", family: 4 }], send: send as unknown as typeof request });
+        const signal = new AbortController().signal;
+        expect(await run(lookupFixture, "new/project", signal, () => true)).toBe("Stars = 123");
+        expect(calls[0]).toMatchObject({ method: "GET", hostname: "8.8.8.8", servername: "api.example.com", path: "/repos/new/project" });
+        stars = "<script>bad()</script>";
+        expect(await run(lookupFixture, "new/project", signal, () => true)).toBeUndefined();
+        statusCode = 302;
+        await expect(run(lookupFixture, "new/project", signal, () => true)).rejects.toThrow("Provider failed");
+        await expect(run(lookupFixture, "new/project", signal, () => false)).rejects.toThrow("Cancelled");
+        expect(calls).toHaveLength(3);
+    });
+    it("binds approval to the reviewed version and invalidates it on replacement and forgetting", () => {
+        const root = mkdtempSync(join(tmpdir(), "akane-approvals-"));
+        const path = join(root, "skills.db");
+        const clock = new ManualClock();
+        let catalog = new Catalog(path, clock);
+        try {
+            const stage = () => catalog.stageResearch("repository statistics", lookupFixture, "room", "m1", "admin");
+            const id = stage();
+            const view = () => catalog.researchReports()[0]?.revision ?? "";
+            const original = view();
+            expect(catalog.decideLookup(id, original, "approve")).toBe(true);
+            catalog.close();
+            catalog = new Catalog(path, clock);
+            expect(catalog.lookupReport(1)).toEqual(lookupFixture);
+            expect(catalog.decideLookup(id, view(), "revoke")).toBe(true);
+            expect(catalog.lookupReport(1)).toBeUndefined();
+            expect(catalog.decideLookup(id, original, "approve")).toBe(false);
+            expect(catalog.decideLookup(id, view(), "approve")).toBe(true);
+            expect(catalog.lookupReport(1)).toBeUndefined();
+            catalog.stageResearch("repository statistics", { ...lookupFixture, service: "replacement" }, "room", "m2", "admin");
+            expect(catalog.activeLookups()).toEqual([]);
+            expect(catalog.decideLookup(id, original, "approve")).toBe(false);
+            expect(catalog.decideLookup(id, view(), "approve")).toBe(true);
+            catalog.forgetResearchAccount("admin");
+            expect(catalog.activeLookups()).toEqual([]);
+        } finally {
+            catalog.close();
+            rmSync(root, { recursive: true });
+        }
+    });
     it("sends a bounded public subject through the socket and shares the daily allowance with scene jobs", async () => {
         const root = mkdtempSync(join(tmpdir(), "akane-research-"));
         const path = join(root, "worker.sock");

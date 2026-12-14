@@ -14,6 +14,19 @@ export const reportFixture: Report = {
     mockTests: "test",
 };
 
+export const lookupFixture = {
+    ...reportFixture,
+    decision: "candidate" as const,
+    sources: ["https://docs.example.com/guide"],
+    lookup: {
+        endpoint: "https://api.example.com/repos/{input}",
+        input: "repository" as const,
+        auth: "none" as const,
+        fields: [{ label: "Stars", path: "stats.stars", expected: "42" }],
+        exampleInput: "test/project",
+        exampleJson: JSON.stringify({ stats: { stars: 42 } }),
+    },
+};
 export const providerFixture = {
     service: "Test index",
     documentation: "https://images.example.com/docs",
