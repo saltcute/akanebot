@@ -109,12 +109,68 @@ describe("learning jobs", () => {
             await expect(invoke("BV1x; rm -rf")).rejects.toThrow();
             await expect(invoke("not a video")).rejects.toThrow();
             expect(await invoke("BV1hello0000")).toEqual({ text: "ran BV1hello0000", images: [] });
-            expect((await workerStatus(clock, path))?.last?.kind).toBe("skill");
+            expect((await workerStatus(clock, path))?.skills).toEqual({ running: 0, queued: 0, warm: false });
             await expect(invoke("BV9revoke000")).rejects.toThrow();
             await expect(invoke("BV1after0000")).rejects.toThrow();
             expect(calls).toEqual(["BV1hello0000", "BV9revoke000"]);
             expect(catalog.practiceAvailable()).toBe(true);
         } finally {
+            server.close();
+            server.closeAllConnections();
+            catalog.close();
+            rmSync(root, { recursive: true });
+        }
+    });
+    it("runs skills in a lane of their own, two at a time, never behind learning", async () => {
+        const root = mkdtempSync(join(tmpdir(), "akane-lanes-"));
+        const path = join(root, "test.sock");
+        const clock = new ManualClock();
+        const catalog = new Catalog(":memory:", clock);
+        const session = catalog.sessions.create({ room: "room", owner: "owner", source: "source" }, "program", "video info", {
+            task: "Read a video's title",
+        });
+        const id = catalog.storeSkill(session, reportFixture);
+        catalog.activateSkill(id);
+        const learning = Promise.withResolvers<typeof reportFixture>();
+        const gates: PromiseWithResolvers<void>[] = [];
+        const started: string[] = [];
+        const server = serveLearning(
+            path,
+            catalog,
+            clock,
+            async () => proposal,
+            undefined,
+            async () => learning.promise,
+            async (_, __, ___, input) => {
+                started.push(input);
+                const gate = Promise.withResolvers<void>();
+                gates.push(gate);
+                await gate.promise;
+                return { text: `ran ${input}`, images: [] };
+            },
+            undefined,
+            () => true,
+        );
+        await once(server, "listening");
+        try {
+            const signal = new AbortController().signal;
+            // A research job takes the learning queue and doesn't let go.
+            const research = learnSkill({ task: "Check Steam game prices." }, signal, path, "operator");
+            await expect.poll(async () => (await workerStatus(clock, path))?.current?.kind).toBe("research");
+            const runs = ["BV1aaaaaaaa1", "BV1bbbbbbbb2", "BV1cccccccc3"].map((input) => runSkill(id, input, signal, path));
+            await expect.poll(() => started.length).toBe(2);
+            expect(await workerStatus(clock, path)).toMatchObject({ queued: 0, skills: { running: 2, queued: 1, warm: true } });
+            gates[0]?.resolve();
+            await expect.poll(() => started.length).toBe(3);
+            for (const gate of gates) gate.resolve();
+            await expect.poll(() => gates.length).toBe(3);
+            for (const gate of gates) gate.resolve();
+            expect((await Promise.all(runs)).map((output) => output.text)).toEqual(["ran BV1aaaaaaaa1", "ran BV1bbbbbbbb2", "ran BV1cccccccc3"]);
+            expect((await workerStatus(clock, path))?.current?.kind).toBe("research");
+            learning.resolve(reportFixture);
+            await research;
+        } finally {
+            learning.resolve(reportFixture);
             server.close();
             server.closeAllConnections();
             catalog.close();
@@ -264,7 +320,8 @@ describe("learning jobs", () => {
         await once(server, "listening");
         try {
             const signal = new AbortController().signal;
-            expect(await workerStatus(clock, path)).toEqual({ available: true, queued: 0, current: null, last: null, startedAt: 1000 });
+            const idle = { running: 0, queued: 0, warm: false };
+            expect(await workerStatus(clock, path)).toEqual({ available: true, queued: 0, current: null, last: null, startedAt: 1000, skills: idle });
             await clock.advance(200);
             const job = practice(signal, path);
             await started.promise;
@@ -279,6 +336,7 @@ describe("learning jobs", () => {
                 startedAt: 1000,
                 current: null,
                 last: { kind: "training", result: "completed", startedAt: 1200, finishedAt: 1500 },
+                skills: idle,
             });
             await clock.advance(86_400_000);
             expect((await workerStatus(clock, path))?.available).toBe(true);

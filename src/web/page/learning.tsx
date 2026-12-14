@@ -182,6 +182,10 @@ function Worker({ refreshId }: { refreshId: number }) {
                                 ),
                             ],
                             ["Operator requests", "No daily cap"],
+                            [
+                                "Skill runs",
+                                `${status.skills.running} running · ${status.skills.queued} waiting · ${status.skills.warm ? "a fresh pair is ready" : "no pair warmed yet"}`,
+                            ],
                             ["Queued jobs", status.queued],
                             ["Self-initiated run", status.available ? "Available today" : "Used today · resets at 00:00 UTC"],
                         ]}

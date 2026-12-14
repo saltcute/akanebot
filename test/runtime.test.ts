@@ -930,7 +930,14 @@ describe("Runtime", () => {
             return { ...env, topics, learning, catalog };
         }
         it("describes actual research access for technical replies even with automatic practice exhausted", async () => {
-            const worker: WorkerStatus = { available: false, startedAt: 0, current: null, last: null, queued: 0 };
+            const worker: WorkerStatus = {
+                available: false,
+                startedAt: 0,
+                current: null,
+                last: null,
+                queued: 0,
+                skills: { running: 0, queued: 0, warm: false },
+            };
             let online = true;
             const { adapter, technical, settle, catalog, topics } = await school(
                 { request: "none", skill: "none", subject: "" },
@@ -970,7 +977,14 @@ describe("Runtime", () => {
                     workerStatus: async () => {
                         probes++;
                         if (!online) throw new Error("private socket error");
-                        return { available: true, startedAt: 0, current: null, last: null, queued: 0 };
+                        return {
+                            available: true,
+                            startedAt: 0,
+                            current: null,
+                            last: null,
+                            queued: 0,
+                            skills: { running: 0, queued: 0, warm: false },
+                        };
                     },
                 },
             );

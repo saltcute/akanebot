@@ -10,6 +10,9 @@ import {
     proposeChange,
     runWorker,
     sandboxTask,
+    skillRunnerWarm,
+    stopSkillRunner,
+    warmSkillRunner,
 } from "../llm/learning.ts";
 import { Catalog, evaluate, SKILL_PATH } from "../skills/catalog.ts";
 import { LEARNING_SOCKET, serveLearning } from "../skills/practice.ts";
@@ -86,13 +89,20 @@ async function main() {
                     buildSkill,
                     executeSkill,
                     (c, s, task, live) => proposeChange(c, s, task, live),
+                    skillRunnerWarm,
                 );
                 await new Promise<void>((resolve, reject) => {
                     server.once("error", reject);
-                    server.once("listening", () => console.log("Ready for operator requests and one self-initiated job per UTC day."));
+                    server.once("listening", () => {
+                        // A skill run starts from a pair of containers already set up, and the next one warms behind it.
+                        warmSkillRunner(clock);
+                        console.log("Ready for operator requests and one self-initiated job per UTC day.");
+                    });
                     const finish = () => {
-                        server.close(() => resolve());
-                        server.closeAllConnections();
+                        void stopSkillRunner().finally(() => {
+                            server.close(() => resolve());
+                            server.closeAllConnections();
+                        });
                     };
                     process.once("SIGINT", finish);
                     process.once("SIGTERM", finish);

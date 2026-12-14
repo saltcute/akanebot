@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -99,7 +99,8 @@ export function workerArgs(action: Task | "login" | "status" | "verify", network
         ...networks,
         "--pull=never",
         "--name",
-        uncredentialed(action) ? `${container}-executor` : container,
+        // Jobs with the login run one at a time under one name. The rest can run side by side, so each gets its own.
+        uncredentialed(action) ? `${container}-executor-${process.pid}-${++executors}` : container,
         "--read-only",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
@@ -162,8 +163,155 @@ export async function testSkill(
     return reportSchema.parse({ ...draft, checks });
 }
 
+/**
+ * Runs a skill in a pair of brand-new containers. When the pool is on, a pair started ahead and already set up takes the run,
+ * and the next pair starts at once, so a run waits only for the script. Every pair runs once and is thrown away.
+ */
 export async function executeSkill(clock: Clock, signal: AbortSignal, script: string, input: string): Promise<SkillOutput> {
-    return skillOutputSchema.parse(await runJob(clock, signal, "execute", JSON.stringify({ script, input: skillInput.parse(input) })));
+    const payload = JSON.stringify({ script, input: skillInput.parse(input) });
+    const pair = takePair(clock);
+    try {
+        return skillOutputSchema.parse(await pair.run(payload, signal, clock));
+    } finally {
+        await pair.dispose();
+    }
+}
+
+type Pair = {
+    ready: Promise<void>;
+    failed: boolean;
+    run: (payload: string, signal: AbortSignal, clock: Clock) => Promise<unknown>;
+    dispose: () => Promise<void>;
+};
+
+/** How long a skill may take once handed its input, script and pictures included. */
+const SKILL_RUN_MS = 120_000;
+/** A warm pair is replaced well before its containers' own time limits end it. */
+const MAX_WARM_MS = 15 * 60_000;
+let warm: { pair: Pair; cancel: () => void } | undefined;
+let pooling = false;
+
+/** Keeps one pair warm from now on. Only the long-running worker does this, never a one-off command. */
+export function warmSkillRunner(clock: Clock) {
+    pooling = true;
+    rewarm(clock);
+}
+
+export async function stopSkillRunner() {
+    pooling = false;
+    const current = warm;
+    warm = undefined;
+    current?.cancel();
+    await current?.pair.dispose();
+}
+
+export function skillRunnerWarm() {
+    return !!warm && !warm.pair.failed;
+}
+
+function rewarm(clock: Clock) {
+    if (!pooling || warm) return;
+    const pair = startPair(clock);
+    const entry = {
+        pair,
+        cancel: clock.setTimer(MAX_WARM_MS, () => {
+            if (warm?.pair !== pair) return;
+            warm = undefined;
+            void pair.dispose();
+            rewarm(clock);
+        }),
+    };
+    warm = entry;
+    pair.ready.catch(() => {
+        // Docker may be busy or down. The next run starts its own pair, which tries again.
+        if (warm?.pair === pair) {
+            warm.cancel();
+            warm = undefined;
+        }
+        void pair.dispose();
+    });
+}
+
+function takePair(clock: Clock): Pair {
+    const current = warm && !warm.pair.failed ? warm : undefined;
+    if (current) {
+        current.cancel();
+        warm = undefined;
+    }
+    rewarm(clock);
+    return current?.pair ?? startPair(clock);
+}
+
+/** A workspace and a credential-free worker on networks of their own, set up as far as they can be before a skill arrives. */
+function startPair(clock: Clock): Pair {
+    const name = `akanebot-job-${process.pid}-${++nextJob}`;
+    const cleanup: string[][] = [];
+    let child: ChildProcess | undefined;
+    let lines: AsyncIterator<string> | undefined;
+    let disposed: Promise<void> | undefined;
+    const pair: Pair = {
+        failed: false,
+        ready: (async () => {
+            const inner = await docker("docker", [
+                "network",
+                "create",
+                "--internal",
+                "--opt",
+                "com.docker.network.bridge.gateway_mode_ipv4=isolated",
+                name,
+            ]);
+            cleanup.push(["network", "rm", inner.stdout.trim()]);
+            const outer = await docker("docker", ["network", "create", `${name}-out`]);
+            cleanup.push(["network", "rm", outer.stdout.trim()]);
+            const sandbox = await docker("docker", workspaceArgs(name));
+            cleanup.push(["container", "rm", "--force", "--volumes", sandbox.stdout.trim()]);
+            const args = workerArgs("execute", [`--network=${name}-out`, `--network=name=${name},alias=gateway`]);
+            const workerName = args[args.indexOf("--name") + 1] ?? "";
+            cleanup.push(["container", "rm", "--force", workerName]);
+            child = spawn("docker", args, { stdio: ["pipe", "pipe", "ignore"] });
+            child.stdin?.on("error", () => {});
+            const stdout = child.stdout;
+            if (!stdout) throw new Error("Missing worker output");
+            lines = createInterface({ input: stdout })[Symbol.asyncIterator]();
+            let cancel = () => {};
+            const timeout = new Promise<never>((_, reject) => {
+                cancel = clock.setTimer(90_000, () => reject(new Error("Worker never got ready")));
+            });
+            const first = await Promise.race([lines.next(), timeout]).finally(() => cancel());
+            if (first.done || first.value !== JSON.stringify({ ready: true })) throw new Error("Worker never got ready");
+        })(),
+        run: async (payload, signal, runClock) => {
+            await pair.ready;
+            signal.throwIfAborted();
+            const { stdin } = child ?? {};
+            if (!stdin || !lines) throw new Error("Missing worker");
+            const stop = runClock.setTimer(SKILL_RUN_MS, () => void pair.dispose());
+            const abort = () => void pair.dispose();
+            signal.addEventListener("abort", abort, { once: true });
+            try {
+                stdin.end(payload);
+                let last = "";
+                for (let line = await lines.next(); !line.done; line = await lines.next()) if (line.value.trim()) last = line.value;
+                signal.throwIfAborted();
+                if (!last) throw new Error("No result");
+                return JSON.parse(last);
+            } finally {
+                stop();
+                signal.removeEventListener("abort", abort);
+            }
+        },
+        dispose: () => {
+            disposed ??= (async () => {
+                child?.kill();
+                for (const args of cleanup.reverse()) await docker("docker", args).catch(() => {});
+            })();
+            return disposed;
+        },
+    };
+    pair.ready.catch(() => {
+        pair.failed = true;
+    });
+    return pair;
 }
 
 /** The committed source the change is made against. Ignored files, so config, keys and data, are never in it. */
@@ -224,6 +372,7 @@ export function workspaceArgs(network: string, disk = false) {
 }
 
 let nextJob = 0;
+let executors = 0;
 // Allocate fresh networks per job. The workspace has no route to the host or the Internet.
 // Only the trusted controller has an external interface. Never mount the Docker socket.
 async function withWorkspace<T>(signal: AbortSignal, offline: boolean, work: (networks: string[]) => Promise<T>, disk = false) {

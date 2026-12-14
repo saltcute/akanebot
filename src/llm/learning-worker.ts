@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFil
 import { rootCertificates } from "node:tls";
 import { Codex } from "@openai/codex-sdk";
 import { z } from "zod";
+import { SystemClock, sleep } from "../lib/clock.ts";
 import {
     changeDraftSchema,
     changePrompt,
@@ -50,6 +51,28 @@ const base64 = z.string().regex(/^[A-Za-z0-9+/]*={0,2}$/);
 const GIT = "git -c user.name=akane -c user.email=akane@localhost -c init.defaultBranch=main";
 const INIT_REPO = `set -e; cd /work/repo; ${GIT} init -q; ${GIT} add -A; ${GIT} commit -qm base`;
 const INSTALL = `set -eo pipefail; npm install -g pnpm@${PNPM_VERSION} >/dev/null 2>&1; cd /work/repo; pnpm install --frozen-lockfile 2>&1 | tail -c 3000`;
+
+/** Waits for the workspace's shell server, which starts alongside this container. */
+async function workspaceUp() {
+    const clock = new SystemClock();
+    for (let attempt = 0; attempt < 40; attempt++) {
+        try {
+            if ((await shell("true", "", 5)).exitCode === 0) return;
+        } catch {
+            // Not listening yet.
+        }
+        await sleep(clock, 250);
+    }
+    throw new Error("Workspace unavailable");
+}
+
+/** All of standard input, read without blocking the proxy that runs in this same process. */
+async function readInput() {
+    let text = "";
+    process.stdin.setEncoding("utf8");
+    for await (const chunk of process.stdin) text += chunk;
+    return text;
+}
 
 function loggedIn(): boolean {
     const check = spawnSync(binary, ["login", "status"], { env, encoding: "utf8" });
@@ -106,10 +129,14 @@ git --version && npm --version`);
         if (existsSync("/account/auth.json") || existsSync(auth)) throw new Error("Execution must be credential-free");
         const close = await startGateway();
         try {
-            const task = z.strictObject({ script: z.string().min(1).max(20000), input: skillInput }).parse(JSON.parse(readFileSync(0, "utf8")));
+            // Everything that doesn't depend on the skill happens first, so a pair can be started ahead and wait here ready.
+            await workspaceUp();
             const setup = await shell("python3 -m venv /work/venv && mkdir -p /work/out");
+            if (setup.exitCode !== 0) throw new Error("Workspace setup failed");
+            console.log(JSON.stringify({ ready: true }));
+            const task = z.strictObject({ script: z.string().min(1).max(20000), input: skillInput }).parse(JSON.parse(await readInput()));
             const saved = await shell("cat > /work/skill.sh", task.script);
-            if (setup.exitCode !== 0 || saved.exitCode !== 0) throw new Error("Workspace setup failed");
+            if (saved.exitCode !== 0) throw new Error("Workspace setup failed");
             // Standard error is the script's own diagnostics. Only standard output is the result.
             const response = await shell("bash /work/skill.sh 2>/dev/null", `${task.input}\n`, 60);
             if (response.exitCode !== 0) throw new Error("Program failed");

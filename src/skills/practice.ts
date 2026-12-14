@@ -22,6 +22,7 @@ import { type LiveJob, type SessionKey, sessionTask } from "./sessions.ts";
 export type Train = (clock: Clock, signal: AbortSignal, live?: LiveJob) => Promise<Proposal>;
 export type JobOrigin = "operator" | "automatic";
 export const LEARNING_SOCKET = "data/learn.sock";
+const SKILL_LANES = 2;
 const jobInfo = z.strictObject({ kind: z.enum(["discovery", "training", "research", "skill", "change"]), startedAt: z.number().int() });
 const statusSchema = z.strictObject({
     startedAt: z.number().int(),
@@ -29,6 +30,8 @@ const statusSchema = z.strictObject({
     queued: z.number().int().nonnegative(),
     current: jobInfo.nullable(),
     last: jobInfo.extend({ finishedAt: z.number().int(), result: z.enum(["completed", "cancelled", "failed"]) }).nullable(),
+    /** Skill runs have a lane of their own, so they never wait behind learning. */
+    skills: z.strictObject({ running: z.number().int().nonnegative(), queued: z.number().int().nonnegative(), warm: z.boolean() }),
 });
 export type WorkerStatus = z.infer<typeof statusSchema>;
 
@@ -130,6 +133,7 @@ export function serveLearning(
     researchJob?: (clock: Clock, signal: AbortSignal, task: SkillTask, live?: LiveJob) => Promise<Report>,
     execute?: (clock: Clock, signal: AbortSignal, script: string, input: string) => Promise<SkillOutput>,
     changeJob?: (clock: Clock, signal: AbortSignal, task: string, live?: LiveJob) => Promise<ChangeReport>,
+    skillRunnerWarm: () => boolean = () => false,
 ) {
     const startedAt = clock.now();
     let current: WorkerStatus["current"] = null;
@@ -137,10 +141,42 @@ export function serveLearning(
     // The named container and subscription login are shared. Only start the next job after the previous one exits.
     let tail = Promise.resolve();
     const waiting = new Set<AbortController>();
+    // Skill runs share no queue with learning, which can take half an hour. A few run side by side, each in its own containers.
+    let skillsRunning = 0;
+    const skillWaiting: (() => void)[] = [];
+    const skillSlot = (signal: AbortSignal) =>
+        new Promise<(() => void) | undefined>((resolve) => {
+            const take = () => {
+                skillsRunning++;
+                resolve(() => {
+                    skillsRunning--;
+                    skillWaiting.shift()?.();
+                });
+            };
+            if (skillsRunning < SKILL_LANES) return take();
+            const entry = () => {
+                signal.removeEventListener("abort", drop);
+                take();
+            };
+            const drop = () => {
+                const at = skillWaiting.indexOf(entry);
+                if (at >= 0) skillWaiting.splice(at, 1);
+                resolve(undefined);
+            };
+            skillWaiting.push(entry);
+            signal.addEventListener("abort", drop, { once: true });
+        });
     const server = createServer(async (req, res) => {
         if (req.method === "GET" && req.url === "/status") {
             try {
-                const status: WorkerStatus = { startedAt, current, last, queued: waiting.size, available: catalog.practiceAvailable() };
+                const status: WorkerStatus = {
+                    startedAt,
+                    current,
+                    last,
+                    queued: waiting.size,
+                    available: catalog.practiceAvailable(),
+                    skills: { running: skillsRunning, queued: skillWaiting.length, warm: skillRunnerWarm() },
+                };
                 res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(status));
             } catch {
                 res.writeHead(503).end();
@@ -184,6 +220,29 @@ export function serveLearning(
             res.writeHead(403).end();
             return;
         }
+        if (task && execute) {
+            const run = new AbortController();
+            res.on("close", () => run.abort());
+            const release = await skillSlot(run.signal);
+            if (!release) return;
+            try {
+                // Resolve the immutable ID only once it's this run's turn. No script comes from the socket.
+                const skill = catalog.skill(task.id);
+                if (!skill || !acceptsInput(skill, task.input)) {
+                    res.writeHead(409).end();
+                    return;
+                }
+                const output = skillOutputSchema.parse(await execute(clock, run.signal, skill.script, task.input));
+                run.signal.throwIfAborted();
+                if (catalog.skill(task.id)?.script !== skill.script) throw new Error("Revoked");
+                res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(output));
+            } catch {
+                if (!res.headersSent) res.writeHead(503).end();
+            } finally {
+                release();
+            }
+            return;
+        }
         if (!operator && !catalog.practiceAvailable()) {
             res.writeHead(429).end();
             return;
@@ -201,21 +260,6 @@ export function serveLearning(
         waiting.delete(job);
         try {
             if (job.signal.aborted || res.destroyed) return;
-            if (task && execute) {
-                // Resolve the immutable ID only after waiting for the queue. No script comes from the socket.
-                const skill = catalog.skill(task.id);
-                if (!skill || !acceptsInput(skill, task.input)) {
-                    res.writeHead(409).end();
-                    return;
-                }
-                current = { kind: "skill", startedAt: clock.now() };
-                const output = skillOutputSchema.parse(await execute(clock, job.signal, skill.script, task.input));
-                job.signal.throwIfAborted();
-                if (catalog.skill(task.id)?.script !== skill.script) throw new Error("Revoked");
-                last = { ...current, finishedAt: clock.now(), result: "completed" };
-                res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(output));
-                return;
-            }
             let live: LiveJob | undefined;
             const key = req.headers["x-learning-session"];
             if (key !== undefined) {
