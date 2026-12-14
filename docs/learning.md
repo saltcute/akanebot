@@ -15,7 +15,7 @@ pnpm learn build
 pnpm learn verify
 ```
 
-The demo uses an in-memory database and synthetic proposal. The build prepares the Codex controller and a separate execution image. Rebuild after updating the worker, workspace, schemas or dependencies. `pnpm learn serve` also rebuilds by itself when it starts and finds the images older than the files they're made from, as after you deploy a change to the worker. It never builds them the first time. Verification runs the CLI offline, exercises Python and Node in a separate workspace, and checks that the login volume, bot files, Docker socket and direct network route are absent. None of these steps uses subscription quota.
+The demo uses an in-memory database and synthetic proposal. The build prepares the Codex controller and a separate execution image. Rebuild after updating the worker, workspace, schemas or dependencies. `pnpm learn serve` also rebuilds by itself when it starts and finds the images older than the files they're made from or the code that builds them, as after you deploy a change to the worker. It makes everything it copies in readable by the job's user, since the service runs with umask 077. It never builds them the first time. Verification runs the CLI offline, exercises Python and Node in a separate workspace, and checks that the login volume, bot files, Docker socket and direct network route are absent. None of these steps uses subscription quota.
 
 ### Sign in with ChatGPT
 

@@ -1,5 +1,5 @@
 import { EventEmitter, once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import type { RequestOptions, request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { appConfigSchema } from "../src/config.ts";
 import { ManualClock } from "../src/lib/clock.ts";
-import { testSkill, workerArgs, workerSources, workspaceArgs } from "../src/llm/learning.ts";
+import { readableByJobs, testSkill, workerArgs, workerSources, workspaceArgs } from "../src/llm/learning.ts";
 import { publicDestination } from "../src/llm/workspace.ts";
 import { Catalog, evaluate } from "../src/skills/catalog.ts";
 import { discover, learnSkill, practice, runSkill, serveLearning, workerStatus } from "../src/skills/practice.ts";
@@ -219,6 +219,20 @@ describe("learning jobs", () => {
     it("hashes every file the worker's images are built from, so a worker can tell when they're older than the checkout", () => {
         expect(workerSources()).toMatch(/^[0-9a-f]{64}$/);
         expect(workerSources()).toBe(workerSources());
+    });
+    it("stages the images' files so the job's user can read them, whatever umask staged them", () => {
+        const root = mkdtempSync(join(tmpdir(), "akane-stage-"));
+        try {
+            mkdirSync(join(root, "app/llm"), { recursive: true, mode: 0o700 });
+            writeFileSync(join(root, "app/llm/worker.ts"), "", { mode: 0o600 });
+            writeFileSync(join(root, "codex"), "", { mode: 0o700 });
+            symlinkSync("/nonexistent", join(root, "app/link"));
+            readableByJobs(root);
+            const mode = (path: string) => statSync(join(root, path)).mode & 0o777;
+            expect([mode("."), mode("app"), mode("app/llm"), mode("app/llm/worker.ts"), mode("codex")]).toEqual([0o755, 0o755, 0o755, 0o644, 0o755]);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
     });
     it("requires exclusively public DNS results in the sandbox proxy", async () => {
         const external = { address: "8.8.8.8" };

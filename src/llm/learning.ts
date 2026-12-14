@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -59,13 +59,17 @@ const WORKER_FILES = [
 ];
 const SOURCES_LABEL = "akanebot.sources";
 
-/** What the images are built from, as one hash, so a worker can tell when its images are older than the checkout. */
+/**
+ * What the images are built from, as one hash, so a worker can tell when its images are older than the checkout. This file
+ * counts too, because it says how they're built.
+ */
 export function workerSources() {
     const src = join(import.meta.dirname, "..");
     const sandbox = join(import.meta.dirname, "sandbox");
     const sdk = import.meta.resolve("@openai/codex-sdk");
     const hash = createHash("sha256").update(`${process.arch}\n`);
     const files = [
+        fileURLToPath(import.meta.url),
         ...WORKER_FILES.map((file) => join(src, file)),
         ...readdirSync(sandbox)
             .sort()
@@ -103,13 +107,29 @@ export function refreshWorker(): "current" | "rebuilt" | "missing" | "failed" {
     }
 }
 
+/**
+ * Makes a build context readable by everyone, keeping only whether each file runs. Images keep the modes they copy and root
+ * owns what they copy, while jobs run as another user. Under the service's umask 077, or from a checkout a deploy wrote under
+ * it, the staged files would otherwise be the owner's alone, and no job could even start.
+ */
+export function readableByJobs(path: string) {
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink()) return;
+    if (!stat.isDirectory()) return chmodSync(path, stat.mode & 0o111 ? 0o755 : 0o644);
+    chmodSync(path, 0o755);
+    for (const entry of readdirSync(path)) readableByJobs(join(path, entry));
+}
+
 // Stage only locked dependencies and the fixed worker. No repo, config, login or live data in the build context.
 export function buildWorker() {
     if (process.platform !== "linux" || !["x64", "arm64"].includes(process.arch)) throw new Error("Build on Linux x64 or arm64.");
     const sources = workerSources();
-    execFileSync("docker", ["build", "-t", workspaceImage, join(import.meta.dirname, "sandbox")], { stdio: "inherit" });
     const root = mkdtempSync(join(tmpdir(), "akane-build-"));
+    const sandbox = mkdtempSync(join(tmpdir(), "akane-sandbox-"));
     try {
+        cpSync(join(import.meta.dirname, "sandbox"), sandbox, { recursive: true });
+        readableByJobs(sandbox);
+        execFileSync("docker", ["build", "-t", workspaceImage, sandbox], { stdio: "inherit" });
         const sdk = import.meta.resolve("@openai/codex-sdk");
         const cli = createRequire(sdk).resolve("@openai/codex/package.json");
         const platform = createRequire(cli).resolve(`@openai/codex-linux-${process.arch}/package.json`);
@@ -141,9 +161,11 @@ WORKDIR /tmp
 ENTRYPOINT ["timeout", "--kill-after=5s", "2430s", "node", "/app/llm/learning-worker.ts"]
 `,
         );
+        readableByJobs(root);
         execFileSync("docker", ["build", "--network=none", "--label", `${SOURCES_LABEL}=${sources}`, "-t", image, root], { stdio: "inherit" });
     } finally {
         rmSync(root, { recursive: true, force: true });
+        rmSync(sandbox, { recursive: true, force: true });
     }
 }
 
