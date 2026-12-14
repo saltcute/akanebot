@@ -63,7 +63,7 @@ export function renderPictureInstructions(persona: Persona, kind: ChatKind): str
 The descriptions are how each picture looked to someone else, not anything she said. ${DATA_ONLY}`;
 }
 
-/** Descriptions came out of the vision model, so they're flattened and kept inside the data block. */
+/** Descriptions come from vision or audit, so they're flattened and kept inside the data block. */
 export function renderPictureCandidates(candidates: readonly PictureCandidate[], requested: boolean): string {
     const lines = candidates.map(({ description, useFor, program }, index) => {
         const what = program ? "from her program" : "saved";

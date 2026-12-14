@@ -94,6 +94,7 @@ type Setup = {
     startAt?: number;
     rngSeed?: number;
     search?: SearchBackend;
+    skillAudit?: FakeResponder;
     vision?: FakeResponder;
     fetchImage?: ImageFetcher;
     picturesPerReply?: number;
@@ -164,6 +165,7 @@ async function setup(options: Setup) {
     const intentModel = new FakeBackend((req) => (options.intent ? normalizeIntent(options.intent(req)) : respond(req)));
     const explicit = new FakeBackend(asMessages(() => "explicit reply"));
     const audit = new FakeBackend((req) => {
+        if (req.images?.length) return asLook(options.skillAudit ?? (() => "一只橘猫"))(req);
         if (req.schema === pictureChoiceSchema) {
             const picture = options.pick?.(req) ?? 0;
             return typeof picture === "number" ? JSON.stringify({ picture }) : picture;
@@ -539,23 +541,25 @@ describe("Runtime", () => {
                 catalog.close();
             }
         });
-        it("shows her the pictures a skill returns only after the vision check, and never an explicit one", async () => {
+        it("screens skill images with audit, skips vision and shows safe images to the reply model", async () => {
             const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
                 .png()
                 .toBuffer();
             const output: SkillResult = { text: "Example title.", images: [{ data: png.toString("base64"), mediaType: "image/png" }] };
             for (const explicit of [false, true]) {
                 // An artist's handle makes art sensitive to keep, not unfit to show.
-                const { adapter, settle, reply, catalog, trace } = await skilled(
-                    { vision: () => JSON.stringify(look({ description: "一张红色的封面", explicit, sensitive: true })), pictureMaxEdge: 64 },
+                const { adapter, settle, reply, catalog, trace, audit, vision } = await skilled(
+                    { skillAudit: () => JSON.stringify(look({ description: "一张红色的封面", explicit, sensitive: true })), pictureMaxEdge: 64 },
                     output,
                 );
                 adapter.say("admin", line);
                 await settle();
                 const answer = reply.calls.at(-1);
+                expect(vision.calls).toHaveLength(0);
+                expect(audit.calls[0]?.images?.[0]?.inline?.mediaType).toBe("image/webp");
                 const shown = answer?.images?.filter((image) => image.label === "[picture 1 from your program]") ?? [];
                 expect(shown).toHaveLength(explicit ? 0 : 1);
-                expect(shown[0]?.inline?.mediaType ?? "image/webp").toBe("image/webp");
+                if (!explicit) expect(shown[0]?.inline).toEqual(audit.calls[0]?.images?.[0]?.inline);
                 expect(answer?.transcript.includes("一张红色的封面")).toBe(!explicit);
                 expect(answer?.volatile.includes("held back unseen because it looked sexual or gory")).toBe(explicit);
                 expect(trace.ofKind("learning.used")[0]?.detail).toEqual({
@@ -659,7 +663,7 @@ describe("Runtime", () => {
                 const { adapter, settle, reply, audit, trace, catalog } = await skilled(
                     {
                         gate: { useSkill: "Video info", skillInput: "BV1xx411c7mD", asksForPicture: asks },
-                        vision: () => JSON.stringify(look({ description: "一张插画", explicit })),
+                        skillAudit: () => JSON.stringify(look({ description: "一张插画", explicit })),
                         pick: () => (choose ? 1 : 0),
                         reply: () => "给",
                         pictureMaxEdge: 64,
@@ -669,11 +673,12 @@ describe("Runtime", () => {
                 adapter.say(who, "@akane 给我发张图 BV1xx411c7mD");
                 await settle();
                 expect(adapter.sentImages).toHaveLength(posted ? 1 : 0);
+                if (!explicit) expect(reply.calls.at(-1)?.images?.[0]?.inline).toBeDefined();
                 if (posted) {
                     const sent = adapter.sentImages[0]?.image;
                     expect(sent?.mime).toBe("image/jpeg");
                     expect(Buffer.from(sent?.bytes ?? []).includes(Buffer.from("private-metadata"))).toBe(false);
-                    expect(audit.calls[0]?.volatile).toContain("<pictures>\n1. (from her program) ");
+                    expect(audit.calls[1]?.volatile).toContain("<pictures>\n1. (from her program) ");
                     expect(reply.calls.at(-1)?.transcript).toContain("<sending>\n(picture 1 from your program) ");
                     expect(trace.ofKind("learning.posted")).toHaveLength(1);
                 }
@@ -687,7 +692,7 @@ describe("Runtime", () => {
             const { adapter, settle, trace, reply, catalog } = await skilled(
                 {
                     gate: { useSkill: "Video info", skillInput: "BV1xx411c7mD", asksForPicture: true },
-                    vision: () => JSON.stringify(look({ description: "一张插画" })),
+                    skillAudit: () => JSON.stringify(look({ description: "一张插画" })),
                     pick: () => 1,
                     reply: () => JSON.stringify({ shouldReply: false, mood: "这张不太对劲 不发了", messages: [] }),
                     pictureMaxEdge: 64,
@@ -703,14 +708,14 @@ describe("Runtime", () => {
             expect(trace.ofKind("reply.chose_silence")).toEqual([]);
             catalog.close();
         });
-        it("posts what her program brought back when asked, even without an audit role", async () => {
+        it("withholds skill images without an audit role", async () => {
             const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
                 .png()
                 .toBuffer();
-            const { adapter, settle, catalog } = await skilled(
+            const { adapter, settle, catalog, vision } = await skilled(
                 {
                     gate: { useSkill: "Video info", skillInput: "BV1xx411c7mD", asksForPicture: true },
-                    vision: () => JSON.stringify(look({ description: "一张插画" })),
+                    skillAudit: () => JSON.stringify(look({ description: "一张插画" })),
                     reply: () => "给",
                     noAudit: true,
                     pictureMaxEdge: 64,
@@ -719,7 +724,8 @@ describe("Runtime", () => {
             );
             adapter.say("admin", "@akane 给我发张图 BV1xx411c7mD");
             await settle();
-            expect(adapter.sentImages).toHaveLength(1);
+            expect(adapter.sentImages).toHaveLength(0);
+            expect(vision.calls).toHaveLength(0);
             catalog.close();
         });
         it("says when a picture couldn't be looked at", async () => {

@@ -76,7 +76,7 @@ const adapter = new CliAdapter({
 
 const fakeFactory: BackendFactory = (_config, model) =>
     new FakeBackend((request) => {
-        if (model === "scripted-vision")
+        if (model === "scripted-vision" || (model === "scripted-audit" && request.images?.length))
             return JSON.stringify({ description: "(a picture)", reactionImage: false, sensitive: false, explicit: false, appeal: 0, useFor: "" });
         if (model === "scripted-extract") return JSON.stringify({ summary: "", importance: 0, emotion: 0, memories: [] });
         if (model === "scripted-consolidate") return JSON.stringify({ replaced: [] });

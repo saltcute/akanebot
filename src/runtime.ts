@@ -2022,7 +2022,7 @@ export class Runtime {
         }
 
         // Choosing silence leaves a saved picture unsent too. A picture her program brought back was asked for and has passed the
-        // vision check, so whether it goes out isn't hers to judge: it goes on its own if she says nothing.
+        // audit check, so whether it goes out isn't hers to judge: it goes on its own if she says nothing.
         const bursts = shouldReply ? toBursts(result.data.messages, lowBattery ? 1 : undefined) : [];
         const sent = shouldReply || going?.program ? going : undefined;
         const posting = sent?.program && sent.picture.post ? { ...sent.picture.post, description: sent.picture.description } : undefined;
@@ -2164,8 +2164,7 @@ export class Runtime {
         const { llm, trace } = this.#options;
         const idField = messageId ? { messageId } : {};
         if (llm.modelOf("audit") === undefined) {
-            // Nothing to judge fit with, so only what was asked for goes: her program's picture, or her closest saved one.
-            const picked = candidates.find((candidate) => candidate.program) ?? (requested ? candidates[0] : undefined);
+            const picked = requested ? candidates[0] : undefined;
             const detail = { offered: candidates.length, picked: picked ? candidates.indexOf(picked) + 1 : 0, unaudited: true };
             trace.record("audit.picture", { channel: key, ...idField, detail: { ...detail, ...(picked ? { program: picked.program } : {}) } });
             return picked;
@@ -2437,7 +2436,7 @@ export class Runtime {
             const [image] = message.images ?? [];
             if (!image) continue;
             const fetched = await this.#fetched(message.platform, image);
-            const look = await this.#lookAt(image, fetched, persona, signal, message.sourceRequest);
+            const look = await this.#lookAt(image, fetched, persona, signal, message.sourceRequest ? "lookup" : "chat");
             if (!look) {
                 // It stays an unread picture. Said here so a picture that never loads isn't a mystery.
                 if (!signal.aborted)
@@ -2618,16 +2617,17 @@ export class Runtime {
         }
     }
 
-    /**
-     * Pictures a skill returned, decoded and shrunk here, then looked at like any other picture. Explicit or sensitive ones are
-     * dropped, and nothing is kept once the reply is written.
-     */
+    /** Audit screens skill pictures before the reply model sees them, then picks which one, if any, to post. */
     async #skillPictures(output: SkillOutput | undefined, signal: AbortSignal): Promise<{ pictures: SkillPicture[]; withheld: Withheld }> {
         const shown: SkillPicture[] = [];
         const withheld: Withheld = { explicit: 0, unreadable: 0 };
         const maxEdge = this.#options.pictureMaxEdge || DEFAULT_SHEET_EDGE;
         for (const image of output?.images ?? []) {
             if (signal.aborted) break;
+            if (!this.#options.llm.canSee("audit")) {
+                withheld.unreadable++;
+                continue;
+            }
             const bytes = Buffer.from(image.data, "base64");
             const frames = (await isAnimated(bytes)) ? await frameSheet(bytes, maxEdge) : undefined;
             const inline = frames?.sheet ?? (await shrinkImage(bytes, maxEdge));
@@ -2636,7 +2636,7 @@ export class Runtime {
                 continue;
             }
             const fetched: FetchedImage = frames ? { animated: true, frames, inline } : { animated: false, inline };
-            const look = await this.#lookAt({ url: "" }, fetched, this.#persona, signal, true);
+            const look = await this.#lookAt({ url: "" }, fetched, this.#persona, signal, "skill");
             if (!look) {
                 if (!signal.aborted) withheld.unreadable++;
                 continue;
@@ -2659,14 +2659,24 @@ export class Runtime {
     }
 
     /** An animation is judged on its frames, so one that turns explicit after a harmless start is never kept or shown again. */
-    async #lookAt(image: ChatImage, fetched: FetchedImage, persona: Persona, signal: AbortSignal, source = false): Promise<ImageLook | undefined> {
+    async #lookAt(
+        image: ChatImage,
+        fetched: FetchedImage,
+        persona: Persona,
+        signal: AbortSignal,
+        source: "chat" | "lookup" | "skill" = "chat",
+    ): Promise<ImageLook | undefined> {
         const { frames } = fetched;
-        const result = await this.#options.llm.generate("vision", {
+        const result = await this.#options.llm.generate(source === "skill" ? "audit" : "vision", {
             stable: renderVisionInstructions(persona),
             transcript: lookRequest(motionOf(fetched), frames?.frames, frames?.seconds),
             volatile: "",
             images: [
-                frames ? { url: image.url, inline: frames.sheet } : source && fetched.inline ? { url: image.url, inline: fetched.inline } : image,
+                frames
+                    ? { url: image.url, inline: frames.sheet }
+                    : source !== "chat" && fetched.inline
+                      ? { url: image.url, inline: fetched.inline }
+                      : image,
             ],
             schema: imageLookSchema,
             maxOutput: VISION_MAX_OUTPUT,

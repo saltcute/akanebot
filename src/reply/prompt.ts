@@ -176,7 +176,7 @@ export function renderOwnImage(description: string): string {
     return `${OWN_IMAGE_PREFIX}: ${description}]`;
 }
 
-/** The picture the audit picked for this reply. Descriptions came out of the vision model, so they stay inside the data block. */
+/** The picture the audit picked for this reply. Descriptions come from vision or audit, so they stay inside the data block. */
 export function renderSending(description: string, label?: string): string {
     const flat = description.replace(/[\r\n<>]+/g, " ").trim();
     return `<sending>\n${label ? `(${label}) ` : ""}${flat}\n</sending>\n`;
