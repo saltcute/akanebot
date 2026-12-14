@@ -1,6 +1,7 @@
 # Copy to config.yaml to customize. config.yaml is ignored by git.
 # Secrets stay in .env; this file only names models and limits.
-# Listed operators who are also admins can ask Akane to learn in any disclosed live group or their listed private chat.
+# Listed operators who are also admins can ask Akane for something she can't do yet, in any disclosed live group or their
+# listed private chat. She writes and tests a program for it in a disposable workspace, then uses it when they ask again.
 # Only /akanebot do source in their own private chat can authorize a still for upload.
 # Approve individual services and uploads in the Learning tab. See docs/learning.md.
 # learning:
@@ -11,7 +12,7 @@
 #   permissions:                 # Optional. These are the defaults when enabled.
 #     research: automatic
 #     createSkills: automatic
-#     installTools: approval
+#     installTools: approval     # automatic puts a skill she wrote in use once it passes its tests, without the console
 #     externalUploads: approval
 
 persona: personas/akane.md

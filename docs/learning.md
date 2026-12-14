@@ -1,6 +1,6 @@
 # Learning with Codex
 
-Akane has a disposable Linux workspace. She can write and run arbitrary shell programs, install packages, test ideas, and propose reusable tools. Approved tools work without another config edit or deployment. For anime stills, the built-in trace.moe connector also learns when to crop and how to handle close matches.
+Akane has a disposable Linux workspace. When an operator asks her for something she can't do yet, she writes a program for it there, tests it on real input, and keeps it as a **skill**: a script with one input that returns text and up to two pictures. Once a skill is in use she runs it whenever the operator asks for what it does, without another config edit or deployment. For anime stills, the built-in trace.moe connector also learns when to crop and how to handle close matches.
 
 The feature defaults to off. The operator can also ask Codex to research an unfamiliar task outside chat. The [design proposal](skill-learning-proposal.md) covers longer-term plans.
 
@@ -73,30 +73,36 @@ Linking accounts under `people` shares person-level protections such as opt-out.
 
 ## Ask in chat
 
-In any enabled group or private chat, ask Akane directly in a single message. You can mention her, call her by name, or simply ask whether she can do a specific task. No command or image is required.
+In any enabled group or private chat, ask Akane directly in a single message. You can mention her, call her by name, ask whether she can do something, or just tell her to. No command is required. Put an example in the same line when there is one, such as a video ID, so she tests on what you actually meant.
 
 | Example | What can happen |
 | --- | --- |
+| “你能看 b 站视频的封面和简介吗 BV1xx411c7mD” | She writes and tests a program that reads a video's description and cover from its ID, then answers about that video. |
+| “Akane, could you learn to check Steam game prices?” | She builds a price lookup skill. |
+| “能不能按关键词搜 Pixiv 插画？” | She builds a keyword search skill. |
+| “Learn to convert decimal numbers to Roman numerals” | She builds a local conversion skill. |
 | “小茜，学一下怎么用 SauceNAO 找插画出处” | Research a reverse image search service for review. |
 | “Learn how to identify the episode from an anime screenshot” | Propose a scene recipe for review. |
-| “Akane, could you learn to check Steam game prices?” | Research the public lookup and save a draft under **Learning → Capability research**. |
-| “Akane, can you find who drew this?” | Research a missing image source tool without uploading the picture. |
-| “Can you compare Steam prices across regions?” | Research a way to compare regional prices if she lacks that capability. |
-| “能不能按关键词搜 Pixiv 插画？” | Research keyword search without requiring a mention or command. |
 
-**Direct operator requests have no daily learning cap.** A concrete capability question can start research even when her curiosity is low. Ordinary questions she can answer directly stay in chat. She still needs approval to activate a new tool. To explicitly refresh a known method, ask Akane to learn in ordinary language or use `/akanebot learn <skill>` to require an attempt and answer. Both can request another pass on a known topic. A successful research refresh replaces the previous draft for that subject. New recipes and tools still need review. Natural requests use her usual conversation choices. She can learn without replying.
+She only starts something new when none of her abilities already does it. Reading a link only gives a page's title, author and short description, so pictures or other parts of a page count as new.
 
-Jobs run one at a time in arrival order. The worker holds waiting jobs in memory. Withdrawing the message cancels the request, and restarting the service clears the queue. ChatGPT subscription limits and the bot's normal model budget still apply. Check the Learning tab for job status and refresh for new results.
+**What the worker gets.** The intent model turns your line into a short English label, a task of one or two sentences that keeps your constraints, and an example copied word for word from your line. Code checks that the example really is in your line. That task and example go to Codex, together with any guidance. Account IDs, anything that looks like a key, forwards, quotes, cards and other people's lines never do. A line containing someone's account ID isn't considered at all.
 
-The reply role assesses each eligible operator line separately, even when several arrive together. Quoted content, forwards, web pages, attachments and other speakers' lines stay out of that assessment. This can add a model call per line. Muted, opted-out, killed, shadow, edited and backlog messages cannot start learning.
+**How it's built.** Codex searches, writes the script, and runs it for real on your example and other real inputs until it works. It may read anything a visitor can see without logging in, including the public JSON endpoints a site's own pages use. It may not log in, use credentials, get past paywalls, captchas or rate limits, or act on anyone's account. Terms of service are your call: Codex notes anything relevant on the skill's card but doesn't refuse because of it. Your guidance overrides its own choices of method, source and scope. It reports `ready` with the skill, or `blocked` with exactly what it needs from you, such as a key or another source.
 
-The socket accepts fixed image jobs, short public lookup subjects and references to research sessions. For public lookups, the model suggests a generic English phrase such as “steam game prices”. The runtime filters it before it can go to Codex and public web search. Use public topics only. The filter cannot detect every private reference. Editing or removing a source or guidance message drops the associated conversation and its research draft. Forgetting the requester covers their linked accounts. Information already sent cannot be recalled.
+**How it's checked.** A fresh workspace runs every example again. Each must exit cleanly and contain the pieces of text Codex said a correct answer contains. Only then is the version usable. Then, depending on `installTools`, it waits for approval or goes into use. If it went into use and your line had an example, she runs it on that example and replies to your request with the result.
+
+**Direct operator requests have no daily learning cap.** A concrete request can start work even when her curiosity is low. Ordinary questions she can answer directly stay in chat. To explicitly refresh a known skill, ask her to learn it again or use `/akanebot learn <skill>`. A refresh saves a new version, and an active one replaces the old. Natural requests use her usual conversation choices. She can learn without replying.
+
+Jobs run one at a time in arrival order. The worker holds waiting jobs in memory. Withdrawing the message cancels the request, and restarting the service clears the queue. ChatGPT subscription limits and the bot's normal model budget still apply. Check the Learning tab for job status.
+
+The reply role assesses each eligible operator line separately, even when several arrive together. Quoted content, forwards, web pages, attachments and other speakers' lines stay out of that assessment. This can add a model call per line. Muted, opted-out, killed, shadow, edited and backlog messages cannot start learning. Editing or removing a source or guidance message drops the associated conversation and the skills it produced. Forgetting the requester covers their linked accounts. Information already sent cannot be recalled.
 
 ### Asking about access
 
-Ask “你能联网吗？” or “Can you make HTTP requests?” to ask about existing access. Akane gets a fresh description of web search, remaining search availability and supported link reading when she replies. A specific request such as “Can you compare Steam prices across regions?” can start research.
+Ask “你能联网吗？” or “Can you make HTTP requests?” to ask about existing access. Akane gets a fresh description of web search, remaining search availability and which links she can read when she replies.
 
-When an authorized operator is the only new speaker, Akane also gets the research worker’s connection state and the public names of usable approved tools. A busy worker can queue requests. A reachable worker does not guarantee that an individual site or login will work. Private image lookup depends on an active provider and upload permission. Replies that include the approved tool list in their input are excluded from replay capture.
+When an authorized operator is the only new speaker, Akane is also told that she can build skills, whether her sandbox is up or busy, the skills she has learned, and the real state of anything she's working on in that chat. She's told that list overrides older memories of not being able to do something, and that she can't see inside the work, so she never claims she ran or queued something herself. A reachable worker does not guarantee that an individual site will work. Private image lookup depends on an active provider and upload permission. Replies that include the learned skill list in their input are excluded from replay capture.
 
 ## Guide ongoing research
 
@@ -106,7 +112,8 @@ Name another topic to switch, or reply directly to a visible research update or 
 
 | What to say | What happens |
 | --- | --- |
-| “小茜，试试用 Playwright，只需要关键词搜索。” | Sends a public summary of the new method and constraints to the current job. |
+| “小茜，试试用 Playwright，只需要关键词搜索。” | Sends a summary of the new method and constraints to the current job. |
+| “不要管协议，直接用这个 api” | Overrides an objection the work raised. Codex follows it. |
 | “Akane, how's the Pixiv research going?” | Gives Akane the current state and tool activity for a short update. |
 | “Stop researching Pixiv.” | Cancels the queue entry or interrupts the active worker. |
 | “Try another approach on the Pixiv research.” | Continues with the earlier findings in a fresh workspace. |
@@ -118,15 +125,24 @@ While Codex is running, the controller uses [active-turn steering](https://devel
 
 Sessions live in the skills database. After completion, failure or restart, resuming uses the saved findings, previous guidance and the latest available draft from the same source. Temporary files and processes do not persist. A restarted service leaves interrupted work available to resume manually. Resuming uses Codex subscription quota. Replacing a report invalidates its previous tool approval.
 
-The signed-in console can manage all sessions. Chat controls are restricted to the originating chat and operator account, even when accounts are linked. Older reports can be matched to their original chat using the stored source reference. If it cannot be matched, use the console. Do not include links, credentials, personal details or private material in guidance.
+The signed-in console can manage all sessions. Chat controls are restricted to the originating chat and operator account, even when accounts are linked. Guidance can include links to documentation. Do not include credentials, personal details or private material in it.
 
 Learning never grants image upload permission. The main bot process never imports or executes generated code. Only the isolated workspace runs scripts.
 
 ### Chat check-ins
 
-When you start or resume research in chat, Akane can quote that message in the same chat with one milestone, one question and a final result per run. Routine searches and commands stay in the Learning tab. Group updates are visible to everyone there. Akane writes each reply in the language of the request using the worker’s public findings, the blocker or decision it identified, and any validation results. She can use those findings again when you ask about progress. Raw shell output, scripts and credentials are excluded. If she cannot produce a safe reply, the update stays in Learning.
+When you start or resume work in chat, Akane can quote that message in the same chat with one milestone, one question and a final result per run. Routine searches and commands stay in the Learning tab. Group updates are visible to everyone there. Akane writes each reply in the language of the request from the worker's public findings and test results. The final result depends on the outcome:
 
-Reply directly to her question from the same operator account with a short public example or preference, such as “Keyword search first.” The worker waits up to 90 seconds from asking, then continues if possible. If the run has finished, giving a new instruction such as “换成浏览器自动化吧” can start another run with the previous findings. When there is no saved selection, a single check-in still in view can supply context for ten minutes. Say “继续研究” or “resume research” to retry it without adding a constraint. When several tasks are in view, reply to the relevant update or name the task. Review tools and configure credentials privately outside chat.
+| Outcome | What she says |
+| --- | --- |
+| learned | The skill is in use. If your line had an example, she answers your request from its result and can describe the pictures it returned. |
+| review | It works and waits for your approval in the Learning tab. |
+| blocked | What was tried and what she needs from you. |
+| unverified | It didn't pass its fresh-workspace run. |
+
+She can use those findings again when you ask about progress. Raw shell output, scripts and credentials are excluded. If she cannot produce a safe reply, the update stays in Learning.
+
+Reply directly to her question from the same operator account with a short example or preference, such as “Keyword search first.” The worker waits up to 90 seconds from asking, then continues if possible. If the run has finished, giving a new instruction such as “换成浏览器自动化吧” can start another run with the previous findings and draft. When there is no saved selection, a single check-in still in view can supply context for ten minutes. Say “继续研究” or “resume research” to retry it without adding a constraint. When several tasks are in view, reply to the relevant update or name the task. Review skills and configure credentials privately outside chat.
 
 Check-ins require the request to still be in her working window. Stale updates expire, and a restart does not replay them. Muting, shadow mode, opt-out and normal send limits apply. Runs started only from the console stay in the console.
 
@@ -138,23 +154,23 @@ For an open-ended task, run this on the operator machine while the worker is idl
 pnpm learn sandbox "Write a Python program for Roman numerals, test it on 1984, and verify the answer independently using Node."
 ```
 
-To keep a skill, ask Akane in a live chat, for example “Akane, learn to convert decimal numbers to Roman numerals.” The learning agent can freely run commands and test drafts within the job. It can propose a Bash script that uses Python, Node, package managers, public services or multiple steps. A fresh workspace runs that exact script on the proposed example before it is offered for approval. This check demonstrates one result. It does not establish safety or general accuracy.
+To keep an ability, ask Akane in a live chat instead.
 
-1. In **Learning → Capability research**, review the full script, packages, any potential network destinations and example output. A failed trial can be retried. A successful trial enables **Approve program**.
-2. Approval permits all configured learning operators to run that version. Use the number on its card, for example `/akanebot do lookup 3 1984`, or ask “Akane, convert `1984` to Roman numerals.” Only the public argument is sent to the script on standard input. Programs can transmit it to public sites. Never provide private details, keys or credentials.
-3. The worker reads the approved version from the catalog by ID. It runs in a fresh workspace with no login, with a 60-second program timeout, and returns one plain text line of up to 400 characters as evidence. The chat path waits up to 90 seconds including queue time. Use **Revoke program** to cancel permission. Approval is invalidated when the source report changes or is forgotten.
+## Learned skills
 
-Programs need a running worker. Saving the script preserves its instructions, dependencies declared in the script and example. Changes to the workspace filesystem do not persist. Script arguments are short public values up to 80 characters. Raw scripts, pictures and chat transcripts cannot be passed through the program invocation endpoint.
+**Learning → Learned skills** lists every version with its state, what it does, when she uses it, its input format, the example runs, the hosts it contacts, any terms Codex noted, and the full script.
 
-## Approve a public lookup
+| State | Meaning |
+| --- | --- |
+| pending | Passed every example in a fresh workspace. Approve it to put it in use. |
+| active | In use. Only one version of a skill, and one skill per name, is active at a time. |
+| draft | Blocked, or failed its fresh-workspace run. Never runs. Guide or resume the research to try again. |
+| superseded | A newer version took over. |
+| revoked / rejected | Stopped by you. A revoked version can be approved again. |
 
-1. Ask Akane to learn a public lookup, for example “Akane, learn to check GitHub repository statistics.” Refresh **Learning → Capability research** after research finishes. Existing candidates from an older worker can use **Retry research** to request a mapping.
-2. A compatible **candidate** has a **Public lookup** panel. Check the documentation, destination, identifier format, terms, returned fields and sample. The synthetic test proves that the mapping extracts the expected fields from the supplied example. It cannot prove the service works or permits automation.
-3. For a bearer-authenticated lookup, set the dedicated environment variable shown on the card in the untracked `.env` and restart. Select **Approve lookup** to authorize that version for all configured operator accounts. Choose **Reject draft** to keep it inactive. No separate image permission is involved.
-4. Use the number displayed on the active card. For example, if it is 3, send `/akanebot do lookup 3 owner/repo`. Alternatively ask a direct question with the single public identifier in backticks, for example “Akane, how many stars does `owner/repo` have?” Replace the example with a real public identifier. The model can select an approved tool from the topic list. Code takes the identifier from your message.
-5. **Revoke lookup** stops future use and discards in-flight results. Replacing, deleting or forgetting the originating research invalidates the approval. Approving again assigns a fresh tool number. Data already sent cannot be recalled.
+**How she uses one.** When an operator talks to her, the gate is shown her active skills and may pick one, copying its input from the message. Code runs it only if the input matches the skill's format and appears word for word in that operator's own line, and only if she decided to answer. The skill runs in a fresh workspace with no login, a 60-second limit and a 90-second wait in total. Links are removed from its text before she reads it. Pictures are decoded, shrunk and looked at by the vision model like any chat picture. Explicit or sensitive ones are dropped. She answers from the result in her own words. Guests' messages never run a skill, and a skill never starts her learning the same thing again.
 
-The connector performs one HTTPS GET with a fixed host. Its only variable input is a short ASCII slug, a public number of up to eight digits or an owner/repository pair. Use public identifiers only. It accepts JSON and extracts up to six reviewed scalar fields. URLs, private addresses, redirects, arbitrary headers, free-form queries, scripts and write operations are outside this format. These requests count against the normal daily search cap, run only on individual eligible operator messages, and skip replay capture. Disabling `learning.permissions.installTools` suspends lookup execution.
+**Revoking** stops a skill, and a result still in flight is discarded. Deleting or editing the request that produced it, or forgetting the operator, removes it. Data already sent cannot be recalled. Disabling `learning.permissions.installTools` stops all skills.
 
 ## Discover and approve a service
 
@@ -166,7 +182,7 @@ The **Learning worker** panel on the Learning tab checks the local socket every 
 2. Ask Akane to learn reverse image search. She can also start discovery on a private source request when no service has upload permission and no discovery report exists. Codex receives a fixed public research task for reverse illustration search. When Akane infers a missing capability without being asked to learn, self-initiated research, discovery and training share one attempt per UTC day, including failures. Explicit requests leave that allowance untouched. For another manual proposal use `pnpm learn discover`. CLI jobs use subscription quota separately.
 3. Refresh **Learning**. Inspect the service's documentation, terms, exact destination, request fields and result mapping. Verify them independently. The test checks a synthetic JSON response supplied by Codex. It cannot prove the actual API works. Unsupported APIs produce a report without an install button.
 4. Select **Install tool** to accept a mapping. If a key is needed, the panel shows a service-specific environment variable. Put its value in the untracked `.env` and restart the bot. Keys never go in chat, config, worker prompts or the console.
-5. Select **Allow uploads** and confirm. Only one destination can be active. To switch, choose **Revoke uploads** first. Changed mappings require fresh approvals. Ask again with a new attachment after approval. Decisions survive restarts in `data/skills.db`. No worker is needed for approved lookups.
+5. Select **Allow uploads** and confirm. Only one destination can be active. To switch, choose **Revoke uploads** first. Changed mappings require fresh approvals. Ask again with a new attachment after approval. Decisions survive restarts in `data/skills.db`. No worker is needed for approved image lookups.
 
 Compatible connectors accept a resized WebP via HTTPS multipart POST, optional constant fields, and optional bearer or multipart API-key authentication. Results must expose a JSON array of scored work titles. An ambiguous match yields no title. A title alone cannot establish authorship. Other protocols and arbitrary scripts require separate development.
 
@@ -174,17 +190,13 @@ Send **`/akanebot do source`** with exactly one still attached in the configured
 
 Search requires room under the persona's daily search limit and `pictures.maxEdge` above zero. Withdrawing a message cancels outstanding work but cannot take back a completed upload. Responses include only candidate titles and, for anime scenes, episode numbers and timings. These turns skip replay capture.
 
-## Research a missing tool
-
-Under **Learning → Capability research**, choose **Retry research** on an unresolved report. Confirm the saved public topic to run another Codex search against your subscription. Refresh the page if you left the tab during the job. Failures leave the old draft intact. The retry cannot restore a deleted draft or overwrite a more recent request.
-
-An **unresolved** result means the worker could not verify a method. A **manual** result describes a workflow a person can perform. A **candidate** can be approved when its lookup mapping passes validation or its sandboxed program passes the example run. Older code-only proposals can be retried. For a supported reverse image provider, use **Image source tools** for installation and upload approval.
+## Build a skill from the command line
 
 ```sh
-pnpm learn research "Find an illustration's original artist using a documented reverse image search API"
+pnpm learn research "Given a Bilibili video ID, return its title, description and cover." BV1xx411c7mD
 ```
 
-Supply a public, single-line goal of 5–400 characters. It goes to Codex with web search and the isolated shell available. Keep chat details and credentials out of it. This operator CLI command saves an untrusted draft in `data/research/` and does not install it. Use a chat learning request for in-console review.
+Supply a single-line task of 5 to 600 characters and optionally one example input. It goes to Codex with web search and the isolated shell, and every example is run again in a fresh workspace. This saves an untrusted report in `data/research/` and installs nothing. Ask in chat to keep a skill.
 
 ## Isolation limits
 
