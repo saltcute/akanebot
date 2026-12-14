@@ -6,7 +6,7 @@ export const skillFixture = {
     summary: "Reads a public video's title and description from its ID.",
     whenToUse: "Someone asks about a video by its ID.",
     input: { description: "A video ID", pattern: "BV[0-9A-Za-z]{10}" },
-    examples: [{ input: "BV1xx411c7mD", expect: ["Example title"] }],
+    examples: [{ input: "BV1xx411c7mD", expect: ["Example title"], status: "found" as const }],
     script: "read -r id\nprintf 'Example title for %s' \"$id\"",
 };
 export const reportFixture: Report = {

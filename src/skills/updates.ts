@@ -47,7 +47,7 @@ export async function composeUpdate(
     const result = await llm.generate("reply", {
         stable: `You are ${persona.name}. ${persona.prose}
 Write one short chat reply in the language of the operator's request, about the ability they asked you to learn. You can't see more than the supplied findings.
-- learned: you wrote and tested a program for it and it's in use now. If result is supplied, you just used it on their request: answer what they asked from the result, naturally, and mention you figured it out. Describe pictures only from their captions.
+- learned: you wrote and tested a program for it and it's in use now. If result is supplied, you just used it on their request: answer what they asked from the result, naturally, and mention you figured it out. resultStatus says how that went: found is an answer, empty means it looked and found nothing, invalid means it couldn't use what they gave, unavailable means the site isn't answering right now, and error means the try broke though the program passed its tests. Describe pictures only from their captions.
 - review: it works, but the operator still has to approve it in the Learning tab before you can use it. Say what it does and what the test showed.
 - proposed: you wrote a change to how you yourself work, and it passed its checks on a clean copy of your code. It does nothing until the operator reviews it in the Learning tab, commits it, merges it and restarts you. Say briefly what it changes.
 - blocked or unverified: say plainly that this attempt doesn't work yet, what was tried and what you need from them. If inUse is given, the version you've been using still works and stays in use: say so, so nobody thinks you lost it.
@@ -207,7 +207,15 @@ export function watchUpdates(catalog: Catalog, updates: Updates, session: Sessio
             };
             const tried =
                 stage === "learned" && output
-                    ? { output, facts: { ...notice.facts, result: plainResult(output.text, 1500) || undefined } }
+                    ? {
+                          output,
+                          facts: {
+                              ...notice.facts,
+                              result: plainResult(output.text, 1500) || undefined,
+                              resultStatus: output.status,
+                              ...(output.reason ? { resultReason: plainResult(output.reason, 300) } : {}),
+                          },
+                      }
                     : undefined;
             updates.offer({ id, run, target, stage, facts: tried?.facts ?? notice.facts, ...(tried ? { output } : {}), valid, ttl: 180_000 });
         },

@@ -7,7 +7,7 @@ import type { Discovery } from "./discovery.ts";
 import type { JobOrigin } from "./practice.ts";
 import type { Upload } from "./provider.ts";
 import type { Proposal, Scene } from "./recipe.ts";
-import type { Report, SkillOutput, SkillTask } from "./research.ts";
+import type { Report, SkillResult, SkillTask } from "./research.ts";
 import type { SessionKey } from "./sessions.ts";
 
 export type SourceLearning = {
@@ -25,7 +25,7 @@ export type SourceLearning = {
         /** Has the worker write a change to her own source, checked in a clean copy, for the operator to review. */
         propose?: (task: string, signal: AbortSignal, session?: SessionKey) => Promise<ChangeReport>;
         /** Runs an active skill on one input in a fresh workspace. */
-        run?: (id: number, input: string, signal: AbortSignal) => Promise<SkillOutput>;
+        run?: (id: number, input: string, signal: AbortSignal) => Promise<SkillResult>;
         upload?: Upload;
     };
     practice?: (signal: AbortSignal, origin?: JobOrigin, session?: SessionKey) => Promise<Proposal>;

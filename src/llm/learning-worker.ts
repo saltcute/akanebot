@@ -24,6 +24,7 @@ import {
     skillInput,
     skillOutputSchema,
     skillPrompt,
+    statusFromExit,
     taskSchema,
     workerReportSchema,
 } from "../skills/research.ts";
@@ -137,18 +138,23 @@ git --version && npm --version`);
             const task = z.strictObject({ script: z.string().min(1).max(20000), input: skillInput }).parse(JSON.parse(await readInput()));
             const saved = await shell("cat > /work/skill.sh", task.script);
             if (saved.exitCode !== 0) throw new Error("Workspace setup failed");
-            // Standard error is the script's own diagnostics. Only standard output is the result.
-            const response = await shell("bash /work/skill.sh 2>/dev/null", `${task.input}\n`, 60);
-            if (response.exitCode !== 0) throw new Error("Program failed");
-            const listing = await shell("find /work/out -maxdepth 1 -type f -printf '%f\\n' | sort | head -n 8");
+            // Standard output is what it found, or its explanation. How it exits says which. Standard error is diagnostics,
+            // whose last line is kept as the reason when it didn't find anything.
+            const response = await shell("bash /work/skill.sh 2>/work/.stderr", `${task.input}\n`, 60);
+            const status = response.exitCode === 124 ? "error" : statusFromExit(response.exitCode);
+            const tail = status === "found" ? undefined : await shell("tail -n 3 /work/.stderr | tail -c 400");
+            const reason = (response.exitCode === 124 ? "It ran out of time." : (tail?.output.trim().split("\n").at(-1) ?? "")).slice(0, 300);
             const images: SkillOutput["images"] = [];
-            for (const name of listing.output.split("\n").filter((n) => /^\w[\w.-]{0,63}$/.test(n))) {
-                if (images.length >= MAX_SKILL_IMAGES) break;
-                const bytes = await readOutFile(name, MAX_SKILL_IMAGE_BYTES);
-                const mediaType = bytes && pictureType(bytes);
-                if (bytes && mediaType) images.push({ data: bytes.toString("base64"), mediaType });
+            if (status === "found") {
+                const listing = await shell("find /work/out -maxdepth 1 -type f -printf '%f\\n' | sort | head -n 8");
+                for (const name of listing.output.split("\n").filter((n) => /^\w[\w.-]{0,63}$/.test(n))) {
+                    if (images.length >= MAX_SKILL_IMAGES) break;
+                    const bytes = await readOutFile(name, MAX_SKILL_IMAGE_BYTES);
+                    const mediaType = bytes && pictureType(bytes);
+                    if (bytes && mediaType) images.push({ data: bytes.toString("base64"), mediaType });
+                }
             }
-            console.log(JSON.stringify(skillOutputSchema.parse({ text: response.output.trim().slice(0, MAX_SKILL_TEXT), images })));
+            console.log(JSON.stringify(skillOutputSchema.parse({ status, text: response.output.trim().slice(0, MAX_SKILL_TEXT), images, reason })));
         } finally {
             close();
         }

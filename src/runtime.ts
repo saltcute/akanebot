@@ -101,7 +101,7 @@ import { type ActiveSkill, evaluate, type ProviderAction, type SkillAction } fro
 import { Lessons } from "./skills/lessons.ts";
 import type { WorkerStatus } from "./skills/practice.ts";
 import { cropFor, selectScene } from "./skills/recipe.ts";
-import { acceptsInput, plainResult, type SkillOutput } from "./skills/research.ts";
+import { acceptsInput, plainResult, type SkillOutput, skillOutputSchema } from "./skills/research.ts";
 import { blackBorders, type SourceLearning } from "./skills/scene.ts";
 import { activePhase, type Control, publicSession, reference, type Session, type SessionKey, origin as sessionOrigin } from "./skills/sessions.ts";
 import { type CheckIn, composeUpdate, type ResearchUpdate, type SkillPicture } from "./skills/updates.ts";
@@ -276,6 +276,23 @@ type Channel = {
 /** `frames` is set for an animation whose file could be read, and is what any model is shown of it in place of the picture. */
 type FetchedImage = { animated: boolean; inline?: InlineImage; frames?: FrameSheet };
 type LookedAt = { message: ChatMessage; image: ChatImage; look: ImageLook };
+
+/** What she's told about a run of one of her programs, by how it went. */
+function skillNote(status: SkillOutput["status"] | undefined, withheld: Withheld | undefined): string {
+    const held = withheld && withheldNote(withheld);
+    switch (status) {
+        case "found":
+            return `You just ran one of your learned programs on what they sent. Its result is in <lookup>: answer from it, and describe any pictures from what you see. Don't bring up the program unless they ask.${held ? ` ${held} Say so plainly rather than guessing why there's no picture.` : ""}`;
+        case "empty":
+            return "You ran one of your learned programs on what they sent and it found nothing. Its explanation is in <lookup>. Say plainly that nothing turned up, and suggest another way to ask if it says one.";
+        case "invalid":
+            return "You ran one of your learned programs on what they sent, but it couldn't use that. Its explanation is in <lookup>. Say what was wrong with it and what it needs.";
+        case "unavailable":
+            return "You ran one of your learned programs on what they sent, but the site it reads refused or isn't answering right now. Say it isn't working at the moment, not that nothing exists.";
+        default:
+            return "You tried one of your learned programs on what they sent, but it broke this time. Never make up a result, and don't blame what they asked for.";
+    }
+}
 
 /** Pictures a skill brought back that she never got to see, and why. */
 type Withheld = { explicit: number; unreadable: number };
@@ -1608,7 +1625,11 @@ export class Runtime {
         }
         const searchResult = skillRun?.output
             ? renderSkillResult(
-                  plainResult(skillRun.output.text),
+                  plainResult(
+                      skillRun.output.status === "found"
+                          ? skillRun.output.text
+                          : [skillRun.output.text, skillRun.output.reason && `Reason: ${skillRun.output.reason}`].filter(Boolean).join("\n"),
+                  ),
                   skillRun.pictures.map((picture) => picture.caption),
               )
             : lesson?.evidence
@@ -1692,13 +1713,7 @@ export class Runtime {
             ...(lowBattery ? ["You've been chatting all day and are running out of energy for it. Keep it very short."] : []),
             ...lateReplyNote(asker && talkedTo ? now - asker.sentAt : 0),
             ...(lookup && !lesson?.evidence && !skillRun ? ["You just looked this up online and only half get it."] : []),
-            ...(skillRun
-                ? [
-                      skillRun.output
-                          ? `You just ran one of your learned programs on what they sent. Its result is in <lookup>: answer from it, and describe any pictures from what you see. Don't bring up the program unless they ask.${skillRun.withheld && withheldNote(skillRun.withheld) ? ` ${withheldNote(skillRun.withheld)} Say so plainly rather than guessing why there's no picture.` : ""}`
-                          : "You tried one of your learned programs on what they sent, but it failed this time. Never make up a result.",
-                  ]
-                : []),
+            ...(skillRun ? [skillNote(skillRun.output?.status, skillRun.withheld)] : []),
             ...(source
                 ? [
                       evidence
@@ -2278,10 +2293,15 @@ export class Runtime {
         const timeout = new AbortController();
         const stop = clock.setTimer(SKILL_TIMEOUT_MS, () => timeout.abort());
         try {
-            const output = await run(skill, input, AbortSignal.any([signal, timeout.signal]));
+            const output = skillOutputSchema.parse(await run(skill, input, AbortSignal.any([signal, timeout.signal])));
             if (signal.aborted || !valid()) return { pictures: [], valid: () => false };
             const { pictures, withheld } = await this.#skillPictures(output, signal);
-            trace.record("learning.used", { ...fields, detail: { skill, pictures: pictures.length, ...withheldDetail(withheld) } });
+            trace.record("learning.used", {
+                ...fields,
+                detail: { skill, status: output.status, pictures: pictures.length, ...withheldDetail(withheld) },
+            });
+            // Finding nothing, or being given something it can't use, is an answer. Only a broken skill is the operator's problem.
+            if (output.status === "error") this.#alert("skill_failed", { ...fields, skill });
             return { output, pictures, withheld, valid };
         } catch {
             if (signal.aborted) return { pictures: [], valid: () => false };
@@ -2530,8 +2550,12 @@ export class Runtime {
         const timeout = new AbortController();
         const stop = clock.setTimer(SKILL_TIMEOUT_MS, () => timeout.abort());
         try {
-            const output = await run(skill, input, AbortSignal.any([signal, timeout.signal]));
+            const output = skillOutputSchema.parse(await run(skill, input, AbortSignal.any([signal, timeout.signal])));
             if (signal.aborted || !learning.catalog.skill(skill)) return;
+            trace.record("learning.used", { ...idFields, detail: { skill, status: output.status } });
+            if (output.status === "error") this.#alert("skill_failed", { ...idFields, skill });
+            // Anything but a result leaves the link to the built-in readers.
+            if (output.status !== "found") return;
             const { pictures, withheld } = await this.#skillPictures(output, signal);
             const text = plainResult(output.text);
             if (!text && !pictures.length) return;

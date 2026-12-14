@@ -13,6 +13,7 @@ import {
     type Report,
     reportSchema,
     type SkillOutput,
+    type SkillResult,
     type SkillTask,
     skillOutputSchema,
     taskSchema,
@@ -131,7 +132,7 @@ export function serveLearning(
     train: Train,
     discoverJob?: (clock: Clock, signal: AbortSignal, live?: LiveJob) => Promise<Discovery>,
     researchJob?: (clock: Clock, signal: AbortSignal, task: SkillTask, live?: LiveJob) => Promise<Report>,
-    execute?: (clock: Clock, signal: AbortSignal, script: string, input: string) => Promise<SkillOutput>,
+    execute?: (clock: Clock, signal: AbortSignal, script: string, input: string) => Promise<SkillResult>,
     changeJob?: (clock: Clock, signal: AbortSignal, task: string, live?: LiveJob) => Promise<ChangeReport>,
     skillRunnerWarm: () => boolean = () => false,
 ) {

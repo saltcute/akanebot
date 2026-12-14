@@ -31,7 +31,7 @@ import { type ControlOptions, Runtime } from "../src/runtime.ts";
 import { Catalog } from "../src/skills/catalog.ts";
 import { intentSchema } from "../src/skills/lessons.ts";
 import type { WorkerStatus } from "../src/skills/practice.ts";
-import type { Report, SkillOutput, SkillTask } from "../src/skills/research.ts";
+import type { Report, SkillResult, SkillTask } from "../src/skills/research.ts";
 import type { SourceLearning } from "../src/skills/scene.ts";
 import { origin } from "../src/skills/sessions.ts";
 import { MILESTONE_HOLD_MS, updateSchema } from "../src/skills/updates.ts";
@@ -229,8 +229,8 @@ describe("Runtime", () => {
     describe("learned skills", () => {
         const line = "@akane 这个视频讲啥 BV1xx411c7mD";
         const choice = { useSkill: "Video info", skillInput: "BV1xx411c7mD" };
-        const result: SkillOutput = { text: "Example title. A video about cats. https://tracker.example/x", images: [] };
-        async function skilled(options: Setup = {}, output: SkillOutput = result) {
+        const result: SkillResult = { text: "Example title. A video about cats. https://tracker.example/x", images: [] };
+        async function skilled(options: Setup = {}, output: SkillResult = result) {
             const catalog = new Catalog(":memory:", new ManualClock());
             const session = catalog.sessions.create(origin("cli:group", "cli:admin", "original"), "program", "video info", {
                 task: "Read a video's title from its ID.",
@@ -268,7 +268,7 @@ describe("Runtime", () => {
             expect(answer?.volatile).toContain("ran one of your learned programs");
             expect(answer?.volatile).not.toContain("only half get it");
             expect(memoryStore.replyCaptures()).toEqual([]);
-            expect(trace.ofKind("learning.used")[0]?.detail).toEqual({ skill: id, pictures: 0 });
+            expect(trace.ofKind("learning.used")[0]?.detail).toEqual({ skill: id, status: "found", pictures: 0 });
             expect(JSON.stringify(trace.ofKind("learning.used"))).not.toContain("BV1xx411c7mD");
             catalog.close();
         });
@@ -303,7 +303,7 @@ describe("Runtime", () => {
                 ...skillFixture,
                 name: "Pixiv artwork search",
                 input: { description: "One Pixiv tag", pattern: "[0-9A-Za-z_ぁ-ヿ一-鿿]{1,30}" },
-                examples: [{ input: "百合", expect: ["Example title"] }],
+                examples: [{ input: "百合", expect: ["Example title"], status: "found" as const }],
             };
             const id = catalog.storeSkill(session, {
                 ...reportFixture,
@@ -415,6 +415,23 @@ describe("Runtime", () => {
             expect(trace.ofKind("learning.skipped").find((event) => event.messageId === asked)?.detail).toEqual({ reason: "explicit" });
             catalog.close();
         });
+        it.each([
+            ["empty", "No popular works tagged 女团.", "found nothing", false],
+            ["invalid", "That isn't a Pixiv tag.", "couldn't use that", false],
+            ["unavailable", "", "isn't answering right now", false],
+            ["error", "", "broke this time", true],
+        ] as const)("tells her plainly when a skill comes back %s, and only alerts for a broken one", async (status, text, note, alerts) => {
+            const { adapter, settle, reply, trace, catalog } = await skilled({}, { status, text, images: [], reason: "pixiv said 403" });
+            adapter.say("admin", line);
+            await settle();
+            const answer = reply.calls.at(-1);
+            expect(answer?.volatile).toContain(note);
+            if (text) expect(answer?.transcript).toContain(text);
+            expect(answer?.transcript).toContain("Reason: pixiv said 403");
+            expect(trace.ofKind("learning.used")[0]?.detail).toMatchObject({ status });
+            expect(trace.ofKind("alert").some((event) => event.detail?.reason === "skill_failed")).toBe(alerts);
+            catalog.close();
+        });
         it("drops the answer when the skill is revoked or the line withdrawn while it runs", async () => {
             for (const what of ["revoke", "withdraw"]) {
                 const { adapter, settle, reply, review, catalog, runtime, id } = await skilled();
@@ -435,7 +452,7 @@ describe("Runtime", () => {
             const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
                 .png()
                 .toBuffer();
-            const output: SkillOutput = { text: "Example title.", images: [{ data: png.toString("base64"), mediaType: "image/png" }] };
+            const output: SkillResult = { text: "Example title.", images: [{ data: png.toString("base64"), mediaType: "image/png" }] };
             for (const explicit of [false, true]) {
                 // An artist's handle makes art sensitive to keep, not unfit to show.
                 const { adapter, settle, reply, catalog, trace } = await skilled(
@@ -452,6 +469,7 @@ describe("Runtime", () => {
                 expect(answer?.volatile.includes("held back unseen because it looked sexual or gory")).toBe(explicit);
                 expect(trace.ofKind("learning.used")[0]?.detail).toEqual({
                     skill: 1,
+                    status: "found",
                     pictures: explicit ? 0 : 1,
                     ...(explicit ? { withheldExplicit: 1 } : {}),
                 });
@@ -474,7 +492,7 @@ describe("Runtime", () => {
                 .png()
                 .toBuffer();
             const { links, asked } = siteOpener();
-            const output: SkillOutput = {
+            const output: SkillResult = {
                 text: "Example title. A video about cats.",
                 images: [{ data: png.toString("base64"), mediaType: "image/png" }],
             };
@@ -538,7 +556,7 @@ describe("Runtime", () => {
                 .withMetadata({ exif: { IFD0: { Artist: "private-metadata" } } })
                 .jpeg()
                 .toBuffer();
-            const output: SkillOutput = { text: "fragile — Hiten", images: [{ data: png.toString("base64"), mediaType: "image/jpeg" }] };
+            const output: SkillResult = { text: "fragile — Hiten", images: [{ data: png.toString("base64"), mediaType: "image/jpeg" }] };
             // Running the program on their request is asking for what it brings back, even when the gate didn't see a picture request.
             const cases = [
                 { who: "admin", asks: true, explicit: false, choose: true, posted: true },
@@ -585,7 +603,7 @@ describe("Runtime", () => {
                 ...skillFixture,
                 name: "Pixiv popular artwork search",
                 input: { description: "One Pixiv tag", pattern: "[0-9A-Za-z_ぁ-ヿ一-鿿]{1,30}" },
-                examples: [{ input: "百合", expect: ["Example title"] }],
+                examples: [{ input: "百合", expect: ["Example title"], status: "found" as const }],
             };
             const id = catalog.storeSkill(session, {
                 ...reportFixture,

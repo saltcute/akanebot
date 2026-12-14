@@ -2,7 +2,7 @@ import type { DecisionTrace } from "../lib/trace.ts";
 import type { ChangeReport } from "./change.ts";
 import { finding } from "./checkpoints.ts";
 import type { JobOrigin } from "./practice.ts";
-import { type Report, type SkillOutput, type SkillTask, verified } from "./research.ts";
+import { type Report, type SkillOutput, type SkillTask, skillOutputSchema, verified } from "./research.ts";
 import type { SourceLearning } from "./scene.ts";
 import {
     activePhase,
@@ -152,7 +152,7 @@ export class Conversations {
         const run = this.#learning.review?.run;
         if (!run || !this.#learning.catalog.skill(id)) return;
         try {
-            return await run(id, input, signal);
+            return skillOutputSchema.parse(await run(id, input, signal));
         } catch {
             this.#trace.record("alert", { detail: { reason: "skill_failed", skill: id } });
             return;

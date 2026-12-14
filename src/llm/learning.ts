@@ -15,6 +15,7 @@ import {
     type Report,
     reportSchema,
     type SkillOutput,
+    type SkillResult,
     type SkillSpec,
     type SkillTask,
     skillInput,
@@ -138,7 +139,7 @@ export async function buildSkill(clock: Clock, signal: AbortSignal, task: SkillT
 export async function testSkill(
     draft: WorkerReport,
     signal: AbortSignal,
-    execute: (skill: SkillSpec, input: string) => Promise<SkillOutput>,
+    execute: (skill: SkillSpec, input: string) => Promise<SkillResult>,
 ): Promise<Report> {
     const checks: Report["checks"] = [];
     const { skill } = draft;
@@ -146,12 +147,17 @@ export async function testSkill(
         for (const example of skill.examples) {
             signal.throwIfAborted();
             try {
-                const output = await execute(skill, example.input);
+                const output = skillOutputSchema.parse(await execute(skill, example.input));
                 // The bot only ever hands a skill input its stated format accepts, so an example outside it can't count.
                 const accepted = acceptsInput(skill, example.input);
-                const passed = accepted && meetsExpectations(output, example.expect);
+                // It has to come to what the example says: a result, nothing, or an input it can't use.
+                const passed = accepted && output.status === example.status && meetsExpectations(output, example.expect);
                 const pictures = output.images.length ? ` · ${output.images.length} picture(s)` : "";
-                const note = accepted ? "" : "The input pattern doesn't accept this example, or doesn't compile. ";
+                const note = !accepted
+                    ? "The input pattern doesn't accept this example, or doesn't compile. "
+                    : output.status === example.status
+                      ? ""
+                      : `Expected ${example.status} but it came to ${output.status}${output.reason ? `: ${output.reason}` : ""}. `;
                 checks.push({ input: example.input, passed, detail: `${note}${output.text.slice(0, 500)}${pictures}`.slice(0, 600) });
             } catch {
                 // A failed run is visible for review, never usable.

@@ -39,7 +39,7 @@ describe("learning jobs", () => {
         const draft = {
             ...reportFixture,
             checks: undefined,
-            skill: { ...skillFixture, examples: [...skillFixture.examples, { input: "BV1yy411c7mD", expect: ["Second"] }] },
+            skill: { ...skillFixture, examples: [...skillFixture.examples, { input: "BV1yy411c7mD", expect: ["Second"], status: "found" as const }] },
         };
         const output = (text: string) => ({ text, images: [] });
         const passing = await testSkill(draft, signal, async (_, input) =>
@@ -58,6 +58,15 @@ describe("learning jobs", () => {
         expect(verified({ ...passing, checks: passing.checks.slice(1) })).toBe(false);
         expect(verified({ ...passing, skill: { ...draft.skill, name: "<script>" } })).toBe(false);
         expect(verified({ ...passing, skill: { ...draft.skill, input: { ...draft.skill.input, pattern: "(a)\\1" } } })).toBe(false);
+        // An example that should find nothing has to come back empty, not just produce some text.
+        const withEmpty = {
+            ...draft,
+            skill: { ...draft.skill, examples: [{ input: "BV1zz411c7mD", expect: ["no video"], status: "empty" as const }] },
+        };
+        const empty = await testSkill(withEmpty, signal, async () => ({ status: "empty", text: "There's no video with that ID.", images: [] }));
+        expect(empty.checks.map((c) => c.passed)).toEqual([true]);
+        const confused = await testSkill(withEmpty, signal, async () => ({ text: "There's no video with that ID.", images: [] }));
+        expect(confused.checks[0]).toMatchObject({ passed: false, detail: expect.stringContaining("Expected empty but it came to found") });
         // A pattern that's cut off, or that turns away its own example, fails that example's check and says why.
         const cut = { ...draft, skill: { ...draft.skill, input: { ...draft.skill.input, pattern: "BV[0-9A-Za-z]{10}|(?:https://www" } } };
         const truncated = await testSkill(cut, signal, async () => output("Example title second"));
@@ -108,7 +117,7 @@ describe("learning jobs", () => {
             expect(catalog.decideSkill(id, revision(), "approve")).toBe(true);
             await expect(invoke("BV1x; rm -rf")).rejects.toThrow();
             await expect(invoke("not a video")).rejects.toThrow();
-            expect(await invoke("BV1hello0000")).toEqual({ text: "ran BV1hello0000", images: [] });
+            expect(await invoke("BV1hello0000")).toEqual({ status: "found", text: "ran BV1hello0000", images: [], reason: "" });
             expect((await workerStatus(clock, path))?.skills).toEqual({ running: 0, queued: 0, warm: false });
             await expect(invoke("BV9revoke000")).rejects.toThrow();
             await expect(invoke("BV1after0000")).rejects.toThrow();

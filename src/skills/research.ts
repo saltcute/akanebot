@@ -34,6 +34,19 @@ export const taskSchema = z.strictObject({
 });
 export type SkillTask = z.infer<typeof taskSchema>;
 
+/**
+ * What a run came to. found: the result. empty: nothing matches. invalid: the input doesn't work, like an ID that doesn't
+ * exist. unavailable: the site refused or is down right now. error: the skill itself broke, which is the operator's to fix.
+ */
+export const skillStatus = z.enum(["found", "empty", "invalid", "unavailable", "error"]);
+export type SkillStatus = z.infer<typeof skillStatus>;
+/** A script says which by how it exits. Any other code, or running out of time, is an error. */
+export const SKILL_EXIT_CODES = { found: 0, empty: 3, invalid: 4, unavailable: 5 } as const;
+export function statusFromExit(code: number): SkillStatus {
+    const found = Object.entries(SKILL_EXIT_CODES).find(([, value]) => value === code);
+    return found ? (found[0] as SkillStatus) : "error";
+}
+
 // The schema also goes to the worker as its output format, so patterns stay out of it and are checked in `verified`.
 const MAX_PATTERN_CHARS = 600;
 const LABEL = /^[\p{L}\p{N}][\p{L}\p{N} ._'()+-]{2,59}$/u;
@@ -43,8 +56,15 @@ export const skillSpecSchema = z.strictObject({
     whenToUse: z.string().trim().min(1).max(300),
     // Room for a real format, like a tag or the site's tag link. A pattern cut off at the limit wouldn't compile.
     input: z.strictObject({ description: z.string().trim().min(1).max(300), pattern: z.string().min(1).max(MAX_PATTERN_CHARS) }),
+    // An example can show what happens when nothing matches or the input doesn't work, as well as a result.
     examples: z
-        .array(z.strictObject({ input: skillInput, expect: z.array(z.string().trim().min(1).max(80)).min(1).max(5) }))
+        .array(
+            z.strictObject({
+                input: skillInput,
+                expect: z.array(z.string().trim().min(1).max(80)).min(1).max(5),
+                status: z.enum(["found", "empty", "invalid"]).default("found"),
+            }),
+        )
         .min(1)
         .max(4),
     script: z.string().min(1).max(20000),
@@ -105,13 +125,18 @@ export const skillImageSchema = z.strictObject({
     mediaType: z.enum(["image/jpeg", "image/png", "image/webp", "image/gif"]),
 });
 export const skillOutputSchema = z.strictObject({
+    status: skillStatus.default("found"),
     text: z.string().max(MAX_SKILL_TEXT),
     images: z.array(skillImageSchema).max(MAX_SKILL_IMAGES),
+    /** For anything but found: the last thing the script said on standard error, without links. */
+    reason: z.string().max(300).default(""),
 });
 export type SkillOutput = z.infer<typeof skillOutputSchema>;
+/** What a runner hands back, before the schema fills in a found status and an empty reason. */
+export type SkillResult = z.input<typeof skillOutputSchema>;
 
 /** Every expected piece shows up in the text, ignoring case and spacing. Live data like view counts never goes in `expect`. */
-export function meetsExpectations(output: SkillOutput, expect: readonly string[]) {
+export function meetsExpectations(output: Pick<SkillOutput, "text" | "images">, expect: readonly string[]) {
     const flat = (s: string) => s.replace(/\s+/gu, " ").trim().toLowerCase();
     const text = flat(output.text);
     return (text !== "" || output.images.length > 0) && expect.every((piece) => text.includes(flat(piece)));
@@ -151,7 +176,7 @@ How the program runs:
 - It reads one line of input from standard input and treats it strictly as data. People often share links instead of typing IDs: the bot hands a skill either the full cleaned https link someone posted, or the site's own ID taken from it (a Bilibili BV, a YouTube video ID, an X post ID, a GitHub owner/repo, with b23.tv links already followed). If people would link to what this ability reads, accept both where practical.
 - It prints the result on standard output as plain text, at most ${MAX_SKILL_TEXT} characters. Give the facts a person would want, like a title, an author and a description. Leave out boilerplate and tracking parameters.
 - To return pictures, such as a cover or thumbnail, it saves up to ${MAX_SKILL_IMAGES} image files (JPEG, PNG, WebP or GIF, at most 4 MB each) in /work/out/. The bot looks at them.
-- It finishes within 60 seconds, exits 0 on success and nonzero on failure, and writes diagnostics only to standard error.
+- It finishes within 60 seconds and says how it went by its exit code. 0: here's the result. 3: nothing matches, after printing a short explanation. 4: the input doesn't work, such as an ID that doesn't exist, after printing what it needs. 5: the site refused or is down right now. Any other code means the skill itself is broken. Diagnostics go only to standard error, whose last line is kept as the reason.
 - It has no login, cookies, API keys or personal data. HTTP and HTTPS go through the configured proxy to public addresses.
 
 ${SKILL_RULES}
@@ -164,7 +189,7 @@ How to work:
    - summary: what it does and returns.
    - whenToUse: when the bot should use it, in terms of what people ask or post.
    - input: a description, and a JavaScript regular expression the whole input must match, as tight as practical, such as BV[0-9A-Za-z]{10}. Keep it under 500 characters, with no lookbehind or backreferences, and check with node that new RegExp("^(?:" + pattern + ")$", "u") accepts every example input.
-   - examples: one to four real inputs, starting with the example from the request if there is one. For each, give short pieces of text a correct output must contain, like a title. Never use values that change, like view counts.
+   - examples: one to four real inputs, starting with the example from the request if there is one. For each, give its status (found, empty or invalid) and short pieces of text a correct output must contain, like a title or a word of the explanation. Never use values that change, like view counts. Include one that finds nothing, or one that's invalid, when that can happen.
    - script: the exact contents of /work/skill.sh.
    A fresh workspace runs every example again before the ability is used.
 4. Report blocked only if no acceptable method works. Say in blocker exactly what you need from the operator, such as an API key, another source or a decision. Leave skill null.
