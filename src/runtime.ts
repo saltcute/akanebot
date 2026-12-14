@@ -98,6 +98,7 @@ import type { WorkerStatus } from "./skills/practice.ts";
 import { cropFor, selectScene } from "./skills/recipe.ts";
 import { blackBorders, type SourceLearning } from "./skills/scene.ts";
 import { type Control, publicSession, reference, type SessionKey, origin as sessionOrigin } from "./skills/sessions.ts";
+import { type ResearchUpdate, updateLine } from "./skills/updates.ts";
 
 export type ControlOptions = {
     commandPrefix: string;
@@ -253,7 +254,14 @@ const ROUTINE_REASON = "routine";
 /** `names` is what each person here was last called, by user key. */
 /** One read's judgment of the person she's dealing with: the gate's, and the reply's when she wrote one. */
 type Feeling = { user?: string; gate?: number; reply?: { change: number; user: string | undefined }; messageId?: string };
-type Channel = { ref: ChannelRef; adapter: Adapter; perception: ChannelPerception; names: Map<string, string> };
+type Channel = {
+    ref: ChannelRef;
+    adapter: Adapter;
+    perception: ChannelPerception;
+    names: Map<string, string>;
+    checkIns: Map<string, SessionKey>;
+    noticeEpoch: number;
+};
 /** `frames` is set for an animation whose file could be read, and is what any model is shown of it in place of the picture. */
 type FetchedImage = { animated: boolean; inline?: InlineImage; frames?: FrameSheet };
 type LookedAt = { message: ChatMessage; image: ChatImage; look: ImageLook };
@@ -356,6 +364,7 @@ export class Runtime {
                 llm: options.llm,
                 trace: options.trace,
                 background: (work) => this.#inBackground(work),
+                updates: { clock: options.clock, offer: (update) => this.#offerResearchUpdate(update) },
             });
         }
         this.#adapters = new Map(options.adapters.map((adapter) => [adapter.platform, adapter]));
@@ -455,6 +464,7 @@ export class Runtime {
     }
 
     async stop(): Promise<void> {
+        this.#invalidateUpdates();
         this.#cancelRetries();
         this.#lessons?.cancel();
         this.#cancelSources();
@@ -483,10 +493,12 @@ export class Runtime {
         });
         if (command.handled) {
             if (this.#state.killed) {
+                this.#invalidateUpdates();
                 this.#cancelRetries();
                 this.#cancelSources();
                 this.#lessons?.cancel();
             } else if (this.#state.isMuted(key)) {
+                this.#invalidateUpdates(key);
                 this.#sourceGrants.get(key)?.controller.abort();
                 this.#lessons?.cancel(key);
             }
@@ -808,6 +820,7 @@ export class Runtime {
     }
 
     muteConversation(key: string, minutes: number): void {
+        this.#invalidateUpdates(key);
         this.#lessons?.cancel(key);
         this.#sourceGrants.get(key)?.controller.abort();
         const clamped = Math.min(minutes, MAX_MUTE_MINUTES);
@@ -835,6 +848,7 @@ export class Runtime {
     }
 
     kill(): void {
+        this.#invalidateUpdates();
         this.#cancelRetries();
         this.#lessons?.cancel();
         this.#cancelSources();
@@ -982,6 +996,7 @@ export class Runtime {
      * The log stays, and what she already read still becomes memories as usual.
      */
     clearConversation(key: string): void {
+        this.#invalidateUpdates(key);
         this.#lessons?.cancel(key);
         this.#sourceGrants.get(key)?.controller.abort();
         this.memory.store.clearWindow(key);
@@ -1097,12 +1112,16 @@ export class Runtime {
         }
         if (this.#lessons) {
             const key = channelKey(message);
-            this.#lessons.prune(key, channel.perception.window());
+            const window = channel.perception.window();
+            this.#lessons.prune(key, window);
+            for (const id of channel.checkIns.keys()) if (!window.some((m) => m.isSelf && m.messageId === id)) channel.checkIns.delete(id);
+            const checkIn = message.replyToMessageId ? channel.checkIns.get(message.replyToMessageId) : undefined;
             this.#lessons.offer(
                 message,
                 this.#persona,
                 this.#options.control.admins,
                 muted ? "muted" : this.#shadowChannels.has(key) ? "shadow" : undefined,
+                checkIn,
             );
         }
     }
@@ -1226,7 +1245,14 @@ export class Runtime {
             timing: this.#options.timing,
             onReady: (candidate) => this.body.offer(candidate),
         });
-        const channel: Channel = { ref: { platform: ref.platform, channelId: ref.channelId }, adapter, perception, names: new Map() };
+        const channel: Channel = {
+            ref: { platform: ref.platform, channelId: ref.channelId },
+            adapter,
+            perception,
+            names: new Map(),
+            checkIns: new Map(),
+            noticeEpoch: 0,
+        };
         for (const { message, attended } of this.memory.restoreWindow(key, this.#options.timing.windowSize)) {
             if (attended) perception.recordSeen(message);
             else perception.recordOverheard(message);
@@ -1234,6 +1260,74 @@ export class Runtime {
         }
         this.#channels.set(key, channel);
         return channel;
+    }
+
+    #invalidateUpdates(key?: string) {
+        for (const [channel, item] of this.#channels) if (!key || key === channel) item.noticeEpoch++;
+    }
+
+    // Match only a live message from the operator in the originating room. The worker has no say in delivery.
+    #offerResearchUpdate(update: ResearchUpdate) {
+        const { clock, learning, control, trace, pacing } = this.#options;
+        if (!learning || this.#state.killed) return;
+        const key = [...this.#channels.keys()].find((k) => reference(k) === update.target.room);
+        if (!key || !this.#allowedChannels.has(key) || this.#shadowChannels.has(key) || this.#state.isMuted(key)) return;
+        const channel = this.#channels.get(key);
+        if (!channel) return;
+        const epoch = channel.noticeEpoch;
+        const expiresAt = clock.now() + update.ttl;
+        let attempted = false;
+        const target = () => {
+            if (attempted || channel.noticeEpoch !== epoch || clock.now() >= expiresAt || this.#state.killed || this.#state.isMuted(key)) return;
+            const message = channel.perception
+                .window()
+                .find((m) => !m.isSelf && !m.isBacklog && !m.edited && reference(key, m.messageId) === update.target.source);
+            if (!message || message.sender.isBot || !update.valid()) return;
+            const account = userKey(message);
+            if (
+                reference(account) !== update.target.owner ||
+                !control.admins.includes(account) ||
+                !learning.operators.includes(account) ||
+                this.#state.isOptedOut(account)
+            )
+                return;
+            return message;
+        };
+        if (!target()) return;
+        this.body.offer({
+            channel: key,
+            snapshotSeq: channel.perception.seq,
+            priority: 2,
+            expiresAt,
+            followUp: {
+                key: `research-${update.id}`,
+                attend: async (lease) => {
+                    const source = target();
+                    if (!source || lease.signal.aborted) return;
+                    const text = updateLine(update.stage, source.text);
+                    lease.setState("composing");
+                    if (pacing && !(await this.#type(channel, typingDelay(pacing, text, this.#pacingRng, true), lease.signal))) return;
+                    if (!target() || lease.signal.aborted) return;
+                    lease.setState("sending");
+                    attempted = true;
+                    const outcome = await this.guard.send(channel.adapter, channel.ref, text, {
+                        replyToMessageId: source.messageId,
+                        signal: lease.signal,
+                    });
+                    trace.record("learning.check_in", {
+                        channel: key,
+                        messageId: source.messageId,
+                        detail: { session: update.id, run: update.run, stage: update.stage, outcome: outcome.kind },
+                    });
+                    if (outcome.kind !== "sent") return;
+                    this.vitals.spend(1);
+                    const own = ownMessage(channel.ref, outcome.messageId, text, clock.now(), this.#persona.name, quoteOf(source));
+                    channel.checkIns.set(own.messageId, { id: update.id, run: update.run });
+                    channel.perception.recordOwn(own);
+                    this.memory.recordOwn(own);
+                },
+            },
+        });
     }
 
     /** How she feels about a message is settled once she's done with it, so the reply's judgment can replace the gate's. */

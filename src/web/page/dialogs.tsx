@@ -44,6 +44,10 @@ export function learningSummary(event: TraceEvent) {
     const reason = event.detail?.reason;
     if (typeof reason === "string") return reasons.get(reason) ?? reason;
     switch (event.kind) {
+        case "learning.check_in":
+            return event.detail?.outcome === "sent"
+                ? "Akane replied to this request with a research update."
+                : "The research update could not be sent.";
         case "learning.control":
             return "The operator's research instruction was accepted.";
         case "learning.considered":

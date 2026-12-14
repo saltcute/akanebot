@@ -8,12 +8,14 @@ import {
     guidanceSchema,
     type Origin,
     origin,
+    progressSchema,
     reference,
     rememberApproach,
     type Session,
     type SessionKey,
     type SkillKind,
 } from "./sessions.ts";
+import { type Updates, watchUpdates } from "./updates.ts";
 
 const titleFor = (skill: SkillKind) =>
     skill === "image_source" ? "illustration source search" : skill === "anime_scene" ? "anime scene matching" : "public lookup";
@@ -27,8 +29,10 @@ export class Conversations {
     #background: (promise: Promise<void>) => void;
     #running = new Map<number, Running>();
     #trace: DecisionTrace;
+    #updates: Updates | undefined;
 
-    constructor(learning: SourceLearning, trace: DecisionTrace, background: (promise: Promise<void>) => void) {
+    constructor(learning: SourceLearning, trace: DecisionTrace, background: (promise: Promise<void>) => void, updates?: Updates) {
+        this.#updates = updates;
         this.#learning = learning;
         this.#background = background;
         this.#trace = trace;
@@ -57,9 +61,7 @@ export class Conversations {
         const ref = trigger ? origin(trigger.channel, trigger.account, trigger.id) : undefined;
         if (ref && (ref.room !== s.room || ref.owner !== s.owner)) return;
         if (action === "status") {
-            const recent = s.entries.findLast(
-                (e) => e.run === s.run && ["thinking", "search", "searched", "ran", "shell", "testing", "tool_failed"].includes(e.kind),
-            );
+            const recent = s.entries.findLast((e) => e.run === s.run && progressSchema.safeParse(e.kind).success);
             const count = s.entries.filter((e) => e.run === s.run && (e.kind === "ran" || e.kind === "searched")).length;
             return `The research is ${s.state}. ${count} tool operations have finished.${recent && activePhase(s.state) ? ` Latest activity: ${recent.kind}` : ""} Give a short natural update only. Do not claim success or installation.`;
         }
@@ -91,7 +93,7 @@ export class Conversations {
         const next = catalog.sessions.add(s, "resume", guidance, ref?.source);
         if (!next) return;
         this.#background(
-            this.#run(next, "operator")
+            this.#run(next, "operator", ref)
                 .then(() => {})
                 .catch(() => this.#trace.record("alert", { detail: { reason: "learning_failed", session: s.id } })),
         );
@@ -108,7 +110,7 @@ export class Conversations {
         const { sessions } = this.#learning.catalog;
         const s = sessions.create(ref, skill, skill === "public_lookup" && topic ? topic : titleFor(skill));
         if (initial) sessions.add(s, "guide", initial);
-        return this.#run(s, mode, signal, valid);
+        return this.#run(s, mode, ref, signal, valid);
     }
 
     async retry(
@@ -121,12 +123,16 @@ export class Conversations {
         const s = catalog.sessions.forSource(draft.source, draft.topic);
         if (!s || activePhase(s.state) || this.#running.has(s.id)) return false;
         const next = catalog.sessions.add(s, "resume", "");
-        return !!next && (await this.#run(next, "operator", signal, draft.current, (report) => (draft.save(report) ? id : undefined))) !== undefined;
+        return (
+            !!next &&
+            (await this.#run(next, "operator", undefined, signal, draft.current, (report) => (draft.save(report) ? id : undefined))) !== undefined
+        );
     }
 
     async #run(
         session: Session,
         mode: JobOrigin,
+        target: Origin | undefined,
         outer?: AbortSignal,
         valid: () => boolean = () => true,
         saveDraft?: (report: Report) => number | undefined,
@@ -137,7 +143,11 @@ export class Conversations {
         const signal = outer ? AbortSignal.any([controller.signal, outer]) : controller.signal;
         this.#running.set(session.id, { controller, session });
         const current = () => !signal.aborted && valid() && !!sessions.queued(session);
-        const stop = () => sessions.finish(session, "stopped");
+        const updates = target && this.#updates ? watchUpdates(catalog, this.#updates, session, target) : undefined;
+        const stop = () => {
+            updates?.close();
+            sessions.finish(session, "stopped");
+        };
         signal.addEventListener("abort", stop, { once: true });
         try {
             if (!current()) {
@@ -172,7 +182,7 @@ export class Conversations {
             ) {
                 sessions.finish(session, "completed", summary);
                 const next = sessions.add(session, "resume", "");
-                if (next) return await this.#run(next, "operator", outer, valid, saveDraft);
+                if (next) return await this.#run(next, "operator", target, outer, valid, saveDraft);
                 return;
             }
             const id = save();
@@ -181,6 +191,7 @@ export class Conversations {
                 return;
             }
             sessions.finish(session, "completed", summary);
+            updates?.finished(id);
             return id;
         } catch (error) {
             if (!current()) {
@@ -191,6 +202,7 @@ export class Conversations {
             throw error;
         } finally {
             signal.removeEventListener("abort", stop);
+            updates?.close();
             if (this.#running.get(session.id)?.controller === controller) this.#running.delete(session.id);
         }
     }

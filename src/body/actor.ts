@@ -7,6 +7,8 @@ export type ActiveState = Extract<BodyState, "reading" | "composing" | "sending"
 /** A channel asking for attention. Channels never act on their own. */
 export type Candidate = {
     channel: string;
+    /** Background work uses its own queue slot. A later update for that task supersedes a pending one. */
+    followUp?: { key: string; attend: Attend };
     snapshotSeq: number;
     priority: number;
     expiresAt: number;
@@ -22,6 +24,10 @@ export type Lease = {
 export type Attend = (lease: Lease) => Promise<void>;
 
 type Current = { candidate: Candidate; controller: AbortController };
+
+function slot(candidate: Candidate) {
+    return JSON.stringify([candidate.channel, candidate.followUp?.key]);
+}
 
 /**
  * The agent's single body across every platform. It attends to one channel at a time,
@@ -61,7 +67,7 @@ export class BodyActor {
 
     /** A newer candidate replaces any waiting one from the same channel. */
     offer(candidate: Candidate): void {
-        this.#pending.set(candidate.channel, candidate);
+        this.#pending.set(slot(candidate), candidate);
         this.#trace.record("body.offer", { channel: candidate.channel, detail: { priority: candidate.priority, seq: candidate.snapshotSeq } });
         this.#maybePreempt(candidate);
         this.#wake();
@@ -131,14 +137,14 @@ export class BodyActor {
             },
         };
         try {
-            await this.#attend(lease);
+            await (candidate.followUp?.attend ?? this.#attend)(lease);
         } catch (error) {
             this.#trace.record("body.attend_failed", { channel: candidate.channel, detail: { error: String(error) } });
         }
         this.#current = undefined;
         this.#state = "idle";
         // An interrupted channel goes back in line, unless something newer has already replaced it.
-        if (controller.signal.aborted && !this.#pending.has(candidate.channel)) this.#pending.set(candidate.channel, candidate);
+        if (controller.signal.aborted && !this.#pending.has(slot(candidate))) this.#pending.set(slot(candidate), candidate);
     }
 
     #takeNext(): Candidate | undefined {
@@ -152,7 +158,7 @@ export class BodyActor {
                 best = candidate;
             }
         }
-        if (best) this.#pending.delete(best.channel);
+        if (best) this.#pending.delete(slot(best));
         return best;
     }
 }

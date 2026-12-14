@@ -34,8 +34,11 @@ export function buildWorker() {
         mkdirSync(join(app, "llm"), { recursive: true });
         mkdirSync(join(app, "skills"));
         mkdirSync(join(app, "links"));
+        mkdirSync(join(app, "lib"));
+        copyFileSync(join(import.meta.dirname, "../lib/clock.ts"), join(app, "lib/clock.ts"));
+        copyFileSync(join(import.meta.dirname, "../skills/checkpoints.ts"), join(app, "skills/checkpoints.ts"));
         copyFileSync(join(import.meta.dirname, "../links/address.ts"), join(app, "links/address.ts"));
-        for (const file of ["workspace.ts", "workspace-mcp.ts", "live-codex.ts"])
+        for (const file of ["workspace.ts", "workspace-mcp.ts", "live-codex.ts", "check-in.ts"])
             copyFileSync(join(import.meta.dirname, file), join(app, "llm", file));
         copyFileSync(join(import.meta.dirname, "learning-worker.ts"), join(app, "llm/learning-worker.ts"));
         copyFileSync(join(import.meta.dirname, "../skills/recipe.ts"), join(app, "skills/recipe.ts"));

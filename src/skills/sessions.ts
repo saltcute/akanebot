@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { Clock } from "../lib/clock.ts";
+import { checkpoints } from "./checkpoints.ts";
 import { publicTopicSchema } from "./research.ts";
 
 export function reference(...ids: string[]) {
@@ -21,7 +22,7 @@ export type SkillKind = z.infer<typeof skillKinds>;
 export const controlSchema = z.enum(["guide", "remember", "resume", "stop", "status"]);
 export const rememberApproach = "Prefer the approach from the previous findings when it still applies.";
 export type Control = z.infer<typeof controlSchema>;
-export const progressSchema = z.enum(["thinking", "search", "searched", "shell", "ran", "tool_failed", "testing"]);
+export const progressSchema = z.enum(["thinking", "search", "searched", "shell", "ran", "tool_failed", "testing", ...checkpoints]);
 export type Progress = z.infer<typeof progressSchema>;
 export type SessionKey = { id: number; run: number };
 export type Phase = "queued" | "running" | "completed" | "failed" | "stopped" | "interrupted";

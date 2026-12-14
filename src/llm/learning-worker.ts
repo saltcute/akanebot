@@ -106,7 +106,7 @@ git --version && npm --version`);
                 workspace: {
                     command: "/usr/local/bin/node",
                     args: ["/app/llm/workspace-mcp.ts"],
-                    enabled_tools: ["shell"],
+                    enabled_tools: process.argv[3] === "live" ? ["shell", "checkpoint"] : ["shell"],
                     required: true,
                     default_tools_approval_mode: "approve",
                     tool_timeout_sec: 200,

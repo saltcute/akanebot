@@ -112,6 +112,14 @@ The signed-in console can manage all sessions. Chat controls are restricted to t
 
 Learning never grants image upload permission. The main bot process never imports or executes generated code. Only the isolated workspace runs scripts.
 
+### Chat check-ins
+
+When you start or resume research in chat, Akane can quote that message in the same chat with one milestone, one question and a final result per run. Routine searches and commands stay in the Learning tab. Group updates are visible to everyone there. They use fixed wording in Chinese or English and omit worker output and credentials.
+
+Reply directly to her question from the same operator account with a short public example or preference, such as “Keyword search first.” The worker waits up to 90 seconds from asking, then continues if possible. If it has already finished, ask her to resume the research with your suggestion. Review tools and configure credentials privately outside chat.
+
+Check-ins require the request to still be in her working window. Stale updates expire, and a restart does not replay them. Muting, shadow mode, opt-out and normal send limits apply. Runs started only from the console stay in the console.
+
 ## Use the sandbox
 
 For an open-ended task, run this on the operator machine while the worker is idle. It uses the dedicated ChatGPT login and prints a response and command count. Files disappear when the task ends.

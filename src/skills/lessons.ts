@@ -11,7 +11,8 @@ import { Conversations } from "./conversations.ts";
 import { acceptsInput, checkLookup } from "./lookup.ts";
 import { programInput, publicTopicSchema } from "./research.ts";
 import type { SourceLearning } from "./scene.ts";
-import { activePhase, controlSchema, guidanceSchema, origin as lessonOrigin } from "./sessions.ts";
+import { activePhase, controlSchema, guidanceSchema, origin as lessonOrigin, type SessionKey } from "./sessions.ts";
+import type { Updates } from "./updates.ts";
 
 export const selectLookupSchema = z.strictObject({ toolId: z.number().int().nonnegative() });
 type LookupRequest = { argument: string; options: { id: number; topic: string }[]; explicitId?: number };
@@ -36,6 +37,7 @@ For clear follow-ups to an existing research session use skill none, subject emp
 guide: change a method or constraint, e.g. "try Playwright", "不用登录，只查关键词". resume: continue a previous task, e.g. "try another approach", "继续上次的研究". stop: cancel ongoing research, e.g. "别研究了". status: ask about progress, e.g. "研究得怎样了". remember: explicitly keep an approach for this skill next time. Use guidance for a concise public paraphrase of only the operator's technical direction. No quotes, personal data, names of chat members, links, code, credentials, commands or secret values. Leave guidance empty for status or stop. For a new teach request also extract any method preference into guidance. Do not infer research control from incidental mentions.`;
 
 type Input = {
+    checkIn?: SessionKey;
     lookup?: LookupRequest;
     using?: number;
     channel: string;
@@ -47,7 +49,7 @@ type Input = {
     controller: AbortController;
     claimed: boolean;
 };
-type Options = { learning: SourceLearning; llm: LlmRegistry; trace: DecisionTrace; background: (work: Promise<void>) => void };
+type Options = { learning: SourceLearning; llm: LlmRegistry; trace: DecisionTrace; background: (work: Promise<void>) => void; updates?: Updates };
 type LessonContext = {
     clock: Clock;
     allowLookup: boolean;
@@ -69,10 +71,10 @@ export class Lessons {
     #options: Options;
     constructor(options: Options) {
         this.#options = options;
-        this.conversations = new Conversations(options.learning, options.trace, options.background);
+        this.conversations = new Conversations(options.learning, options.trace, options.background, options.updates);
     }
 
-    offer(message: ChatMessage, persona: Persona, admins: readonly string[], blocked?: "shadow" | "muted") {
+    offer(message: ChatMessage, persona: Persona, admins: readonly string[], blocked?: "shadow" | "muted", checkIn?: SessionKey) {
         const { learning, trace } = this.#options;
         const account = userKey(message);
         if (
@@ -89,7 +91,10 @@ export class Lessons {
         const text = message.text.replaceAll("[image]", " ").trim();
         if (!text) return;
         const direct =
-            isAddressed(message) || !!findNamer([message], persona) || /^(?:(?:can|could|would|will) you\b|你能|你会|你會|你可以)/iu.test(text);
+            !!checkIn ||
+            isAddressed(message) ||
+            !!findNamer([message], persona) ||
+            /^(?:(?:can|could|would|will) you\b|你能|你会|你會|你可以)/iu.test(text);
         const forced = !!message.forced && /^learn\s/i.test(text);
         const command = message.forced ? /^lookup\s+([1-9]\d{0,8})\s+(.{1,80})$/.exec(text) : null;
         if (message.forced && !forced && !command) return;
@@ -108,7 +113,8 @@ export class Lessons {
         if (blocked) return skip(blocked);
         if (!learning.review?.research && !learning.review?.lookup) return skip("disabled");
         if (message.edited || message.forwarded || message.cardLink) return skip("excluded_content");
-        if (message.mentions?.length || ((message.replyTo || message.replyToMessageId) && !message.repliesToSelf)) return skip("other_target");
+        if (message.mentions?.length || ((message.replyTo || message.replyToMessageId) && !message.repliesToSelf && !checkIn))
+            return skip("other_target");
         if (text.length > persona.maxCharsRead) return skip("too_long");
         if (/https?:|www\.|\[forwarded|\[link:|\[card:|\d{9}|[a-zA-Z0-9_-]{24,}/i.test(text)) return skip("unsafe_input");
         const argument = command?.[2] ?? (!message.forced && direct ? /^[^`]*`([^`\n]{1,80})`[^`]*$/.exec(text)?.[1] : undefined);
@@ -129,6 +135,7 @@ export class Lessons {
             forced,
             controller: new AbortController(),
             claimed: false,
+            ...(checkIn ? { checkIn } : {}),
             ...(lookup ? { lookup } : {}),
         });
     }
@@ -266,10 +273,15 @@ export class Lessons {
             if (input.lookup && (input.lookup.explicitId || input.lookup.options.length))
                 return await this.#lookup(input, input.lookup, context, signal, current);
             if (!review.research) return skip("disabled");
-            const sessions = this.conversations.forChat(input);
+            const sessions = this.conversations
+                .forChat(input)
+                .filter((s) => !input.checkIn || (s.id === input.checkIn.id && s.run === input.checkIn.run));
+            if (input.checkIn && !sessions.length) return skip("ambiguous_session");
             trace.record("learning.checking", fields);
             const result = await llm.generate("reply", {
-                stable: instructions,
+                stable: input.checkIn
+                    ? `${instructions}\nThis replies to a research check-in. A short answer giving a public example, a preference or the scope to focus on is guidance for that session. Never forward private details.`
+                    : instructions,
                 transcript: JSON.stringify({ line: input.text }),
                 volatile: JSON.stringify({
                     name: context.persona.name,
@@ -355,7 +367,9 @@ export class Lessons {
                     })
                     .finally(() => this.#inputs.delete(input)),
             );
-            return note("You decided to try learning a method. You have no result yet. Don't promise a follow-up.");
+            return note(
+                "You decided to try learning a method. You have no result yet. You may check back in this chat when you have news. Don't promise success or a specific time.",
+            );
         } catch {
             if (current()) failed("learning_intent_failed");
             else cancelled();

@@ -379,6 +379,89 @@ describe("Runtime", () => {
             expect(catalog.practiceAvailable()).toBe(false);
             catalog.close();
         });
+        it("quotes the original request for milestones and sends short quoted answers to that run", async () => {
+            const { learning, clock, runtime, catalog, adapter, trace } = await school(
+                {},
+                {
+                    intent: (req) =>
+                        JSON.stringify(
+                            req.transcript.includes("Steam")
+                                ? intent
+                                : {
+                                      request: "guide",
+                                      skill: "none",
+                                      guidance: "Use Portal",
+                                      interested: true,
+                                      subject: "",
+                                  },
+                        ),
+                },
+            );
+            const wait = Promise.withResolvers<typeof lookupFixture>();
+            let live: ReturnType<typeof catalog.sessions.connect> | undefined;
+            if (learning.review)
+                learning.review.research = async (_, __, ___, session) => {
+                    if (!session) throw new Error("Missing session");
+                    live = catalog.sessions.connect(session);
+                    live.event("shell");
+                    return wait.promise;
+                };
+            const read = async () => {
+                await clock.advance(1000);
+                await runtime.body.whenIdle();
+            };
+            const id = adapter.say("admin", text);
+            await read();
+            await read();
+            expect(trace.ofKind("learning.check_in")).toHaveLength(0);
+            if (!live) throw new Error("Missing worker");
+            live.event("method_found");
+            await read();
+            expect(adapter.sent.at(-1)).toMatchObject({ channelId: "group", replyToMessageId: id, text: expect.stringContaining("办法") });
+            live.event("prototype_ready");
+            live.event("need_example");
+            await read();
+            const question = adapter.sent.at(-1);
+            if (!question) throw new Error("Missing question");
+            expect(question.text).toContain("例子");
+            adapter.say("admin", "Portal", "group", {
+                messageId: question.messageId,
+                by: "小茜",
+                byUser: "cli:akanebot",
+                text: question.text,
+                isSelf: true,
+            });
+            await read();
+            expect(live.pending()).toMatchObject([{ text: "Use Portal" }]);
+            for (const e of live.pending()) live.accepted(e.id);
+            wait.resolve(lookupFixture);
+            await runtime.whenIdle();
+            expect(adapter.sent.at(-1)).toMatchObject({ replyToMessageId: id, text: expect.stringContaining("Learning") });
+            expect(trace.ofKind("learning.check_in").map((e) => e.detail?.stage)).toEqual(["method_found", "need_example", "lookup"]);
+            catalog.close();
+        });
+        it.each(["send", "withdraw", "expire", "replace"])("checks a queued private research result before delivery (%s)", async (action) => {
+            const { learning, clock, runtime, catalog, adapter } = await school();
+            const wait = Promise.withResolvers<typeof lookupFixture>();
+            if (learning.review) learning.review.research = async () => wait.promise;
+            const id = adapter.say("admin", "Can you learn to check Steam prices?", "private:admin");
+            await clock.advance(1000);
+            await runtime.body.whenIdle();
+            runtime.body.goAway();
+            wait.resolve({ ...lookupFixture, evidence: "sensitive worker output" });
+            await runtime.whenIdle();
+            if (action === "withdraw") adapter.remove([id], "private:admin");
+            if (action === "expire") await clock.advance(181000);
+            if (action === "replace") catalog.stageResearch("steam game prices", lookupFixture, "other", "replacement", "cli:admin");
+            runtime.body.comeBack();
+            await runtime.whenIdle();
+            const notices = adapter.sent.filter((x) => x.text.includes("Learning"));
+            expect(notices).toHaveLength(action === "send" ? 1 : 0);
+            if (action === "send")
+                expect(notices[0]).toMatchObject({ channelId: "private:admin", replyToMessageId: id, text: expect.stringContaining("review") });
+            expect(JSON.stringify(adapter.sent)).not.toContain("sensitive worker output");
+            catalog.close();
+        });
         it("steers only the operator's own ongoing research, reports status and stops it in chat", async () => {
             const { learning, clock, runtime, catalog, adapter, reply, trace } = await school(
                 {},

@@ -50,6 +50,7 @@ const SHOWN_KEYS: Readonly<Record<string, readonly string[]>> = {
     "image.skipped": ["reason"],
     "learning.intent": ["skill", "request", "interested"],
     "learning.control": ["action", "session"],
+    "learning.check_in": ["session", "run", "stage", "outcome"],
     "learning.skipped": ["reason"],
     "learning.failed": ["reason"],
     "learning.requested": ["skill", "request", "origin"],

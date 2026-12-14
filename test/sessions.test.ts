@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { ManualClock } from "../src/lib/clock.ts";
 import { DecisionTrace } from "../src/lib/trace.ts";
+import { checkIn, checkInServer } from "../src/llm/check-in.ts";
 import { Catalog } from "../src/skills/catalog.ts";
 import { Conversations } from "../src/skills/conversations.ts";
 import { researchTopic, serveLearning } from "../src/skills/practice.ts";
@@ -147,5 +148,35 @@ it("shares live guidance and typed progress across processes and resumes from du
         bot.close();
         worker.close();
         rmSync(root, { recursive: true });
+    }
+});
+
+it.each(["guidance", "timeout"])("limits worker check-ins and releases a pending question on %s", async (cause) => {
+    const dir = mkdtempSync(join(tmpdir(), "check-in-"));
+    const path = join(dir, "socket");
+    const clock = new ManualClock();
+    const events: string[] = [];
+    const asked = Promise.withResolvers<void>();
+    const server = await checkInServer(
+        clock,
+        (stage) => {
+            events.push(stage);
+            if (stage === "need_scope") asked.resolve();
+        },
+        path,
+    );
+    try {
+        await checkIn("method_found", path);
+        await checkIn("prototype_ready", path);
+        const response = checkIn("need_scope", path);
+        await asked.promise;
+        await checkIn("need_example", path);
+        if (cause === "timeout") await clock.advance(90000);
+        else server.guided();
+        expect(await response).toContain(cause === "timeout" ? "No new guidance" : "guidance was accepted");
+        expect(events).toEqual(["method_found", "need_scope"]);
+    } finally {
+        server.close();
+        rmSync(dir, { recursive: true, force: true });
     }
 });

@@ -7,6 +7,16 @@ type Action = "guide" | "remember" | "resume" | "stop";
 
 function describe(event: Entry) {
     switch (event.kind) {
+        case "method_found":
+            return "Found a viable method";
+        case "prototype_ready":
+            return "First implementation ready";
+        case "need_example":
+            return "Input requested · Give a public example";
+        case "need_scope":
+            return "Input requested · Which part should Akane prioritize?";
+        case "need_approach":
+            return "Input requested · Suggest another approach";
         case "guide":
             return "Operator guidance";
         case "remember":
