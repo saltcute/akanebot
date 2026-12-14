@@ -1478,17 +1478,19 @@ export class Runtime {
         };
         const decision = decideToSpeak(features, persona, mentioned, this.#gateRng, speakContext);
         // Learning depends on what the operator asked in their own line. The room cannot supply arguments.
-        if (features.isExplicit || cost.overBudget()) this.#lessons?.skipPending(key, newMessages, features.isExplicit ? "explicit" : "budget");
-        // A skill she already has answers the request, so it doesn't also start her learning one.
+        if (cost.overBudget()) this.#lessons?.skipPending(key, newMessages, "budget");
+        // A skill she already has answers the request, so it doesn't also start her learning one. An explicit chat can use what
+        // she has: the pictures a skill brings back are checked like any other, and nothing from the chat goes to the worker.
         let skillRun =
-            withSkills && decision.speak && !features.isExplicit && !cost.overBudget()
+            withSkills && decision.speak && !cost.overBudget()
                 ? await this.#useSkill(key, offeredSkills, features, newMessages, perception, lease.signal)
                 : undefined;
         if (skillRun) this.#lessons?.skipPending(key, newMessages, "skill_used");
         let lesson =
-            !features.isExplicit && !cost.overBudget() && !this.#shadowChannels.has(key)
+            !cost.overBudget() && !this.#shadowChannels.has(key)
                 ? await this.#lessons?.attend(key, newMessages, {
                       clock,
+                      explicit: features.isExplicit,
                       abilities: this.#abilities(),
                       persona,
                       mood: day.mood,
@@ -1660,7 +1662,6 @@ export class Runtime {
                 !!learning?.operators.includes(askerKey) &&
                 control.admins.includes(askerKey) &&
                 !this.#shadowChannels.has(key) &&
-                !features.isExplicit &&
                 newMessages.every((m) => userKey(m) === askerKey),
             sessions: askerKey ? this.#learningHere(key, askerKey) : [],
         });

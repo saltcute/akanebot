@@ -70,6 +70,11 @@ type LessonContext = {
     names: readonly string[];
     /** What she can already do, so she doesn't set out to learn it. */
     abilities: readonly string[];
+    /**
+     * The gate found the chat explicit. She can still use what she learned and answer about work in progress, but she starts
+     * nothing new and passes nothing from the chat to the worker.
+     */
+    explicit?: boolean;
 };
 export type LessonNote = {
     id: string;
@@ -282,6 +287,8 @@ export class Lessons {
                 const result = await classify(!!input.checkIn);
                 if (!current()) return cancelled();
                 if (result.kind !== "ok" || !result.data) {
+                    // A model turning down an explicit line is no failure to alert about.
+                    if (context.explicit) return skip("explicit");
                     failed("learning_intent_failed");
                     return;
                 }
@@ -301,6 +308,7 @@ export class Lessons {
             const { skill, request, subject, interested, session } = data;
             trace.record("learning.intent", { ...fields, detail: { skill, request, interested } });
             if (request === "none") return skip("not_recognized");
+            if (context.explicit && request !== "use" && request !== "status" && request !== "stop") return skip("explicit");
             const guidance = data.guidance?.trim() ?? "";
             const mentionsMember = (text: string) => context.names.some((n) => n.length > 1 && text.toLowerCase().includes(n.toLowerCase()));
             if (guidance && (!guidanceSchema.safeParse(guidance).success || mentionsMember(guidance))) return skip("unsafe_subject");

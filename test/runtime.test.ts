@@ -264,14 +264,13 @@ describe("Runtime", () => {
             expect(JSON.stringify(trace.ofKind("learning.used"))).not.toContain("BV1xx411c7mD");
             catalog.close();
         });
-        it.each(["guest", "not in the line", "wrong format", "unknown", "explicit", "shadow", "no runner", "revoked"])(
+        it.each(["guest", "not in the line", "wrong format", "unknown", "shadow", "no runner", "revoked"])(
             "doesn't run a skill for %s",
             async (why) => {
                 const { adapter, settle, gate, calls, catalog, review, id, runtime } = await skilled({
                     shadow: why === "shadow",
                     gate: {
                         ...choice,
-                        isExplicit: why === "explicit",
                         ...(why === "not in the line" ? { skillInput: "BV1yy411c7mD" } : {}),
                         ...(why === "wrong format" ? { skillInput: "BV123" } : {}),
                         ...(why === "unknown" ? { useSkill: "Other skill" } : {}),
@@ -291,6 +290,50 @@ describe("Runtime", () => {
                 catalog.close();
             },
         );
+        it("uses what she learned in an explicit chat, but starts nothing new there", async () => {
+            // Picked by the gate.
+            const gatePicked = await skilled({ gate: { ...choice, isExplicit: true } });
+            gatePicked.adapter.say("admin", line);
+            await gatePicked.settle();
+            expect(gatePicked.calls).toEqual([[gatePicked.id, "BV1xx411c7mD"]]);
+            expect(gatePicked.reply.calls.at(-1)?.transcript).toContain("<learned_abilities>");
+            gatePicked.catalog.close();
+            // Picked by her reading of the request, and a request to learn something new, which goes nowhere.
+            const catalog = new Catalog(":memory:", new ManualClock());
+            const session = catalog.sessions.create(origin("cli:group", "cli:admin", "original"), "program", "video info", {
+                task: "Read a video's title.",
+            });
+            const id = catalog.storeSkill(session, reportFixture);
+            catalog.activateSkill(id);
+            const runs: string[] = [];
+            const built: string[] = [];
+            const review: NonNullable<SourceLearning["review"]> = {
+                install: true,
+                run: async (_, input) => {
+                    runs.push(input);
+                    return result;
+                },
+                build: async (task) => {
+                    built.push(task.task);
+                    return reportFixture;
+                },
+            };
+            let intent: Record<string, unknown> = { request: "use", skill: "none", useSkill: "Video info", skillInput: "BV1xx411c7mD" };
+            const { adapter, settle, trace } = await setup({
+                learning: { operators: ["cli:admin"], catalog, review },
+                gate: { isExplicit: true },
+                intent: () => JSON.stringify({ subject: "", task: "", example: "", interested: true, ...intent }),
+            });
+            adapter.say("admin", "@akane 来看这个 BV1xx411c7mD");
+            await settle();
+            expect(runs).toEqual(["BV1xx411c7mD"]);
+            intent = { request: "capability", skill: "program", subject: "lewd art search", task: "Search for lewd art." };
+            const asked = adapter.say("admin", "@akane 你能不能学会找色图");
+            await settle();
+            expect(built).toEqual([]);
+            expect(trace.ofKind("learning.skipped").find((event) => event.messageId === asked)?.detail).toEqual({ reason: "explicit" });
+            catalog.close();
+        });
         it("drops the answer when the skill is revoked or the line withdrawn while it runs", async () => {
             for (const what of ["revoke", "withdraw"]) {
                 const { adapter, settle, reply, review, catalog, runtime, id } = await skilled();

@@ -96,7 +96,7 @@ She only starts something new when none of her abilities already does it. Readin
 
 Jobs run one at a time in arrival order. The worker holds waiting jobs in memory. Withdrawing the message cancels the request, and restarting the service clears the queue. ChatGPT subscription limits and the bot's normal model budget still apply. Check the Learning tab for job status.
 
-The reply role assesses each eligible operator line separately, even when several arrive together. Quoted content, forwards, web pages, attachments and other speakers' lines stay out of that assessment. This can add a model call per line. Muted, opted-out, killed, shadow, edited and backlog messages cannot start learning. Editing or removing a source or guidance message drops the associated conversation and the skills it produced. Forgetting the requester covers their linked accounts. Information already sent cannot be recalled.
+The reply role assesses each eligible operator line separately, even when several arrive together. Quoted content, forwards, web pages, attachments and other speakers' lines stay out of that assessment. This can add a model call per line. Muted, opted-out, killed, shadow, edited and backlog messages cannot start learning. Neither can a line the gate finds explicit, though she still uses the skills she has there, and can answer about work in progress or stop it. Editing or removing a source or guidance message drops the associated conversation and the skills it produced. Forgetting the requester covers their linked accounts. Information already sent cannot be recalled.
 
 ### Asking about access
 
