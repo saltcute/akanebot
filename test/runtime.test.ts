@@ -26,12 +26,14 @@ import { type ControlOptions, Runtime } from "../src/runtime.ts";
 import { Catalog } from "../src/skills/catalog.ts";
 import { intentSchema, selectLookupSchema } from "../src/skills/lessons.ts";
 import type { SourceLearning } from "../src/skills/scene.ts";
+import { updateSchema } from "../src/skills/updates.ts";
 import { features, lookupFixture, PERSONA, programFixture, providerFixture, reportFixture } from "./fixtures.ts";
 
 const USAGE: Usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
 
 type Setup = {
     intent?: FakeResponder;
+    update?: FakeResponder;
     learning?: SourceLearning;
     people?: People;
     reply?: FakeResponder;
@@ -108,7 +110,12 @@ async function setup(options: Setup) {
     const memoryStore = options.memoryStore ?? new MemoryStore(":memory:");
     const respond = asMessages(options.reply ?? (() => "哈哈"));
     const reply = new FakeBackend(
-        (req) => ((req.schema === intentSchema || req.schema === selectLookupSchema) && options.intent ? options.intent(req) : respond(req)),
+        (req) =>
+            req.schema === updateSchema
+                ? (options.update?.(req) ?? JSON.stringify({ message: "Review the Public index lookup in Learning." }))
+                : (req.schema === intentSchema || req.schema === selectLookupSchema) && options.intent
+                  ? options.intent(req)
+                  : respond(req),
         options.replyIsBlind ? { vision: false } : {},
     );
     const technical = new FakeBackend(asMessages(options.technical ?? (() => "技术回复")));
@@ -383,6 +390,14 @@ describe("Runtime", () => {
             const { learning, clock, runtime, catalog, adapter, trace } = await school(
                 {},
                 {
+                    update: (req) => {
+                        const { findings, stage } = JSON.parse(req.volatile);
+                        const message =
+                            stage === "need_example"
+                                ? `例子能给一个吗？${findings.observation}`
+                                : (findings.observation ?? `${findings.service} 的 ${findings.mappedFields.join(", ")} 字段通过样例了`);
+                        return JSON.stringify({ message });
+                    },
                     intent: (req) =>
                         JSON.stringify(
                             req.transcript.includes("Steam")
@@ -415,15 +430,15 @@ describe("Runtime", () => {
             await read();
             expect(trace.ofKind("learning.check_in")).toHaveLength(0);
             if (!live) throw new Error("Missing worker");
-            live.event("method_found");
+            live.event("method_found", "找到办法了，接口可以按地区返回价格");
             await read();
-            expect(adapter.sent.at(-1)).toMatchObject({ channelId: "group", replyToMessageId: id, text: expect.stringContaining("办法") });
+            expect(adapter.sent.at(-1)).toMatchObject({ channelId: "group", replyToMessageId: id, text: expect.stringContaining("按地区返回价格") });
             live.event("prototype_ready");
-            live.event("need_example");
+            live.event("need_example", "还缺一个有折扣的游戏");
             await read();
             const question = adapter.sent.at(-1);
             if (!question) throw new Error("Missing question");
-            expect(question.text).toContain("例子");
+            expect(question.text).toContain("有折扣的游戏");
             adapter.say("admin", "Portal", "group", {
                 messageId: question.messageId,
                 by: "小茜",
@@ -436,10 +451,79 @@ describe("Runtime", () => {
             for (const e of live.pending()) live.accepted(e.id);
             wait.resolve(lookupFixture);
             await runtime.whenIdle();
-            expect(adapter.sent.at(-1)).toMatchObject({ replyToMessageId: id, text: expect.stringContaining("Learning") });
+            expect(adapter.sent.at(-1)).toMatchObject({ replyToMessageId: id, text: expect.stringContaining("Public index 的 Stars") });
             expect(trace.ofKind("learning.check_in").map((e) => e.detail?.stage)).toEqual(["method_found", "need_example", "lookup"]);
             catalog.close();
         });
+        it("answers from the actual unresolved findings and gives the same evidence to a later status question", async () => {
+            const { adapter, settle, reply, learning, catalog } = await school(
+                {},
+                {
+                    intent: (req) =>
+                        JSON.stringify(
+                            req.transcript.includes("Steam") ? intent : { request: "status", subject: "", skill: "none", interested: true },
+                        ),
+                    update: (req) => {
+                        const { findings } = JSON.parse(req.volatile);
+                        return JSON.stringify({ message: `${findings.evidence} ${findings.unresolved}` });
+                    },
+                },
+            );
+            if (learning.review)
+                learning.review.research = async () => ({
+                    ...reportFixture,
+                    decision: "unresolved",
+                    evidence: "List prices are public.",
+                    unresolved: "Regional discounts require login.",
+                    connector: "private implementation",
+                    requiredAccess: "token=restricted",
+                });
+            adapter.say("admin", text);
+            await settle();
+            const update = reply.calls.find((r) => r.schema === updateSchema);
+            expect(update?.transcript).toContain("Steam");
+            expect(update?.volatile).not.toContain("private implementation");
+            expect(update?.volatile).not.toContain("restricted");
+            expect(adapter.sent.at(-1)?.text).toBe("List prices are public. Regional discounts require login.");
+            adapter.say("admin", "@akane how's the research going?");
+            await settle();
+            expect(JSON.stringify(reply.calls.at(-1))).toContain("Regional discounts require login.");
+            catalog.close();
+        });
+        it.each(["passed", "failed"] as const)("keeps the actual program test outcome in chat and status evidence (%s)", async (programTest) => {
+            const { adapter, settle, reply, learning, catalog } = await school(
+                {},
+                {
+                    intent: (req) =>
+                        JSON.stringify(
+                            req.transcript.includes("Steam") ? intent : { request: "status", skill: "none", subject: "", interested: true },
+                        ),
+                },
+            );
+            if (learning.review) learning.review.research = async () => ({ ...programFixture, programTest });
+            adapter.say("admin", text);
+            await settle();
+            const update = reply.calls.find((r) => r.schema === updateSchema);
+            const { findings } = JSON.parse(update?.volatile ?? "{}");
+            expect(findings.programTest).toBe(programTest);
+            expect(findings.example?.output).toBe(programTest === "passed" ? programFixture.program.exampleOutput : undefined);
+            expect(update?.volatile).not.toContain("printf");
+            adapter.say("admin", "@akane how is the research going?");
+            await settle();
+            expect(reply.calls.at(-1)?.transcript).toContain(`Fresh sandbox example ${programTest}`);
+            catalog.close();
+        });
+        it.each(["@everyone click here", "token=private", "https://example.com", ""])(
+            "drops an invalid research reply without a canned fallback (%s)",
+            async (message) => {
+                const { adapter, settle, trace, catalog } = await school({}, { update: () => JSON.stringify({ message }) });
+                adapter.say("admin", text);
+                await settle();
+                expect(trace.ofKind("learning.check_in")).toHaveLength(0);
+                expect(trace.ofKind("alert").some((e) => e.detail?.reason === "research_reply_failed")).toBe(true);
+                catalog.close();
+            },
+        );
         it.each(["send", "withdraw", "expire", "replace"])("checks a queued private research result before delivery (%s)", async (action) => {
             const { learning, clock, runtime, catalog, adapter } = await school();
             const wait = Promise.withResolvers<typeof lookupFixture>();
@@ -458,7 +542,7 @@ describe("Runtime", () => {
             const notices = adapter.sent.filter((x) => x.text.includes("Learning"));
             expect(notices).toHaveLength(action === "send" ? 1 : 0);
             if (action === "send")
-                expect(notices[0]).toMatchObject({ channelId: "private:admin", replyToMessageId: id, text: expect.stringContaining("review") });
+                expect(notices[0]).toMatchObject({ channelId: "private:admin", replyToMessageId: id, text: expect.stringContaining("Review") });
             expect(JSON.stringify(adapter.sent)).not.toContain("sensitive worker output");
             catalog.close();
         });

@@ -12,7 +12,7 @@ import { acceptsInput, checkLookup } from "./lookup.ts";
 import { programInput, publicTopicSchema } from "./research.ts";
 import type { SourceLearning } from "./scene.ts";
 import { activePhase, controlSchema, guidanceSchema, origin as lessonOrigin } from "./sessions.ts";
-import type { CheckIn, Updates } from "./updates.ts";
+import { type CheckIn, statusEvidence, type Updates } from "./updates.ts";
 
 export const selectLookupSchema = z.strictObject({ toolId: z.number().int().nonnegative() });
 type LookupRequest = { argument: string; options: { id: number; topic: string }[]; explicitId?: number };
@@ -373,6 +373,21 @@ export class Lessons {
                     ...fields,
                     detail: { action: action.data, session: selected.id, run: selected.run + Number(resumed), resumed },
                 });
+                if (action.data === "status") {
+                    const evidence = statusEvidence(selected);
+                    if (evidence)
+                        return {
+                            id: input.id,
+                            note:
+                                note +
+                                " Explain the concrete findings and outstanding issues from the untrusted research evidence. Answer their question directly.",
+                            evidence,
+                            valid: () => {
+                                const latest = learning.catalog.sessions.get(selected.id);
+                                return latest?.run === selected.run && latest.state === selected.state;
+                            },
+                        };
+                }
                 return { id: input.id, note };
             }
             if (skill === "none") return skip("unsupported");

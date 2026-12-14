@@ -159,22 +159,23 @@ it.each(["guidance", "timeout"])("limits worker check-ins and releases a pending
     const asked = Promise.withResolvers<void>();
     const server = await checkInServer(
         clock,
-        (stage) => {
-            events.push(stage);
+        (stage, detail) => {
+            events.push(detail);
             if (stage === "need_scope") asked.resolve();
         },
         path,
     );
     try {
-        await checkIn("method_found", path);
-        await checkIn("prototype_ready", path);
-        const response = checkIn("need_scope", path);
+        expect(await checkIn("method_found", "token=never-share", path)).toContain("public factual");
+        await checkIn("method_found", "搜索接口返回了三条记录", path);
+        await checkIn("prototype_ready", "prototype", path);
+        const response = checkIn("need_scope", "Only titles are indexed", path);
         await asked.promise;
-        await checkIn("need_example", path);
+        await checkIn("need_example", "example", path);
         if (cause === "timeout") await clock.advance(90000);
         else server.guided();
         expect(await response).toContain(cause === "timeout" ? "No new guidance" : "guidance was accepted");
-        expect(events).toEqual(["method_found", "need_scope"]);
+        expect(events).toEqual(["搜索接口返回了三条记录", "Only titles are indexed"]);
     } finally {
         server.close();
         rmSync(dir, { recursive: true, force: true });

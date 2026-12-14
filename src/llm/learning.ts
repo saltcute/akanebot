@@ -108,7 +108,7 @@ export async function runWorker(clock: Clock, signal: AbortSignal, correction?: 
 
 export async function research(clock: Clock, signal: AbortSignal, brief: string, live?: LiveJob) {
     const draft = workerReportSchema.parse(await runJob(clock, signal, "research", briefSchema.parse(brief), live));
-    if (draft.program) live?.event("testing");
+    if (draft.program) live?.event("testing", draft.evidence);
     return testProgram(draft, signal, (program, input) => executeProgram(clock, signal, program, input));
 }
 
@@ -221,7 +221,7 @@ async function runJob(clock: Clock, signal: AbortSignal, action: Task, brief?: s
                     try {
                         const packet = JSON.parse(line);
                         if (Number.isSafeInteger(packet.accepted)) live.accepted(packet.accepted);
-                        if (packet.event) live.event(packet.event);
+                        if (packet.event) live.event(packet.event, packet.detail);
                     } catch {
                         deadline.abort();
                     }

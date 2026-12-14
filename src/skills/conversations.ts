@@ -1,4 +1,5 @@
 import type { DecisionTrace } from "../lib/trace.ts";
+import { finding } from "./checkpoints.ts";
 import type { JobOrigin } from "./practice.ts";
 import type { Report } from "./research.ts";
 import type { SourceLearning } from "./scene.ts";
@@ -20,7 +21,17 @@ import { type Updates, watchUpdates } from "./updates.ts";
 const titleFor = (skill: SkillKind) =>
     skill === "image_source" ? "illustration source search" : skill === "anime_scene" ? "anime scene matching" : "public lookup";
 const resultSummary = (report: Report) =>
-    [report.service, report.decision, report.evidence, report.unresolved].filter(Boolean).join(" · ").slice(0, 1800);
+    [
+        finding(report.service),
+        report.decision,
+        report.programTest && `Fresh sandbox example ${report.programTest}`,
+        finding(report.evidence, 900),
+        finding(report.unresolved, 500),
+        finding(report.requiredAccess, 180),
+    ]
+        .filter(Boolean)
+        .join(" · ")
+        .slice(0, 1800);
 type Running = { controller: AbortController; session: Session };
 type Trigger = { channel: string; account: string; id: string };
 
@@ -63,7 +74,7 @@ export class Conversations {
         if (action === "status") {
             const recent = s.entries.findLast((e) => e.run === s.run && progressSchema.safeParse(e.kind).success);
             const count = s.entries.filter((e) => e.run === s.run && (e.kind === "ran" || e.kind === "searched")).length;
-            return `The research is ${s.state}. ${count} tool operations have finished.${recent && activePhase(s.state) ? ` Latest activity: ${recent.kind}` : ""} Give a short natural update only. Do not claim success or installation.`;
+            return `The research is ${s.state}. ${count} tool operations have finished.${recent && activePhase(s.state) ? ` Latest activity: ${recent.kind}` : ""} Report only supported progress. Never claim installation.`;
         }
         if (action === "stop") {
             if (!activePhase(s.state)) return trigger ? "The research has already ended." : undefined;

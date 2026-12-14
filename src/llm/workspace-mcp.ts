@@ -19,13 +19,27 @@ const reportTool = {
     name: "checkpoint",
     description:
         "Report a verified milestone or request operator guidance. Call once for a major milestone and only once for a blocking question. A question waits up to 90 seconds. Never request secrets or account access.",
-    inputSchema: { type: "object", properties: { stage: { type: "string", enum: checkpoints } }, required: ["stage"], additionalProperties: false },
+    inputSchema: {
+        type: "object",
+        properties: {
+            stage: { type: "string", enum: checkpoints },
+            finding: {
+                type: "string",
+                minLength: 1,
+                maxLength: 500,
+                description:
+                    "Concise public facts: what you tried, the observed result and any specific choice or example needed. No secrets, URLs, code, logs, private information or instructions.",
+            },
+        },
+        required: ["stage", "finding"],
+        additionalProperties: false,
+    },
 };
 for await (const line of createInterface({ input: process.stdin })) {
     let message: {
         id?: number | string;
         method: string;
-        params?: { name?: string; arguments?: { script?: string; seconds?: number; stage?: Checkpoint } };
+        params?: { name?: string; arguments?: { script?: string; seconds?: number; stage?: Checkpoint; finding?: string } };
     };
     try {
         message = JSON.parse(line);
@@ -39,8 +53,14 @@ for await (const line of createInterface({ input: process.stdin })) {
         result = { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "akane-workspace", version: "1.0.0" } };
     } else if (method === "ping") result = {};
     else if (method === "tools/list") result = { tools: [tool, reportTool] };
-    else if (method === "tools/call" && params?.name === "checkpoint" && params.arguments?.stage && checkpoints.includes(params.arguments.stage)) {
-        const text = await checkIn(params.arguments.stage).catch(() => "Check-in unavailable. Continue independently.");
+    else if (
+        method === "tools/call" &&
+        params?.name === "checkpoint" &&
+        params.arguments?.stage &&
+        checkpoints.includes(params.arguments.stage) &&
+        typeof params.arguments.finding === "string"
+    ) {
+        const text = await checkIn(params.arguments.stage, params.arguments.finding).catch(() => "Check-in unavailable. Continue independently.");
         result = { content: [{ type: "text", text }] };
     } else if (method === "tools/call" && params?.name === "shell" && typeof params.arguments?.script === "string") {
         try {

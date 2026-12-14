@@ -98,7 +98,7 @@ import type { WorkerStatus } from "./skills/practice.ts";
 import { cropFor, selectScene } from "./skills/recipe.ts";
 import { blackBorders, type SourceLearning } from "./skills/scene.ts";
 import { type Control, publicSession, reference, type SessionKey, origin as sessionOrigin } from "./skills/sessions.ts";
-import { type CheckIn, type ResearchUpdate, updateLine } from "./skills/updates.ts";
+import { type CheckIn, composeUpdate, type ResearchUpdate } from "./skills/updates.ts";
 
 export type ControlOptions = {
     commandPrefix: string;
@@ -1309,8 +1309,17 @@ export class Runtime {
                 attend: async (lease) => {
                     const source = target();
                     if (!source || lease.signal.aborted) return;
-                    const text = updateLine(update.stage, source.text);
                     lease.setState("composing");
+                    const text = await composeUpdate(this.#options.llm, this.#persona, update, source.text, lease.signal);
+                    if (!target() || lease.signal.aborted) return;
+                    if (!text) {
+                        trace.record("alert", {
+                            channel: key,
+                            messageId: source.messageId,
+                            detail: { reason: "research_reply_failed", session: update.id },
+                        });
+                        return;
+                    }
                     if (pacing && !(await this.#type(channel, typingDelay(pacing, text, this.#pacingRng, true), lease.signal))) return;
                     if (!target() || lease.signal.aborted) return;
                     lease.setState("sending");

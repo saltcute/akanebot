@@ -1,11 +1,11 @@
 import { once } from "node:events";
 import { createServer, request } from "node:http";
 import type { Clock } from "../lib/clock.ts";
-import { type Checkpoint, checkpoints } from "../skills/checkpoints.ts";
+import { type Checkpoint, checkpoints, finding } from "../skills/checkpoints.ts";
 
 // A private socket between Codex and its stdio tool inside the controller. The shell container cannot reach it.
 const socket = "/tmp/akane-check-in.sock";
-export async function checkInServer(clock: Clock, emit: (event: Checkpoint) => void, path = socket) {
+export async function checkInServer(clock: Clock, emit: (event: Checkpoint, detail: string) => void, path = socket) {
     let wake: ((result: string) => void) | undefined;
     let announced = false;
     let asked = false;
@@ -15,6 +15,12 @@ export async function checkInServer(clock: Clock, emit: (event: Checkpoint) => v
             res.writeHead(400).end();
             return;
         }
+        const encoded = req.headers["x-finding"];
+        const detail = typeof encoded === "string" ? finding(Buffer.from(encoded, "base64").toString("utf8")) : "";
+        if (!detail) {
+            res.end("Provide a short public factual finding or blocker without secrets, links, identifiers or commands.");
+            return;
+        }
         const question = stage.startsWith("need_");
         if (question ? asked : announced || asked) {
             res.end("Already checked in. Continue with the available information.");
@@ -22,7 +28,7 @@ export async function checkInServer(clock: Clock, emit: (event: Checkpoint) => v
         }
         if (question) asked = true;
         else announced = true;
-        emit(stage);
+        emit(stage, detail);
         if (!question) {
             res.end("Milestone recorded. Continue researching.");
             return;
@@ -50,17 +56,20 @@ export async function checkInServer(clock: Clock, emit: (event: Checkpoint) => v
     };
 }
 
-export function checkIn(stage: Checkpoint, path = socket) {
+export function checkIn(stage: Checkpoint, detail: string, path = socket) {
     return new Promise<string>((resolve, reject) => {
-        const req = request({ method: "POST", socketPath: path, path: `/${stage}` }, (res) => {
-            let result = "";
-            res.setEncoding("utf8");
-            res.on("data", (chunk) => {
-                result += chunk;
-            });
-            res.on("error", reject);
-            res.on("end", () => resolve(result));
-        });
+        const req = request(
+            { method: "POST", socketPath: path, path: `/${stage}`, headers: { "x-finding": Buffer.from(detail.slice(0, 500)).toString("base64") } },
+            (res) => {
+                let result = "";
+                res.setEncoding("utf8");
+                res.on("data", (chunk) => {
+                    result += chunk;
+                });
+                res.on("error", reject);
+                res.on("end", () => resolve(result));
+            },
+        );
         req.on("error", reject);
         req.end();
     });

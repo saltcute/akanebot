@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { Clock } from "../lib/clock.ts";
-import { checkpoints } from "./checkpoints.ts";
+import { checkpoints, finding } from "./checkpoints.ts";
 import { publicTopicSchema } from "./research.ts";
 
 export function reference(...ids: string[]) {
@@ -46,7 +46,7 @@ export type LiveJob = {
     context: string;
     pending: () => { id: number; text: string }[];
     accepted: (id: number) => void;
-    event: (event: Progress) => void;
+    event: (event: Progress, detail?: string) => void;
 };
 export function publicSession(session: Session) {
     const { id, run, topic, skill, state, updated, entries } = session;
@@ -225,9 +225,14 @@ export class SessionStore {
                     const e = row.entries.find((item) => item.seq === id && item.run === key.run);
                     if (e && activePhase(row.state)) e.delivered = true;
                 }),
-            event: (event) =>
+            event: (event, detail) =>
                 this.#edit(key, (row) => {
-                    if (activePhase(row.state)) this.#append(row, progressSchema.parse(event));
+                    if (activePhase(row.state))
+                        this.#append(
+                            row,
+                            progressSchema.parse(event),
+                            event === "testing" || checkpoints.some((c) => c === event) ? finding(detail) : "",
+                        );
                 }),
         };
     }
