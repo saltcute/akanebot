@@ -61,7 +61,29 @@ export class SessionStore {
         this.#clock = clock;
         db.exec(`CREATE TABLE IF NOT EXISTS learningSessions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,room TEXT NOT NULL,owner TEXT NOT NULL,topic TEXT NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL
-        ); CREATE INDEX IF NOT EXISTS learningOwner ON learningSessions(room,owner,updated);`);
+        ); CREATE INDEX IF NOT EXISTS learningOwner ON learningSessions(room,owner,updated);
+        CREATE TABLE IF NOT EXISTS learningFocus (
+            room TEXT NOT NULL, owner TEXT NOT NULL, session INTEGER NOT NULL REFERENCES learningSessions(id) ON DELETE CASCADE,
+            run INTEGER NOT NULL, source TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(room,owner)
+        );`);
+    }
+    // Only an operator interaction changes focus. Tool activity in other sessions cannot steal it.
+    focus(ref: Origin, key: SessionKey) {
+        this.#db
+            .prepare(`INSERT OR REPLACE INTO learningFocus(room,owner,session,run,source,at)
+            SELECT room,owner,id,?,?,? FROM learningSessions WHERE id=? AND room=? AND owner=? AND json_extract(body,'$.run')=?`)
+            .run(key.run, ref.source, this.#clock.now(), key.id, ref.room, ref.owner, key.run);
+    }
+    focused(ref: Origin): Session | undefined {
+        const row = this.#db
+            .prepare(`SELECT s.body FROM learningFocus f JOIN learningSessions s
+            ON s.id=f.session AND s.room=f.room AND s.owner=f.owner AND json_extract(s.body,'$.run')=f.run
+            WHERE f.room=? AND f.owner=? AND f.at>?`)
+            .get(ref.room, ref.owner, this.#clock.now() - 30 * 60_000);
+        return row ? JSON.parse(String(row.body)) : undefined;
+    }
+    clearFocus(channel: string) {
+        this.#db.prepare("DELETE FROM learningFocus WHERE room=?").run(reference(channel));
     }
     get(id: number): Session | undefined {
         const row = this.#db.prepare("SELECT body FROM learningSessions WHERE id=?").get(id);
@@ -175,6 +197,7 @@ export class SessionStore {
         }
     }
     forget(source: string) {
+        this.#db.prepare("DELETE FROM learningFocus WHERE source=?").run(source);
         for (const row of this.#db.prepare("SELECT id,body FROM learningSessions WHERE instr(body,?)>0").all(source)) {
             const s: Session = JSON.parse(String(row.body));
             if (s.source === source || s.inheritedFrom === source || s.entries.some((e) => e.source === source)) {

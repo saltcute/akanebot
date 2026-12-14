@@ -94,7 +94,9 @@ The socket accepts fixed image jobs, short public lookup subjects and references
 
 ## Guide ongoing research
 
-Use the same operator account and chat where you started the task. Address Akane directly and put your instruction in your own message. If several jobs are in progress, name the subject. The Learning tab lets you choose a specific conversation.
+Use the same operator account and chat where you started the task. Address Akane directly and put your instruction in your own message. Akane remembers the last task you started or discussed in that chat for 30 minutes, including across restarts. After asking “How is the Pixiv research going?” you can say “Try again with keyword search.” Another job running in the background does not change that focus.
+
+Name another topic to switch, or reply directly to a visible research update or status answer to target its run. If several tasks fit and no context singles one out, Akane can ask which topic you mean. The Learning tab also lets you choose a specific conversation. Clearing the chat context, withdrawing the message that set the focus, or starting a newer run from the console invalidates the saved selection.
 
 | What to say | What happens |
 | --- | --- |
@@ -118,7 +120,7 @@ Learning never grants image upload permission. The main bot process never import
 
 When you start or resume research in chat, Akane can quote that message in the same chat with one milestone, one question and a final result per run. Routine searches and commands stay in the Learning tab. Group updates are visible to everyone there. Akane writes each reply in the language of the request using the worker’s public findings, the blocker or decision it identified, and any validation results. She can use those findings again when you ask about progress. Raw shell output, scripts and credentials are excluded. If she cannot produce a safe reply, the update stays in Learning.
 
-Reply directly to her question from the same operator account with a short public example or preference, such as “Keyword search first.” The worker waits up to 90 seconds from asking, then continues if possible. If the run has finished, giving a new instruction such as “换成浏览器自动化吧” can start another run with the previous findings. For ten minutes after a check-in, Akane can connect an unquoted follow-up to a single recent research conversation still in view. Say “继续研究” or “resume research” to retry it without adding a constraint. When several tasks are in view, reply to the relevant update or name the task. Review tools and configure credentials privately outside chat.
+Reply directly to her question from the same operator account with a short public example or preference, such as “Keyword search first.” The worker waits up to 90 seconds from asking, then continues if possible. If the run has finished, giving a new instruction such as “换成浏览器自动化吧” can start another run with the previous findings. When there is no saved selection, a single check-in still in view can supply context for ten minutes. Say “继续研究” or “resume research” to retry it without adding a constraint. When several tasks are in view, reply to the relevant update or name the task. Review tools and configure credentials privately outside chat.
 
 Check-ins require the request to still be in her working window. Stale updates expire, and a restart does not replay them. Muting, shadow mode, opt-out and normal send limits apply. Runs started only from the console stay in the console.
 

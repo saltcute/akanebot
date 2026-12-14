@@ -3,6 +3,8 @@ import type { PersonImpact, TraceEvent } from "../api-types.ts";
 import { act, api, confirm, count, Events, forgotten, ModalTitle, showModal, tick, toast, useStore } from "./ui.tsx";
 
 const reasons = new Map<string, string>([
+    ["stale_session", "The quoted run has ended or is unavailable to this account. Reply to the latest update."],
+    ["inapplicable_control", "Akane identified the task but could not apply the instruction."],
     ["ambiguous_session", "Name the research task, or choose a conversation on the Learning tab."],
     ["lookup_unavailable", "No approved lookup matched this request, or this message was ineligible."],
     ["invalid_identifier", "The supplied public identifier does not fit this lookup."],

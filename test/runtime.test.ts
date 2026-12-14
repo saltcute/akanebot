@@ -26,6 +26,7 @@ import { type ControlOptions, Runtime } from "../src/runtime.ts";
 import { Catalog } from "../src/skills/catalog.ts";
 import { intentSchema, selectLookupSchema } from "../src/skills/lessons.ts";
 import type { SourceLearning } from "../src/skills/scene.ts";
+import { origin } from "../src/skills/sessions.ts";
 import { updateSchema } from "../src/skills/updates.ts";
 import { features, lookupFixture, PERSONA, programFixture, providerFixture, reportFixture } from "./fixtures.ts";
 
@@ -668,6 +669,87 @@ describe("Runtime", () => {
             await settle();
             expect(topics).toHaveLength(2);
             expect(runtime.researchSessions()).toMatchObject([{ run: 2, state: "completed" }]);
+            catalog.close();
+        });
+        async function multipleSessions() {
+            const env = await school(
+                {},
+                {
+                    intent: (req) => {
+                        const { line } = JSON.parse(req.transcript);
+                        return JSON.stringify({
+                            request: line.includes("status") ? "status" : "resume",
+                            session: line.includes("Pixiv") ? 1 : 0,
+                            skill: "none",
+                            subject: "",
+                            interested: true,
+                        });
+                    },
+                },
+            );
+            const store = env.catalog.sessions;
+            store.create(origin("cli:group", "cli:admin", "first"), "public_lookup", "artwork search", "Keyword mode failed");
+            store.create(origin("cli:group", "cli:admin", "second"), "public_lookup", "game prices", "Regional prices available");
+            store.create(origin("cli:other", "cli:admin", "other"), "public_lookup", "other topic", "Other room details");
+            store.create(origin("cli:group", "cli:noadmin", "other"), "public_lookup", "other topic", "Another account details");
+            return env;
+        }
+        it("resumes the task from the last status exchange even with another active task", async () => {
+            const { adapter, settle, topics, reply, catalog, trace } = await multipleSessions();
+            adapter.say("admin", "@akane Pixiv status?");
+            await settle();
+            catalog.sessions.create(origin("cli:group", "cli:admin", "active"), "public_lookup", "weather forecasts");
+            adapter.say("admin", "@akane try that again");
+            await settle(42000);
+            expect(topics).toEqual(["artwork search"]);
+            const call = reply.calls.filter((r) => r.schema === intentSchema).at(-1);
+            expect(JSON.parse(call?.volatile ?? "{}").lastDiscussed).toBe(1);
+            expect(call?.transcript).toContain("Keyword mode failed");
+            expect(call?.transcript).not.toMatch(/Other room|Another account/);
+            expect(trace.ofKind("learning.control").at(-1)?.detail).toMatchObject({ session: 1, selection: "context", run: 2 });
+            catalog.close();
+        });
+        it("switches focus by topic and binds a quote of an earlier status reply to its own run", async () => {
+            const { adapter, settle, topics, catalog, trace } = await multipleSessions();
+            adapter.say("admin", "@akane Pixiv status?");
+            await settle();
+            const status = adapter.sent.at(-1);
+            if (!status) throw new Error("missing status");
+            adapter.say("admin", "@akane game prices status?");
+            await settle();
+            expect(trace.ofKind("learning.control").at(-1)?.detail).toMatchObject({ session: 2, selection: "topic" });
+            const quote = { messageId: status.messageId, by: "小茜", byUser: "cli:akanebot", text: status.text, isSelf: true };
+            adapter.say("admin", "try again", "group", quote);
+            await settle();
+            expect(trace.ofKind("learning.control").at(-1)?.detail).toMatchObject({ session: 1, selection: "quote" });
+            adapter.say("admin", "try again", "group", quote);
+            await settle();
+            expect(trace.ofKind("learning.skipped").at(-1)?.detail?.reason).toBe("stale_session");
+            expect(topics).toEqual(["artwork search"]);
+            catalog.close();
+        });
+        it("forgets unquoted focus when the operator withdraws the status request", async () => {
+            const { adapter, settle, topics, catalog, trace } = await multipleSessions();
+            const id = adapter.say("admin", "@akane Pixiv status?");
+            await settle();
+            adapter.remove([id]);
+            adapter.say("admin", "@akane resume research");
+            await settle();
+            expect(trace.ofKind("learning.skipped").at(-1)?.detail?.reason).toBe("ambiguous_session");
+            expect(topics).toEqual([]);
+            catalog.close();
+        });
+        it("offers scoped topic choices instead of guessing after clearing context", async () => {
+            const { adapter, settle, topics, catalog, runtime, reply, trace } = await multipleSessions();
+            adapter.say("admin", "@akane Pixiv status?");
+            await settle();
+            runtime.clearConversation("cli:group");
+            adapter.say("admin", "@akane resume research");
+            await settle();
+            expect(trace.ofKind("learning.skipped").at(-1)?.detail?.reason).toBe("ambiguous_session");
+            expect(reply.calls.at(-1)?.transcript).toContain("game prices");
+            expect(reply.calls.at(-1)?.transcript).not.toContain("other topic");
+            expect(topics).toEqual([]);
             catalog.close();
         });
         it("resumes a completed task from chat, keeps only requested preferences and forgets derived work", async () => {

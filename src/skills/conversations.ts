@@ -121,6 +121,7 @@ export class Conversations {
         const { sessions } = this.#learning.catalog;
         const s = sessions.create(ref, skill, skill === "public_lookup" && topic ? topic : titleFor(skill));
         if (initial) sessions.add(s, "guide", initial);
+        if (mode === "operator") sessions.focus(ref, s);
         return this.#run(s, mode, ref, signal, valid);
     }
 

@@ -9,7 +9,7 @@ import type { Origin, Session, SessionKey } from "./sessions.ts";
 type Result = "recipe" | "provider" | "program" | "lookup" | "manual" | "alternative" | "key" | "retry" | "activate";
 type Stage = Checkpoint | "testing" | Result;
 export type ResearchUpdate = SessionKey & { target: Origin; stage: Stage; facts: Record<string, unknown>; valid: () => boolean; ttl: number };
-export type CheckIn = Pick<ResearchUpdate, "id" | "run" | "stage">;
+export type CheckIn = SessionKey & { stage: Stage | "conversation" };
 export type Updates = { clock: Clock; offer: (update: ResearchUpdate) => void };
 
 export const updateSchema = z.strictObject({ message: z.string().trim().min(1).max(500) });

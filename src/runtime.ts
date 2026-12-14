@@ -999,6 +999,7 @@ export class Runtime {
         this.#invalidateUpdates(key);
         this.#lessons?.cancel(key);
         this.#sourceGrants.get(key)?.controller.abort();
+        this.#options.learning?.catalog.sessions.clearFocus(key);
         this.memory.store.clearWindow(key);
         this.#channels.get(key)?.perception.clear();
         this.#options.trace.record("control.web", { channel: key, detail: { action: "clear_context" } });
@@ -1118,7 +1119,7 @@ export class Runtime {
             const checkIn = message.replyToMessageId ? channel.checkIns.get(message.replyToMessageId) : undefined;
             const recent = window.flatMap((m) => {
                 const notice = m.isSelf && channel.checkIns.get(m.messageId);
-                return notice && this.#options.clock.now() - m.sentAt < 10 * 60_000 ? [notice] : [];
+                return notice && notice.stage !== "conversation" && this.#options.clock.now() - m.sentAt < 10 * 60_000 ? [notice] : [];
             });
             this.#lessons.offer(
                 message,
@@ -1772,6 +1773,9 @@ export class Runtime {
             perception.settle(seenSeq);
             this.vitals.spend(1);
             const own = ownMessage(channel.ref, outcome.messageId, text, clock.now(), persona.name, quote ? quoteOf(quote) : undefined);
+            if (lesson?.session && (answering?.messageId === lesson.id || (!answering && newMessages.length === 1))) {
+                channel.checkIns.set(own.messageId, { ...lesson.session, stage: "conversation" });
+            }
             perception.recordOwn(own);
             this.memory.recordOwn(own);
         }

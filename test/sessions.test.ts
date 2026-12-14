@@ -12,6 +12,36 @@ import { researchTopic, serveLearning } from "../src/skills/practice.ts";
 import { type LiveJob, origin, publicSession } from "../src/skills/sessions.ts";
 import { reportFixture } from "./fixtures.ts";
 
+it("keeps focus per account and chat across reopen, invalidating withdrawn, expired or superseded references", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "focus-"));
+    const path = join(dir, "skills.db");
+    const clock = new ManualClock();
+    const ref = origin("group", "cli:admin", "status");
+    let catalog = new Catalog(path, clock);
+    try {
+        const s = catalog.sessions.create(origin("group", "cli:admin", "original"), "public_lookup", "artwork search", "Findings");
+        catalog.sessions.focus(ref, s);
+        catalog.close();
+        catalog = new Catalog(path, clock);
+        const store = catalog.sessions;
+        expect(store.focused(ref)?.id).toBe(s.id);
+        expect(store.focused(origin("other", "cli:admin", "status"))).toBeUndefined();
+        expect(store.focused(origin("group", "cli:other", "status"))).toBeUndefined();
+        store.forget(ref.source);
+        expect(store.focused(ref)).toBeUndefined();
+        expect(store.get(s.id)).toBeDefined();
+        store.focus(ref, s);
+        await clock.advance(30 * 60_000);
+        expect(store.focused(ref)).toBeUndefined();
+        store.focus(ref, s);
+        store.add(s, "resume", "");
+        expect(store.focused(ref)).toBeUndefined();
+    } finally {
+        catalog.close();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 it("carries remembered findings into a later job only in the original scope", () => {
     const clock = new ManualClock();
     const catalog = new Catalog(":memory:", clock);
