@@ -295,6 +295,17 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
     });
 
     return [
+        { method: "GET", path: /^\/api\/learning$/, handle: () => ({ review: runtime.learningReview() }) },
+        {
+            method: "POST",
+            path: /^\/api\/learning$/,
+            handle: ({ body }) => {
+                const { id, action } = z
+                    .strictObject({ id: z.number().int().positive(), action: z.enum(["approveRecipe", "install", "allow", "revoke", "dismiss"]) })
+                    .parse(body);
+                if (!runtime.decideLearning(action, id)) throw new HttpError(409, "This action is unavailable. Refresh the Learning tab.");
+            },
+        },
         { method: "GET", path: /^\/api\/status$/, handle: () => ({ ...runtime.status(), alerts: runtime.recentAlerts(MAX_ALERTS) }) },
         {
             method: "POST",

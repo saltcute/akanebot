@@ -7,6 +7,7 @@ import { activityTab } from "./activity.tsx";
 import { conversationsTab } from "./conversations.tsx";
 import { historyTab } from "./history.tsx";
 import { imagesTab } from "./images.tsx";
+import { learningTab } from "./learning.tsx";
 import { memoriesTab } from "./memories.tsx";
 import { peopleTab } from "./people.tsx";
 import { settingsTab } from "./settings.tsx";
@@ -40,6 +41,7 @@ const TABS = {
     history: historyTab,
     memories: memoriesTab,
     images: imagesTab,
+    learning: learningTab,
     people: peopleTab,
     status: statusTab,
     activity: activityTab,

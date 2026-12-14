@@ -13,6 +13,9 @@ import { pacingSchema } from "./reply/timing.ts";
 const contextPoolSchema = z.union([contextPoolLabel, z.array(contextPoolLabel).min(1)]).optional();
 const learningAccount = z.string().regex(/^(discord|qq):[0-9]+$/);
 const learningSwitches = { practice: z.boolean().default(false), traceMoe: z.boolean().default(false) };
+const automatic = z.enum(["automatic", "disabled"]).default("automatic");
+const approval = z.enum(["approval", "disabled"]).default("approval");
+const learningPermissions = z.strictObject({ research: automatic, createSkills: automatic, installTools: approval, externalUploads: approval });
 
 export const appConfigSchema = z.strictObject({
     ...llmConfigSchema.shape,
@@ -20,6 +23,7 @@ export const appConfigSchema = z.strictObject({
     persona: z.string().min(1),
     learning: z
         .union([
+            z.strictObject({ operators: z.array(learningAccount).min(1), enabled: z.boolean(), permissions: learningPermissions.prefault({}) }),
             z.strictObject({ operators: z.array(learningAccount).min(1), ...learningSwitches }),
             z
                 .strictObject({ operator: learningAccount, ...learningSwitches })

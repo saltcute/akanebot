@@ -21,7 +21,8 @@ import { loadPersona } from "./persona/loader.ts";
 import { watchPersona } from "./persona/watch.ts";
 import { Runtime } from "./runtime.ts";
 import { Catalog, SKILL_PATH } from "./skills/catalog.ts";
-import { practice } from "./skills/practice.ts";
+import { discover, practice } from "./skills/practice.ts";
+import { createUpload } from "./skills/provider.ts";
 import { traceMoe } from "./skills/scene.ts";
 import { createConfigView } from "./web/config-view.ts";
 import { startWebConsole } from "./web/start.ts";
@@ -87,15 +88,29 @@ if (groups.some((group) => group.platform === "qq")) {
     );
 }
 
-const catalog = config.learning ? new Catalog(SKILL_PATH, clock) : undefined;
+const settings = config.learning;
+const catalog = settings && (!("enabled" in settings) || settings.enabled) ? new Catalog(SKILL_PATH, clock) : undefined;
+const permissions = settings && "permissions" in settings ? settings.permissions : undefined;
+if (permissions) catalog?.enableProviderReview();
 const runtime = new Runtime({
-    ...(catalog && config.learning
+    ...(catalog && settings
         ? {
               learning: {
                   catalog,
-                  operators: config.learning.operators,
-                  ...(config.learning.practice ? { practice } : {}),
-                  ...(config.learning.traceMoe ? { match: traceMoe } : {}),
+                  operators: settings.operators,
+                  ...(("practice" in settings ? settings.practice : settings.permissions.createSkills === "automatic") ? { practice } : {}),
+                  ...(("traceMoe" in settings ? settings.traceMoe : settings.permissions.externalUploads === "approval") ? { match: traceMoe } : {}),
+                  ...(permissions
+                      ? {
+                            review: {
+                                install: permissions.installTools === "approval",
+                                ...(permissions.research === "automatic" && permissions.createSkills === "automatic" ? { discover } : {}),
+                                ...(permissions.externalUploads === "approval"
+                                    ? { upload: createUpload({ blockedHosts: config.links.blockedHosts }) }
+                                    : {}),
+                            },
+                        }
+                      : {}),
               },
           }
         : {}),

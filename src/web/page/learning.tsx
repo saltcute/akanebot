@@ -1,0 +1,209 @@
+import { useEffect, useState } from "preact/hooks";
+import type { LearningAction, LearningReview } from "../api-types.ts";
+import type { Tab } from "./app.tsx";
+import { act, api, confirm, Facts, Loading } from "./ui.tsx";
+
+type Review = NonNullable<LearningReview>;
+type Provider = Review["providers"][number];
+type Decide = (id: number, action: LearningAction, label: string, message: string) => void;
+
+function Service({ item, review, decide }: { item: Provider; review: Review; decide: Decide }) {
+    const { adapter, id, state } = item;
+    const destination = adapter?.endpoint ?? (item.native ? "https://api.trace.moe/search" : "");
+    const active = state === "active";
+    const grant = review.providers.some((provider) => provider.state === "active");
+    return (
+        <article class="card card-border bg-base-100">
+            <div class="card-body gap-3">
+                <div class="flex items-center gap-2 flex-wrap">
+                    <h3 class="card-title break-all">
+                        <bdi>{item.service}</bdi>
+                    </h3>
+                    <span class={active ? "badge badge-success" : "badge badge-outline"}>{state}</span>
+                    <span class="text-xs text-base-content/60">{item.native ? "Built in" : `Codex proposal #${id}`}</span>
+                </div>
+                {destination && <code class="break-all rounded bg-base-200 p-2 text-xs">POST {destination}</code>}
+                <p class="break-words">
+                    <bdi>{item.terms}</bdi>
+                </p>
+                <Facts
+                    rows={[
+                        ["Documentation", <bdi class="break-all">{item.documentation}</bdi>],
+                        !!adapter && ["Image field", adapter.fileField],
+                        !!adapter && ["Extra fields", adapter.fields.map((f) => `${f.name} = ${f.value}`).join(", ") || "None"],
+                        !!adapter && ["Result fields", `${adapter.results || "Root array"} → ${adapter.label}, ${adapter.score} (${adapter.scale})`],
+                        !!destination && [
+                            "Authentication",
+                            item.credential ? `${adapter?.auth} · ${item.ready ? "Configured" : "Missing key"}` : "No key",
+                        ],
+                    ]}
+                />
+                {item.credential && !item.ready && (
+                    <p>
+                        Set <code class="break-all">{item.credential}</code> in the bot's .env and restart. Keep the value out of chat.
+                    </p>
+                )}
+                {adapter && (
+                    <details>
+                        <summary class="cursor-pointer text-sm">Synthetic response test passed</summary>
+                        <pre class="whitespace-pre-wrap break-all text-xs mt-2">{adapter.example}</pre>
+                    </details>
+                )}
+                {item.native && active && !review.recipes.some((r) => r.active) && (
+                    <p>Approve a scene recipe below. Use pnpm learn train to create one.</p>
+                )}
+                <div class="card-actions">
+                    {state === "pending" && (
+                        <>
+                            <button
+                                type="button"
+                                class="btn btn-sm btn-primary"
+                                disabled={!review.install}
+                                onClick={() =>
+                                    decide(
+                                        id,
+                                        "install",
+                                        "Install tool",
+                                        `Save the reviewed mappings for ${destination}. Uploads need separate permission.`,
+                                    )
+                                }
+                            >
+                                Install tool
+                            </button>
+                            <button
+                                type="button"
+                                class="btn btn-sm btn-ghost"
+                                onClick={() => decide(id, "dismiss", "Dismiss proposal", "Keep this proposal inactive.")}
+                            >
+                                Dismiss
+                            </button>
+                        </>
+                    )}
+                    {state === "installed" && (
+                        <button
+                            type="button"
+                            class="btn btn-sm btn-primary"
+                            disabled={!review.uploads || grant || !item.ready}
+                            onClick={() =>
+                                decide(
+                                    id,
+                                    "allow",
+                                    "Allow uploads",
+                                    `Every configured learning operator may send one resized still to ${destination} per explicit private source request. This remains allowed until revoked. A sent image cannot be recalled.`,
+                                )
+                            }
+                        >
+                            Allow uploads
+                        </button>
+                    )}
+                    {active && (
+                        <button
+                            type="button"
+                            class="btn btn-sm btn-error btn-outline"
+                            onClick={() =>
+                                decide(id, "revoke", "Revoke uploads", "Stop pending source lookups and block future uploads to this service.")
+                            }
+                        >
+                            Revoke uploads
+                        </button>
+                    )}
+                </div>
+            </div>
+        </article>
+    );
+}
+
+function View() {
+    const [review, setReview] = useState<LearningReview | undefined>(undefined);
+    const refresh = async () => setReview((await api<{ review: LearningReview }>("/learning")).review);
+    useEffect(() => {
+        void act(refresh);
+    }, []);
+    const decide: Decide = async (id, action, label, message) => {
+        if (!(await confirm({ title: `${label}?`, action: label, message, danger: action === "allow" || action === "revoke" }))) return;
+        await act(() => api("/learning", { method: "POST", body: { id, action } }), "Learning updated");
+        await act(refresh);
+    };
+    return (
+        <main class="scroll bg-base-200">
+            <div class="mx-auto max-w-4xl p-4 sm:p-6 grid gap-4">
+                <header class="flex items-center justify-between gap-2">
+                    <h1 class="text-xl font-bold">Image source tools</h1>
+                    <button class="btn btn-sm" type="button" onClick={() => act(refresh)}>
+                        Refresh
+                    </button>
+                </header>
+                {review === undefined ? (
+                    <Loading />
+                ) : review === null ? (
+                    <p>Set learning.enabled and learning.operators in config.yaml to review providers here. Restart the bot after changing config.</p>
+                ) : (
+                    <>
+                        <p>
+                            Only one service can receive images. Revoke its access before switching. Review the destination and provider terms
+                            independently.
+                        </p>
+                        {(!review.install || !review.uploads) && (
+                            <p class="alert alert-warning">
+                                Disabled in config —{" "}
+                                {[!review.install ? "installation" : "", !review.uploads ? "uploads" : ""].filter(Boolean).join(" and ")}
+                            </p>
+                        )}
+                        {!review.providers.some((p) => !p.native) && (
+                            <p class="text-sm">
+                                {review.automatic
+                                    ? "With the worker running and no active service, the first eligible /akanebot do source request starts research. "
+                                    : ""}
+                                Run <code>pnpm learn discover</code> for a new proposal, then refresh.
+                            </p>
+                        )}
+                        {review.providers.map((item) => (
+                            <Service key={item.id} item={item} review={review} decide={decide} />
+                        ))}
+                        <h2 class="text-lg font-semibold">Anime scene recipes</h2>
+                        {review.recipes.length === 0 && (
+                            <p>
+                                No recipes yet. Run <code>pnpm learn train</code> to propose one.
+                            </p>
+                        )}
+                        {review.recipes.map((r) => (
+                            <article key={r.id} class="card card-border bg-base-100">
+                                <div class="card-body gap-2">
+                                    <h3 class="font-semibold">
+                                        Version {r.id} {r.active && <span class="badge badge-success">Active</span>}
+                                    </h3>
+                                    <p>
+                                        Crop {r.recipe.crop.replaceAll("_", " ")} · Minimum {r.recipe.minimum}% · Lead {r.recipe.margin} points
+                                    </p>
+                                    <p class="break-words">{r.rationale}</p>
+                                    <p class="text-sm">
+                                        Synthetic tests · {r.hits} of 2 matches · {r.falseCredits} false credits
+                                    </p>
+                                    {!r.active && (
+                                        <div>
+                                            <button
+                                                type="button"
+                                                class="btn btn-sm"
+                                                onClick={() =>
+                                                    decide(
+                                                        r.id,
+                                                        "approveRecipe",
+                                                        "Approve recipe",
+                                                        `Use version ${r.id} for anime scene lookups. Upload permissions stay unchanged.`,
+                                                    )
+                                                }
+                                            >
+                                                Approve recipe
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                            </article>
+                        ))}
+                    </>
+                )}
+            </div>
+        </main>
+    );
+}
+export const learningTab: Tab = { label: "Learning", view: View };

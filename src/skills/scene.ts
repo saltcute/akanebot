@@ -2,11 +2,18 @@ import sharp from "sharp";
 import { z } from "zod";
 import type { InlineImage } from "../images/shrink.ts";
 import type { Catalog } from "./catalog.ts";
+import type { Discovery } from "./discovery.ts";
+import type { Upload } from "./provider.ts";
 import type { Proposal, Scene } from "./recipe.ts";
 
 export type SourceLearning = {
     operators: readonly string[];
-    catalog: Pick<Catalog, "active" | "stage">;
+    catalog: Catalog;
+    review?: {
+        discover?: (signal: AbortSignal) => Promise<Discovery>;
+        install: boolean;
+        upload?: Upload;
+    };
     practice?: (signal: AbortSignal) => Promise<Proposal>;
     match?: SceneMatcher;
 };

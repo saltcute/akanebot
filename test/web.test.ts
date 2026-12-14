@@ -20,9 +20,11 @@ import { FakeBackend } from "../src/llm/fake.ts";
 import { LlmRegistry, llmConfigSchema } from "../src/llm/registry.ts";
 import { type MemoryDraft, MemoryStore, type RelationshipRow, type SavedImageDraft } from "../src/memory/store.ts";
 import { Runtime } from "../src/runtime.ts";
+import { Catalog } from "../src/skills/catalog.ts";
+import type { SourceLearning } from "../src/skills/scene.ts";
 import { createConfigView } from "../src/web/config-view.ts";
 import { isLoopback, resolveWebToken, WebServer } from "../src/web/server.ts";
-import { PERSONA } from "./fixtures.ts";
+import { PERSONA, providerFixture } from "./fixtures.ts";
 
 const TOKEN = "correct-horse-battery-staple";
 const CHANNEL = "cli:group";
@@ -68,7 +70,7 @@ function draft(overrides: Partial<MemoryDraft> = {}): MemoryDraft {
     };
 }
 
-async function setup(options: { people?: People; configView?: () => unknown } = {}) {
+async function setup(options: { people?: People; configView?: () => unknown; learning?: SourceLearning } = {}) {
     const clock = new ManualClock(1_000_000);
     const trace = new DecisionTrace(clock);
     const adapter = new CliAdapter({ clock, selfName: PERSONA.name });
@@ -81,6 +83,7 @@ async function setup(options: { people?: People; configView?: () => unknown } = 
         { fake: () => new FakeBackend(() => EXTRACTION) },
     );
     const runtime = new Runtime({
+        ...(options.learning ? { learning: options.learning } : {}),
         clock,
         rng: new Rng(1),
         trace,
@@ -133,6 +136,30 @@ async function setup(options: { people?: People; configView?: () => unknown } = 
 }
 
 describe("web console access", () => {
+    it("authorizes only reviewed transitions and audits IDs without provider content", async () => {
+        const catalog = new Catalog(":memory:", new ManualClock());
+        const id = catalog.stageProvider(providerFixture);
+        const learning: SourceLearning = { operators: ["cli:a"], catalog, review: { install: true, upload: async () => undefined } };
+        const { call, json, post, trace } = await setup({ learning });
+        const path = "/api/learning";
+        const change = (action: string, extra = {}) => call(path, { method: "POST", body: JSON.stringify({ action, id, ...extra }) });
+        expect((await call(path, {}, null)).status).toBe(401);
+        expect((await call(path, { method: "POST" }, null)).status).toBe(401);
+        expect((await change("allow")).status).toBe(409);
+        expect((await change("install", { endpoint: "https://invalid.example" })).status).toBe(400);
+        await post(path, { id, action: "install" });
+        expect((await json(path)).review.providers[0].state).toBe("installed");
+        await post(path, { id, action: "allow" });
+        expect(catalog.selected()?.id).toBe(id);
+        await post(path, { id, action: "revoke" });
+        expect(catalog.selected()).toBeUndefined();
+        expect(trace.ofKind("control.web").map((e) => e.detail)).toEqual(
+            ["install", "allow", "revoke"].map((action) => ({ id, action: `learning_${action}` })),
+        );
+        learning.review = { install: false };
+        expect((await change("allow")).status).toBe(409);
+        catalog.close();
+    });
     it("refuses every API route without the right token", async () => {
         const { call } = await setup();
         expect((await call("/api/status", {}, null)).status).toBe(401);

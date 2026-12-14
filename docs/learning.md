@@ -1,6 +1,6 @@
 # Learning with Codex
 
-Akane can learn how to match an anime still to an episode. Codex proposes how to handle borders, how close a match must be, and how far ahead of the second result it must rank. The bot checks the proposal against synthetic cases. After operator approval, later lookups use the saved recipe directly.
+Akane can research an image source service, test its response mapping and save it for review in the operator console. Once approved, a compatible service works without another config edit or deployment. For anime stills, the built-in trace.moe connector also learns when to crop and how to handle close matches.
 
 The feature defaults to off. The operator can also ask Codex to research an unfamiliar task outside chat. The [design proposal](skill-learning-proposal.md) covers longer-term plans.
 
@@ -28,7 +28,7 @@ Complete the [Codex device login](https://developers.openai.com/codex/auth/) pri
 
 This consumes the signed-in account's Codex allowance, outside the bot's dollar meter. [Codex documents saved authentication for non-interactive use](https://developers.openai.com/codex/noninteractive/). Keep this workflow on a trusted machine. Never provision this login in public CI. The Docker volume `akanebot-learning-account` stores the dedicated login and refreshed credentials. Protect it like a password. Anyone who controls the Docker engine can access it.
 
-### Train, inspect and approve
+### Optional anime scene training
 
 ```sh
 pnpm learn train
@@ -54,23 +54,36 @@ List each account you want to use under `learning.operators`, `control.admins` a
 
 ```yaml
 learning:
+    enabled: true
     operators:
         - "discord:REPLACE_WITH_DISCORD_ID"
         - "qq:REPLACE_WITH_QQ_ID"
-    practice: true
-    traceMoe: false
+    permissions:
+        research: automatic
+        createSkills: automatic
+        installTools: approval
+        externalUploads: approval
 ```
 
-The original `learning.operator` setting still works for one account. Use only one of the two spellings. Linking accounts under `people` shares person-level protections such as opt-out. It grants no additional access. Each account submits its own pictures in its own chat. All accounts share the approved recipe, the worker login and the daily limits.
+The four permissions shown are the defaults. You can omit the whole `permissions` block or set individual entries to `disabled`. Research and skill creation together enable automatic discovery. Skill creation also enables automatic scene training. Installation and uploads always need approval. Disabling installation stops new installations. Disabling uploads suspends all uploads and preserves saved decisions. To permanently remove consent, revoke uploads in the console.
 
-Restart after config changes. Each switch is independent.
+**Migrating from the first pilot** — replace `practice` and `traceMoe` with `enabled: true` and use the plural `operators` list. Old configurations still run the original fixed connector until you migrate. Your approved scene recipe survives. The new mode starts without any upload grant on first use. Rebuild the worker with `pnpm learn build` and restart both processes. This keeps the existing Docker login volume.
 
-- With `practice` on, run `pnpm learn serve` in a separate terminal alongside the bot. When there is no active recipe, an eligible request can start a practice job over `data/learn.sock`. The socket accepts a fixed scene request. It takes no prompt, path or image. The worker reserves one automatic attempt per UTC day, including failures. Manual CLI jobs are separate. Check `pnpm learn list` for review. If the server is offline, check the operator alerts.
-- Set `traceMoe: true` only if you agree to sending a resized copy of the image to [trace.moe](https://github.com/soruly/trace.moe-api/blob/master/swagger.yaml). Search requires an approved recipe, room under the persona's daily search limit, and `pictures.maxEdge` above zero. Turn both switches off or remove `learning` to stop the feature completely.
+Linking accounts under `people` shares person-level protections such as opt-out. It grants no additional access. Each account submits its own pictures in its own chat. All accounts share the same service grant, recipes, worker login and daily limits.
+
+## Discover and approve a service
+
+1. Start `pnpm learn serve` and `pnpm start` in separate terminals. Use the operator console's **Learning** tab. To use the built-in [trace.moe](https://github.com/soruly/trace.moe-api/blob/master/swagger.yaml) service, allow uploads on its card and approve a scene recipe. You can skip unrelated provider discovery.
+2. For a new service, send an eligible source request while no service has upload permission and no earlier discovery report exists. Codex receives a fixed public research task for reverse illustration search. The local socket accepts only fixed jobs. An automatic attempt, including failure, uses the single shared daily allowance for discovery and training. To request another proposal yourself run `pnpm learn discover`. CLI jobs use subscription quota separately.
+3. Refresh **Learning**. Inspect the service's documentation, terms, exact destination, request fields and result mapping. Verify them independently. The test checks a synthetic JSON response supplied by Codex. It cannot prove the actual API works. Unsupported APIs produce a report without an install button.
+4. Select **Install tool** to accept a mapping. If a key is needed, the panel shows a service-specific environment variable. Put its value in the untracked `.env` and restart the bot. Keys never go in chat, config, worker prompts or the console.
+5. Select **Allow uploads** and confirm. Only one destination can be active. To switch, choose **Revoke uploads** first. Changed mappings require fresh approvals. Ask again with a new attachment after approval. Decisions survive restarts in `data/skills.db`. No worker is needed for approved lookups.
+
+Compatible connectors accept a resized WebP via HTTPS multipart POST, optional constant fields, and optional bearer or multipart API-key authentication. Results must expose a JSON array of scored work titles. An ambiguous match yields no title. A title alone cannot establish authorship. Other protocols and arbitrary scripts require separate development.
 
 Send **`/akanebot do source`** with exactly one still attached in the configured private chat. A group, shadow chat, sensitive or explicit picture, forward, quote, animation, concurrent messages or failed download cannot trigger the external lookup. The worker never sees the picture. An approved lookup sends one re-encoded image without the platform URL. The normal vision and reply models still follow the bot's picture rules.
 
-A request that started practice never uploads automatically after approval. Ask again with a fresh attachment. Withdrawing a message cancels outstanding work but cannot take back a completed upload. Responses include only candidate titles, episode numbers and timings. These turns skip replay capture.
+Search requires room under the persona's daily search limit and `pictures.maxEdge` above zero. Withdrawing a message cancels outstanding work but cannot take back a completed upload. Responses include only candidate titles and, for anime scenes, episode numbers and timings. These turns skip replay capture.
 
 ## Research a missing tool
 

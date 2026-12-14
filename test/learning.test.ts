@@ -1,7 +1,9 @@
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
+import type { RequestOptions, request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { appConfigSchema } from "../src/config.ts";
@@ -9,7 +11,7 @@ import { ManualClock } from "../src/lib/clock.ts";
 import { workerArgs } from "../src/llm/learning.ts";
 import { Catalog, evaluate } from "../src/skills/catalog.ts";
 import { discover, practice, serveLearning } from "../src/skills/practice.ts";
-import { createUpload, possibleTitle, validateDiscovery } from "../src/skills/provider.ts";
+import { createUpload, credentialName, possibleTitle, validateDiscovery } from "../src/skills/provider.ts";
 import { improvementPrompt, type Proposal } from "../src/skills/recipe.ts";
 import { reportSchema, researchPrompt } from "../src/skills/research.ts";
 import { blackBorders, sceneMatches, traceMoe } from "../src/skills/scene.ts";
@@ -21,6 +23,51 @@ const proposal: Proposal = {
 };
 
 describe("learning jobs", () => {
+    it("pins the vetted address, scopes credentials and refuses redirects", async () => {
+        const adapter = { ...providerFixture.adapter, auth: "bearer" as const };
+        const credential = credentialName(adapter);
+        if (!credential) throw new Error("Missing credential name");
+        const sent: { options: RequestOptions; body: string }[] = [];
+        let statusCode = 200;
+        const send = (options: RequestOptions, respond: (response: Readable) => void) => {
+            const output = new EventEmitter();
+            return Object.assign(output, {
+                end(body: Buffer) {
+                    sent.push({ options, body: body.toString() });
+                    respond(
+                        Object.assign(Readable.from([Buffer.from(adapter.example)]), {
+                            statusCode,
+                            headers: { "content-type": "application/json", location: "https://elsewhere.example" },
+                        }),
+                    );
+                },
+            });
+        };
+        const upload = createUpload({
+            env: { [credential]: "only-this-key" },
+            resolve: async () => [{ address: "8.8.8.8", family: 4 }],
+            send: send as unknown as typeof request,
+        });
+        const signal = new AbortController().signal;
+        const image = { data: "YWJj", mediaType: "image/webp" };
+        expect(await upload(adapter, image, signal, () => true)).toBe("Example Work");
+        expect(sent[0]?.options).toMatchObject({
+            hostname: "8.8.8.8",
+            servername: "images.example.com",
+            method: "POST",
+            path: "/find",
+            headers: { host: "images.example.com", authorization: "Bearer only-this-key" },
+        });
+        expect(sent[0]?.body).toContain('filename="still.webp"');
+        expect(sent[0]?.body).not.toContain("only-this-key");
+        statusCode = 307;
+        await expect(upload(adapter, image, signal, () => true)).rejects.toThrow("Provider failed");
+        expect(sent).toHaveLength(2);
+        await expect(upload({ ...adapter, endpoint: "https://other.example.com/find" }, image, signal, () => true)).rejects.toThrow(
+            "Missing credential",
+        );
+        expect(sent).toHaveLength(2);
+    });
     it("separates installation from upload permission and preserves consent over restarts", () => {
         const root = mkdtempSync(join(tmpdir(), "akane-providers-"));
         const path = join(root, "skills.db");
@@ -117,6 +164,11 @@ describe("learning jobs", () => {
     it("accepts Discord and QQ operators together and preserves single-account configurations", () => {
         const settings = appConfigSchema.shape.learning;
         const operators = ["discord:123", "qq:123", "qq:456"];
+        expect(settings.parse({ operators, enabled: true })).toMatchObject({
+            permissions: { research: "automatic", createSkills: "automatic", installTools: "approval", externalUploads: "approval" },
+        });
+        expect(settings.safeParse({ operators, enabled: true, permissions: { externalUploads: "automatic" } }).success).toBe(false);
+        expect(settings.safeParse({ operators, enabled: true, traceMoe: true }).success).toBe(false);
         expect(settings.parse({ operators, traceMoe: true })).toEqual({ operators, practice: false, traceMoe: true });
         expect(settings.parse({ operator: "qq:123" })).toEqual({ operators: ["qq:123"], practice: false, traceMoe: false });
         for (const invalid of [{ operators: [] }, { operators: ["qq:123", "123"] }, { operator: "qq:123", operators }]) {

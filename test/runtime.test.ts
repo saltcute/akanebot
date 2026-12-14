@@ -25,7 +25,7 @@ import { type Pacing, pacingSchema } from "../src/reply/timing.ts";
 import { type ControlOptions, Runtime } from "../src/runtime.ts";
 import { Catalog } from "../src/skills/catalog.ts";
 import type { SourceLearning } from "../src/skills/scene.ts";
-import { features, PERSONA } from "./fixtures.ts";
+import { features, PERSONA, providerFixture } from "./fixtures.ts";
 
 const USAGE: Usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
 
@@ -239,6 +239,78 @@ describe("Runtime", () => {
             adapter.say("nonadmin", request, "private:nonadmin");
             await settle();
             expect(calls).toHaveLength(2);
+            catalog.close();
+        });
+        it("discovers a tool without chat data, waits for both decisions, and cancels an in-flight lookup on revoke", async () => {
+            const { catalog, learning, adapter, settle, reply, runtime, calls, trace } = await sceneSetup();
+            catalog.enableProviderReview();
+            let discoveries = 0;
+            let uploads = 0;
+            let aborted = false;
+            learning.review = {
+                install: true,
+                discover: async (...args) => {
+                    expect(args).toHaveLength(1);
+                    expect(args[0]).toBeInstanceOf(AbortSignal);
+                    discoveries++;
+                    return providerFixture;
+                },
+                upload: async (spec, bytes, signal, current) => {
+                    expect(spec).toEqual(providerFixture.adapter);
+                    expect(current()).toBe(true);
+                    expect(Object.keys(bytes).sort()).toEqual(["data", "mediaType"]);
+                    uploads++;
+                    if (uploads === 2) {
+                        runtime.decideLearning("revoke", catalog.selected()?.id ?? 0);
+                        aborted = signal.aborted;
+                    }
+                    return "Possible Work";
+                },
+            };
+            const ask = async () => {
+                adapter.say("admin", request, channelId);
+                await settle();
+            };
+            await ask();
+            expect(discoveries).toBe(1);
+            expect(uploads).toBe(0);
+            const id = catalog.providers().find((p) => !p.native)?.id ?? 0;
+            expect(runtime.decideLearning("install", id)).toBe(true);
+            await ask();
+            expect(uploads).toBe(0);
+            expect(runtime.decideLearning("allow", id)).toBe(true);
+            await ask();
+            expect(uploads).toBe(1);
+            expect(reply.calls.at(-1)?.transcript).toContain("Possible Work");
+            await ask();
+            expect(aborted).toBe(true);
+            expect(reply.calls).toHaveLength(3);
+            await ask();
+            expect(uploads).toBe(2);
+            expect(discoveries).toBe(1);
+            expect(calls).toEqual([]);
+            expect(JSON.stringify(trace.ofKind("learning.source"))).not.toContain("Possible Work");
+            catalog.close();
+        });
+        it("never uses an image submitted before the operator granted access", async () => {
+            const { catalog, learning, adapter, settle, runtime } = await sceneSetup();
+            const id = catalog.stageProvider(providerFixture);
+            let uploads = 0;
+            learning.review = {
+                install: true,
+                upload: async () => {
+                    uploads++;
+                    return "Test";
+                },
+            };
+            expect(runtime.decideLearning("install", id)).toBe(true);
+            adapter.say("admin", request, channelId);
+            expect(runtime.decideLearning("allow", id)).toBe(true);
+            await settle();
+            expect(uploads).toBe(0);
+            adapter.say("admin", request, channelId);
+            await settle();
+            expect(uploads).toBe(1);
             catalog.close();
         });
         it("practices without uploading, then reuses only the approved method", async () => {
