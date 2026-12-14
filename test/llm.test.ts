@@ -458,6 +458,24 @@ describe("Vertex AI models other than Claude", () => {
         );
     });
 
+    it("survives having no Google credentials until a request needs them", async () => {
+        const saved = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+        process.env.GOOGLE_APPLICATION_CREDENTIALS = "/nonexistent/akanebot-test-credentials.json";
+        const unhandled: unknown[] = [];
+        const listener = (reason: unknown) => unhandled.push(reason);
+        process.on("unhandledRejection", listener);
+        try {
+            vertexFactory({ type: "vertex", projectId: "no-credentials", region: "us-east5" }, "claude-opus-5-5");
+            await new Promise((resolve) => setImmediate(resolve));
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(unhandled).toEqual([]);
+        } finally {
+            process.off("unhandledRejection", listener);
+            if (saved === undefined) delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+            else process.env.GOOGLE_APPLICATION_CREDENTIALS = saved;
+        }
+    });
+
     it("sends Claude to Anthropic's API and publisher-named models to chat completions", () => {
         const config = { type: "vertex", projectId: "p", region: "global" };
         expect(vertexFactory(config, "claude-opus-5-5")).toBeInstanceOf(AnthropicBackend);

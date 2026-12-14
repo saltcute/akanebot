@@ -40,6 +40,9 @@ function vertexClient(location: VertexLocation): AnthropicClient {
     const existing = clients.get(key);
     if (existing) return existing;
     const client = new AnthropicVertex({ projectId: projectId ?? null, region });
+    // The SDK looks up Google's credentials as soon as it's built. Without any, that lookup rejects before a request ever
+    // awaits it, and an unhandled rejection would take the whole bot down. A request still gets the error, as a failed call.
+    (client as unknown as { _authClientPromise?: Promise<unknown> })._authClientPromise?.catch(() => {});
     clients.set(key, client);
     return client;
 }
