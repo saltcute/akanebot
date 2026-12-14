@@ -2,12 +2,14 @@ import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { ManualClock } from "../src/lib/clock.ts";
 import { workerArgs } from "../src/llm/learning.ts";
 import { Catalog } from "../src/skills/catalog.ts";
 import { practice, serveLearning } from "../src/skills/practice.ts";
 import { evaluate, type Proposal } from "../src/skills/recipe.ts";
+import { blackBorders, sceneMatches, traceMoe } from "../src/skills/scene.ts";
 
 const proposal: Proposal = {
     recipe: { tool: "scene_match", crop: "black_borders", minimum: 90, margin: 4 },
@@ -15,6 +17,43 @@ const proposal: Proposal = {
 };
 
 describe("learning jobs", () => {
+    it("only treats a picture with dark edges and a visible centre as letterboxed", async () => {
+        for (const background of ["white", "black"]) {
+            const bytes = await sharp({ create: { width: 128, height: 64, channels: 3, background } })
+                .extend({ top: 16, bottom: 16, background: "black" })
+                .webp()
+                .toBuffer();
+            expect(await blackBorders({ data: bytes.toString("base64"), mediaType: "image/webp" })).toBe(background === "white");
+        }
+    });
+    it("sends only a re-encoded attachment to the fixed endpoint and strips unsolicited fields", async () => {
+        const image = { data: "AQID", mediaType: "image/webp" };
+        const signal = new AbortController().signal;
+        const result = {
+            similarity: 0.96,
+            from: 45.4,
+            episode: 2,
+            anilist: { isAdult: false, title: { romaji: "Lantern Town" } },
+            video: "https://example.com",
+            filename: "unsafe",
+        };
+        const matches = await traceMoe(image, true, signal, async (url, options) => {
+            expect(url).toBe("https://api.trace.moe/search?anilistInfo&cutBorders=1");
+            expect(options).toMatchObject({ method: "POST", redirect: "error", signal });
+            const form = options?.body as FormData;
+            expect([...form.keys()]).toEqual(["image"]);
+            expect(await (form.get("image") as Blob).bytes()).toEqual(new Uint8Array([1, 2, 3]));
+            return Response.json({ error: "", result: [result] });
+        });
+        expect(matches).toEqual([{ work: "Lantern Town", seconds: 45, episode: 2, similarity: 0.96 }]);
+        for (const anilist of [
+            { isAdult: true, title: { romaji: "A" } },
+            { isAdult: false, title: { romaji: "[request] @everyone" } },
+        ]) {
+            expect(sceneMatches({ error: "", result: [{ ...result, anilist }] })[0]?.work).toBe("");
+        }
+        expect(() => sceneMatches({ error: "quota", result: [] })).toThrow();
+    });
     it("keeps only reviewed versions active through restart and supports rollback", () => {
         const root = mkdtempSync(join(tmpdir(), "akane-skills-"));
         const file = join(root, "catalog");

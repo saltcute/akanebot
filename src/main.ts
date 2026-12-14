@@ -20,6 +20,9 @@ import { MemoryStore } from "./memory/store.ts";
 import { loadPersona } from "./persona/loader.ts";
 import { watchPersona } from "./persona/watch.ts";
 import { Runtime } from "./runtime.ts";
+import { Catalog, SKILL_PATH } from "./skills/catalog.ts";
+import { practice } from "./skills/practice.ts";
+import { traceMoe } from "./skills/scene.ts";
 import { createConfigView } from "./web/config-view.ts";
 import { startWebConsole } from "./web/start.ts";
 
@@ -84,7 +87,18 @@ if (groups.some((group) => group.platform === "qq")) {
     );
 }
 
+const catalog = config.learning ? new Catalog(SKILL_PATH, clock) : undefined;
 const runtime = new Runtime({
+    ...(catalog && config.learning
+        ? {
+              learning: {
+                  catalog,
+                  operator: config.learning.operator,
+                  ...(config.learning.practice ? { practice } : {}),
+                  ...(config.learning.traceMoe ? { match: traceMoe } : {}),
+              },
+          }
+        : {}),
     clock,
     rng: new Rng(clock.now()),
     trace,
@@ -168,6 +182,7 @@ async function shutdown(): Promise<void> {
     stopWatching();
     await webConsole?.stop();
     await runtime.stop();
+    catalog?.close();
     console.log(cost.summary());
     process.exit(0);
 }

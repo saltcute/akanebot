@@ -23,11 +23,14 @@ import { MemoryStore, type SavedImageDraft } from "../src/memory/store.ts";
 import type { Persona } from "../src/persona/schema.ts";
 import { type Pacing, pacingSchema } from "../src/reply/timing.ts";
 import { type ControlOptions, Runtime } from "../src/runtime.ts";
+import { Catalog } from "../src/skills/catalog.ts";
+import type { SourceLearning } from "../src/skills/scene.ts";
 import { features, PERSONA } from "./fixtures.ts";
 
 const USAGE: Usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
 
 type Setup = {
+    learning?: SourceLearning;
     people?: People;
     reply?: FakeResponder;
     technical?: FakeResponder;
@@ -138,6 +141,7 @@ async function setup(options: Setup) {
         (usage, _role, model) => cost.add(usage, model),
     );
     const runtime = new Runtime({
+        ...(options.learning ? { learning: options.learning } : {}),
         clock,
         rng: new Rng(options.rngSeed ?? 1),
         trace,
@@ -176,6 +180,115 @@ async function setup(options: Setup) {
 }
 
 describe("Runtime", () => {
+    describe("private scene learning", () => {
+        const channelId = "private:admin";
+        const request = "/akanebot do source [img:https://cdn.example/still.png]";
+        const candidate = { recipe: { tool: "scene_match", crop: "black_borders", minimum: 90, margin: 4 }, rationale: "Use borders." } as const;
+        async function sceneSetup(overrides: Setup = {}, shadow = false) {
+            const bytes = await sharp({ create: { width: 64, height: 32, channels: 3, background: "white" } })
+                .png()
+                .toBuffer();
+            const catalog = new Catalog(":memory:", new ManualClock());
+            const calls: string[] = [];
+            const learning: SourceLearning = {
+                operator: "cli:admin",
+                catalog,
+                practice: async (signal) => {
+                    calls.push("practice");
+                    signal.throwIfAborted();
+                    return candidate;
+                },
+                match: async (image, crop) => {
+                    calls.push(image.mediaType + String(crop));
+                    return [{ work: "Lantern Town", similarity: 0.98, episode: 4, seconds: 750 }];
+                },
+            };
+            const env = await setup({
+                learning,
+                control: {
+                    groups: [
+                        { platform: "cli", channelId, disclosed: true, shadow },
+                        { platform: "cli", channelId: "group", disclosed: true },
+                    ],
+                },
+                captureReplies: true,
+                fetchImage: async () => bytes,
+                pictureMaxEdge: 64,
+                ...overrides,
+            });
+            return { ...env, learning, catalog, calls };
+        }
+        it("practices without uploading, then reuses only the approved method", async () => {
+            const { adapter, reply, settle, catalog, calls, memoryStore, trace } = await sceneSetup({
+                gate: { asksToSearch: true, lookUp: "ignore" },
+                search: {
+                    search: async () => {
+                        throw new Error("unexpected search");
+                    },
+                },
+            });
+            adapter.say("admin", request, channelId);
+            await settle();
+            expect(calls).toEqual(["practice"]);
+            expect(catalog.active()).toBeUndefined();
+            expect(catalog.list()).toHaveLength(1);
+            catalog.activate(1);
+            adapter.say("admin", request, channelId);
+            await settle();
+            expect(calls).toEqual(["practice", "image/webpfalse"]);
+            expect(reply.calls[1]?.transcript).toContain("Lantern Town");
+            expect(memoryStore.replyCaptures()).toEqual([]);
+            expect(JSON.stringify(trace.ofKind("learning.scene"))).not.toContain("Lantern");
+            catalog.close();
+        });
+        it.each(["group", "sensitive", "explicit", "mismatch", "multiple", "shadow", "bad file", "gif", "edited", "normal", "unauthorized"])(
+            "blocks %s requests",
+            async (reason) => {
+                const { adapter, settle, learning, catalog, calls } = await sceneSetup(
+                    {
+                        vision: () => JSON.stringify(look({ sensitive: reason === "sensitive", explicit: reason === "explicit" })),
+                        ...(reason === "bad file" ? { fetchImage: async () => new Uint8Array() } : {}),
+                    },
+                    reason === "shadow",
+                );
+                catalog.activate(catalog.stage(candidate));
+                if (reason === "mismatch") learning.operator = "cli:other";
+                const text =
+                    reason === "multiple"
+                        ? `${request} [img:https://example.org/a]`
+                        : reason === "gif"
+                          ? request.replace("img:", "gif:")
+                          : reason === "normal"
+                            ? request.slice(13)
+                            : request;
+                const id = adapter.say(reason === "unauthorized" ? "other" : "admin", text, reason === "group" ? "group" : channelId);
+                if (reason === "edited") adapter.revise(id, "changed");
+                await settle();
+                expect(calls).toEqual([]);
+                catalog.close();
+            },
+        );
+        it.each(["remove", "mute", "opt-out", "disable", "kill"])("abandons in-flight evidence on %s", async (action) => {
+            const { adapter, settle, runtime, learning, catalog, reply } = await sceneSetup();
+            catalog.activate(catalog.stage(candidate));
+            const id = adapter.say("admin", request, channelId);
+            let attempted = false;
+            learning.match = async (_, __, signal) => {
+                attempted = true;
+                if (action === "remove") adapter.remove([id], channelId);
+                if (action === "mute") runtime.muteConversation(`cli:${channelId}`, 1);
+                if (action === "kill") runtime.kill();
+                if (action === "opt-out") adapter.say("admin", "/akanebot opt-out", channelId);
+                if (action === "disable") catalog.activate(null);
+                if (action !== "disable") expect(signal.aborted).toBe(true);
+                return [{ work: "Forbidden", similarity: 0.99, episode: 4, seconds: 750 }];
+            };
+            await settle();
+            expect(attempted).toBe(true);
+            expect(reply.calls).toHaveLength(0);
+            catalog.close();
+        });
+    });
     it("takes a message from the group through the gate to a sent reply", async () => {
         const { adapter, reply, settle } = await setup({});
         adapter.say("alice", "今天好冷");

@@ -1,5 +1,11 @@
 # Copy to config.yaml to customize. config.yaml is ignored by git.
 # Secrets stay in .env; this file only names models and limits.
+# Optional scene learning. Only a listed admin in their own disclosed private chat can use /akanebot do source with a still.
+# practice asks the local learning worker to train a missing recipe. traceMoe permits one image upload after recipe approval.
+# learning:
+#   operator: "discord:REPLACE_WITH_ADMIN_ID"
+#   practice: false
+#   traceMoe: false
 
 persona: personas/akane.md
 

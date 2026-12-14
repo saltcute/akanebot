@@ -16,6 +16,13 @@ export const appConfigSchema = z.strictObject({
     ...llmConfigSchema.shape,
     prices: pricesSchema,
     persona: z.string().min(1),
+    learning: z
+        .strictObject({
+            operator: z.string().regex(/^(discord|qq):[0-9]+$/),
+            practice: z.boolean().default(false),
+            traceMoe: z.boolean().default(false),
+        })
+        .optional(),
     /** Reads and decides, but never posts anything. Applies to any group that doesn't set its own `shadow`. */
     shadow: z.boolean().default(true),
     timing: z

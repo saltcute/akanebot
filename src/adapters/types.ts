@@ -117,6 +117,8 @@ export type ChatMessage = ChannelRef & {
     edited?: boolean;
     /** An admin's request through the force command, which she goes along with. Never set by an adapter. */
     forced?: boolean;
+    /** A private, authorized attachment explicitly submitted for source lookup. Never set by adapters. */
+    sourceRequest?: boolean;
     /** This line is a platform event rather than something someone said. `involves` is who it's about, as user keys, and `quotes` is the message it shows part of. */
     groupEvent?: { involves: readonly string[]; quotes?: string };
 };
