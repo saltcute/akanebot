@@ -45,34 +45,37 @@ export class Lessons {
         this.#options = options;
     }
 
-    offer(message: ChatMessage, persona: Persona, admins: readonly string[]) {
-        const { learning } = this.#options;
+    offer(message: ChatMessage, persona: Persona, admins: readonly string[], blocked?: "shadow" | "muted") {
+        const { learning, trace } = this.#options;
         const account = userKey(message);
         if (
-            !learning.review?.research ||
-            !admins.includes(account) ||
             !learning.operators.includes(account) ||
             message.isSelf ||
             message.isBacklog ||
             message.sender.isBot ||
-            message.sourceRequest ||
-            message.edited ||
             message.groupEvent ||
-            message.forwarded ||
-            message.cardLink ||
-            (message.mentions?.length ?? 0) > 0 ||
-            ((message.replyTo || message.replyToMessageId) && !message.repliesToSelf)
+            message.sourceRequest
         )
             return;
         const channel = channelKey(message);
         if (chatKind(channel) === "private" && privatePartnerKey(channel) !== account) return;
         const text = message.text.replaceAll("[image]", " ").trim();
-        if (!text || text.length > persona.maxCharsRead || /https?:|www\.|\[forwarded|\[link:|\[card:|\d{6}|[a-zA-Z0-9_-]{24,}/i.test(text)) return;
+        if (!text) return;
         const direct =
             isAddressed(message) || !!findNamer([message], persona) || /^(?:(?:can|could|would|will) you\b|你能|你会|你會|你可以)/iu.test(text);
         const forced = !!message.forced && /^learn\s/i.test(text);
         if (message.forced && !forced) return;
         if (!direct && !/\b(learn|teach|figure out how|pick up)\b|学|學|覚えて|배워/iu.test(text)) return;
+        const fields = { channel, messageId: message.messageId };
+        const skip = (reason: string) => trace.record("learning.skipped", { ...fields, detail: { reason } });
+        if (!admins.includes(account)) return skip("not_admin");
+        if (blocked) return skip(blocked);
+        if (!learning.review?.research) return skip("disabled");
+        if (message.edited || message.forwarded || message.cardLink) return skip("excluded_content");
+        if (message.mentions?.length || ((message.replyTo || message.replyToMessageId) && !message.repliesToSelf)) return skip("other_target");
+        if (text.length > persona.maxCharsRead) return skip("too_long");
+        if (/https?:|www\.|\[forwarded|\[link:|\[card:|\d{6}|[a-zA-Z0-9_-]{24,}/i.test(text)) return skip("unsafe_input");
+        trace.record("learning.considered", fields);
         this.#inputs.add({ channel, id: message.messageId, account, text, direct, forced, controller: new AbortController(), claimed: false });
     }
 
@@ -80,6 +83,15 @@ export class Lessons {
         for (const input of this.#inputs) {
             if ((channel && channel !== input.channel) || (id && id !== input.id) || (account && account !== input.account)) continue;
             input.controller.abort();
+            this.#options.trace.record("learning.cancelled", { channel: input.channel, messageId: input.id });
+            this.#inputs.delete(input);
+        }
+    }
+    skipPending(channel: string, messages: readonly ChatMessage[], reason: string) {
+        const ids = new Set(messages.map((m) => m.messageId));
+        for (const input of this.#inputs) {
+            if (input.channel !== channel || input.claimed || !ids.has(input.id)) continue;
+            this.#options.trace.record("learning.skipped", { channel, messageId: input.id, detail: { reason } });
             this.#inputs.delete(input);
         }
     }
@@ -110,12 +122,26 @@ export class Lessons {
         const input = eligible.findLast((item) => item.forced) ?? eligible.at(-1);
         if (!input) return;
         input.claimed = true;
+        this.skipPending(channel, messages, "superseded");
         const signal = AbortSignal.any([context.signal, input.controller.signal]);
         const current = () => !signal.aborted && context.valid(input.id);
         const fields = { channel, messageId: input.id };
+        const skip = (reason: string) => {
+            trace.record("learning.skipped", { ...fields, detail: { reason } });
+            return undefined;
+        };
+        const failed = (reason: string) => {
+            trace.record("learning.failed", { ...fields, detail: { reason } });
+            trace.record("alert", { ...fields, detail: { ...fields, reason } });
+        };
+        const cancelled = () => {
+            if (!input.controller.signal.aborted) trace.record("learning.cancelled", fields);
+            return undefined;
+        };
         let started = false;
         try {
-            if (!current()) return;
+            if (!current()) return cancelled();
+            trace.record("learning.checking", fields);
             const result = await llm.generate("reply", {
                 stable: instructions,
                 transcript: JSON.stringify({ line: input.text }),
@@ -131,24 +157,31 @@ export class Lessons {
                 maxOutput: 300,
                 signal,
             });
-            if (!current()) return;
+            if (!current()) return cancelled();
             if (result.kind !== "ok" || !result.data) {
-                trace.record("alert", { detail: { ...fields, reason: "learning_intent_failed" } });
+                failed("learning_intent_failed");
                 return;
             }
             const { skill, request, subject, interested } = result.data;
-            if (skill === "none" || request === "none" || (!input.direct && request !== "teach")) return;
-            if (!input.forced && request === "missing" && (!interested || context.battery < 0.15 || context.interest < 0.2)) return;
+            trace.record("learning.intent", { ...fields, detail: { skill, request, interested } });
+            if (request === "none") return skip("not_recognized");
+            if (skill === "none") return skip("unsupported");
+            if (!input.direct && request !== "teach") return skip("not_direct");
+            if (!input.forced && request === "missing") {
+                if (!interested) return skip("not_interested");
+                if (context.battery < 0.15) return skip("low_battery");
+                if (context.interest < 0.2) return skip("low_interest");
+            }
             const topic = publicTopicSchema.safeParse(subject);
             if (
                 skill === "public_lookup" &&
                 (!topic.success || context.names.some((n) => n.length > 1 && topic.data.split(" ").includes(n.toLowerCase())))
             )
-                return;
+                return skip("unsafe_subject");
             const reason = this.#skip(result.data, topic.data);
             const note = (text: string) => ({ id: input.id, note: text });
             if (reason) {
-                trace.record("learning.skipped", { ...fields, detail: { reason } });
+                skip(reason);
                 return note(
                     reason === "known" ? "A method or proposal already exists. No lookup was performed." : "You couldn't start learning this time.",
                 );
@@ -173,13 +206,19 @@ export class Lessons {
                 work()
                     .then((id) => {
                         if (id !== undefined) trace.record("learning.proposed", { ...fields, detail: { skill, id } });
+                        else cancelled();
                     })
                     .catch(() => {
-                        if (current()) trace.record("alert", { detail: { ...fields, reason: "learning_failed" } });
+                        if (current()) failed("learning_failed");
+                        else cancelled();
                     })
                     .finally(() => this.#inputs.delete(input)),
             );
             return note("You decided to try learning a method. You have no result yet. Don't promise a follow-up.");
+        } catch {
+            if (current()) failed("learning_intent_failed");
+            else cancelled();
+            return;
         } finally {
             if (!started) this.#inputs.delete(input);
         }
@@ -187,7 +226,8 @@ export class Lessons {
 
     #skip(intent: Intent, topic: string | undefined) {
         const { catalog, review, practice } = this.#options.learning;
-        if (intent.skill === "anime_scene" && (!practice || catalog.list().length)) return "known";
+        if (intent.skill === "anime_scene" && !practice) return "disabled";
+        if (intent.skill === "anime_scene" && catalog.list().length) return "known";
         if (intent.skill === "image_source") {
             if (!review?.discover || !review.install) return "disabled";
             if (catalog.providers().some((p) => !p.native && p.state !== "dismissed" && p.state !== "unsupported")) return "known";

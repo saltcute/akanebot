@@ -296,6 +296,17 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
 
     return [
         { method: "GET", path: /^\/api\/learning$/, handle: () => ({ review: runtime.learningReview() }) },
+        {
+            method: "GET",
+            path: /^\/api\/learning\/events$/,
+            handle: () => ({
+                events: runtime.recentLearning().map(({ seq, event }) => ({
+                    ...presentTraceEvent(event),
+                    seq,
+                    channelName: event.channel ? runtime.channelName(event.channel) : undefined,
+                })),
+            }),
+        },
         { method: "GET", path: /^\/api\/learning\/worker$/, handle: () => runtime.learningWorker() },
         {
             method: "POST",

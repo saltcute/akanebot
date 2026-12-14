@@ -243,6 +243,53 @@ describe("Runtime", () => {
             expect(topics).toHaveLength(1);
             catalog.close();
         });
+        it.each([
+            [{ request: "none" }, "not_recognized"],
+            [{ skill: "none" }, "unsupported"],
+            [{ request: "missing", interested: false }, "not_interested"],
+            [{ subject: "secret chat information" }, "unsafe_subject"],
+        ] as const)("makes silent intent decisions visible for %j", async (override, reason) => {
+            const { adapter, settle, catalog, runtime } = await school(override);
+            const id = adapter.say("admin", text);
+            await settle();
+            const events = runtime.decisionsAbout(id).filter((event) => event.kind.startsWith("learning."));
+            expect(events.map((e) => e.kind)).toEqual(["learning.considered", "learning.checking", "learning.intent", "learning.skipped"]);
+            expect(events.at(-1)?.detail).toEqual({ reason });
+            expect(JSON.stringify(events)).not.toMatch(/secret chat|Steam|steam game prices/);
+            catalog.close();
+        });
+        it("ties classifier failures and worker failures to the triggering message", async () => {
+            for (const reason of ["learning_intent_failed", "learning_failed"]) {
+                const { adapter, settle, catalog, runtime, learning } = await school(
+                    {},
+                    reason === "learning_intent_failed" ? { intent: () => "invalid" } : {},
+                );
+                if (learning.review)
+                    learning.review.research = async () => {
+                        throw new Error("confidential");
+                    };
+                const id = adapter.say("admin", text);
+                await settle();
+                const events = runtime.decisionsAbout(id);
+                expect(events).toContainEqual(expect.objectContaining({ kind: "alert", detail: expect.objectContaining({ reason }) }));
+                expect(events).toContainEqual(expect.objectContaining({ kind: "learning.failed", detail: { reason } }));
+                expect(JSON.stringify(events)).not.toContain("confidential");
+                catalog.close();
+            }
+        });
+        it("records distinct decisions for candidates in the same read and for filtered input", async () => {
+            const { adapter, settle, catalog, runtime } = await school();
+            const first = adapter.say("admin", text);
+            const second = adapter.say("admin", text);
+            await settle();
+            expect(runtime.decisionsAbout(first).at(-1)?.detail).toEqual({ reason: "superseded" });
+            expect(runtime.decisionsAbout(second).some((e) => e.kind === "learning.proposed")).toBe(true);
+            const blocked = adapter.say("admin", "@akane learn this https://example.com/path");
+            expect(runtime.decisionsAbout(blocked)).toContainEqual(
+                expect.objectContaining({ kind: "learning.skipped", detail: { reason: "unsafe_input" } }),
+            );
+            catalog.close();
+        });
         it("isolates the authenticated line from other speakers, images and quoted content", async () => {
             const { adapter, settle, topics, reply, catalog } = await school({ skill: "image_source", request: "missing", subject: "" });
             adapter.say("admin", "@akane who drew this? [img:https://example.com/p.png]");

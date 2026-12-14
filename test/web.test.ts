@@ -136,6 +136,25 @@ async function setup(options: { people?: People; configView?: () => unknown; lea
 }
 
 describe("web console access", () => {
+    it("shows the latest learning decision per message with only safe fields and keeps the full timeline in Why", async () => {
+        const { call, json, trace } = await setup();
+        const path = "/api/learning/events";
+        expect((await call(path, {}, null)).status).toBe(401);
+        const fields = { channel: CHANNEL, messageId: "m1" };
+        trace.record("learning.checking", fields);
+        trace.record("learning.intent", { ...fields, detail: { request: "none", skill: "none", subject: "hidden topic" } });
+        trace.record("learning.skipped", { ...fields, detail: { reason: "not_recognized", text: "private line" } });
+        trace.record("learning.requested", { channel: CHANNEL, messageId: "m2", detail: { skill: "public_lookup", subject: "hidden topic" } });
+        trace.record("body.back");
+        const { events } = await json(path);
+        expect(events).toMatchObject([
+            { kind: "learning.requested", messageId: "m2", detail: { skill: "public_lookup" } },
+            { kind: "learning.skipped", messageId: "m1", detail: { reason: "not_recognized" } },
+        ]);
+        expect(JSON.stringify(events)).not.toMatch(/private line|hidden topic/);
+        expect((await json("/api/messages/m1/decisions")).decisions).toHaveLength(3);
+        expect((await json("/api/trace?kind=learning.skipped")).events[0].detail).toEqual({ reason: "not_recognized" });
+    });
     it("protects the learning worker status and keeps simulated runtimes off the production socket", async () => {
         const { call, json } = await setup();
         const path = "/api/learning/worker";

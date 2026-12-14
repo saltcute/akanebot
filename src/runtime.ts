@@ -334,7 +334,7 @@ export class Runtime {
 
     constructor(options: RuntimeOptions) {
         this.#options = options;
-        if (options.learning?.review?.research)
+        if (options.learning?.review)
             this.#lessons = new Lessons({
                 learning: options.learning,
                 llm: options.llm,
@@ -461,7 +461,7 @@ export class Runtime {
             prefix: control.commandPrefix,
             admins: control.admins,
             state: this.#state,
-            learningOperators: this.#lessons ? this.#options.learning?.operators : undefined,
+            learningOperators: this.#options.learning?.review?.research ? this.#options.learning.operators : undefined,
         });
         if (command.handled) {
             if (this.#state.killed) {
@@ -638,6 +638,21 @@ export class Runtime {
 
     traceKinds(): string[] {
         return [...new Set(this.#options.trace.all().map((event) => event.kind))].sort();
+    }
+
+    /** Newest learning decision for each of the last few distinct requests. */
+    recentLearning() {
+        const seen = new Set<string>();
+        return this.#options.trace.newestFirst({
+            limit: 10,
+            match: (event) => {
+                if (!event.kind.startsWith("learning.") || !event.channel || !event.messageId) return false;
+                const key = JSON.stringify([event.channel, event.messageId]);
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            },
+        });
     }
 
     /** Decisions recorded about a message since this process started. */
@@ -1004,11 +1019,17 @@ export class Runtime {
         if (muted) channel.perception.recordOverheard(message);
         else {
             channel.perception.ingest(message);
-            if (this.#lessons && !this.#shadowChannels.has(channelKey(message))) {
-                this.#lessons.prune(channelKey(message), channel.perception.window());
-                this.#lessons.offer(message, this.#persona, this.#options.control.admins);
-            }
             if (isAddressed(message)) this.#routine?.noteMention();
+        }
+        if (this.#lessons) {
+            const key = channelKey(message);
+            this.#lessons.prune(key, channel.perception.window());
+            this.#lessons.offer(
+                message,
+                this.#persona,
+                this.#options.control.admins,
+                muted ? "muted" : this.#shadowChannels.has(key) ? "shadow" : undefined,
+            );
         }
     }
 
@@ -1168,6 +1189,7 @@ export class Runtime {
         if (!channel) return;
         if (this.#state.killed || this.#state.isMuted(key)) return;
         if (cost.overBudget()) {
+            this.#lessons?.skipPending(key, channel.perception.window(), "budget");
             trace.record("budget.exceeded", { channel: key, detail: cost.summary() });
             return;
         }
@@ -1200,6 +1222,7 @@ export class Runtime {
             signal: lease.signal,
         });
         if (gate.kind !== "ok" || !gate.data) {
+            if (!lease.signal.aborted) this.#lessons?.skipPending(key, newMessages, "gate_failed");
             trace.record("gate.silent", { channel: key, ...idField, detail: describeFailure(gate) });
             if (gate.kind === "error" && !lease.signal.aborted) this.#alert("gate_failed", { channel: key, ...describeFailure(gate) });
             return;
@@ -1241,6 +1264,7 @@ export class Runtime {
         };
         const decision = decideToSpeak(features, persona, mentioned, this.#gateRng, speakContext);
         // Learning depends on what the operator asked in their own line. The room cannot supply arguments.
+        if (features.isExplicit || cost.overBudget()) this.#lessons?.skipPending(key, newMessages, features.isExplicit ? "explicit" : "budget");
         const lesson =
             !features.isExplicit && !cost.overBudget() && !this.#shadowChannels.has(key)
                 ? await this.#lessons?.attend(key, newMessages, {
@@ -1332,17 +1356,22 @@ export class Runtime {
         }
         const lookup = source || lesson ? "" : await this.#maybeLookUp(key, features.lookUp, newMessages, searchAsked, lease.signal);
         const assessment = looked.find((item) => item.message.messageId === source?.messageId && item.image === source?.seenImage);
-        const evidence =
-            source &&
+        const eligiblePicture =
             assessment &&
             !assessment.look.sensitive &&
             !assessment.look.explicit &&
             !features.isExplicit &&
             !features.highStakes &&
             newMessages.length === 1 &&
-            !this.#shadowChannels.has(key)
-                ? await this.#findSource(source, assessment.image, lease, sourceValid)
-                : undefined;
+            !this.#shadowChannels.has(key);
+        if (source && !eligiblePicture) {
+            trace.record("learning.skipped", {
+                channel: key,
+                messageId: source.messageId,
+                detail: { reason: this.#shadowChannels.has(key) ? "shadow" : "ineligible_picture" },
+            });
+        }
+        const evidence = source && eligiblePicture ? await this.#findSource(source, assessment.image, lease, sourceValid) : undefined;
         if (!sourceValid() || (evidence?.valid && !evidence.valid())) {
             if (!lease.signal.aborted) perception.settle(seenSeq);
             return;
@@ -1927,10 +1956,22 @@ export class Runtime {
         const { learning, clock, trace } = this.#options;
         const channel = channelKey(message);
         const grant = this.#sourceGrants.get(channel);
-        if (!learning || !grant || grant.spent || image.link || !current()) return;
-        const fetched = await this.#fetched(message.platform, image);
-        if (!fetched.inline || fetched.animated || !current()) return;
+        if (!learning || !grant || grant.spent || !current()) return;
         const fields = { channel, messageId: grant.id };
+        const skip = (reason: string) => {
+            trace.record("learning.skipped", { ...fields, detail: { reason } });
+            return undefined;
+        };
+        const fail = (reason: string) => {
+            if (!current()) trace.record("learning.cancelled", fields);
+            else {
+                trace.record("learning.failed", { ...fields, detail: { reason } });
+                this.#alert(reason, fields);
+            }
+        };
+        if (image.link) return skip("ineligible_picture");
+        const fetched = await this.#fetched(message.platform, image);
+        if (!fetched.inline || fetched.animated || !current()) return skip("ineligible_picture");
         const signal = AbortSignal.any([lease.signal, grant.controller.signal]);
         grant.spent = true;
         const deadline = new AbortController();
@@ -1940,29 +1981,29 @@ export class Runtime {
             const provider = review ? catalog.selected() : undefined;
             if (review && !provider) {
                 if (review.discover && review.install && !catalog.providers().some((p) => !p.native)) {
+                    if (!catalog.practiceAvailable()) return skip("limit");
                     trace.record("learning.discovering", fields);
                     this.#inBackground(
                         review
                             .discover(signal)
                             .then((proposal) => {
-                                if (!current() || catalog.selected()) return;
+                                if (!current() || catalog.selected()) return trace.record("learning.cancelled", fields);
                                 const id = catalog.stageProvider(proposal);
                                 trace.record("learning.provider_proposed", { ...fields, detail: { id } });
                             })
-                            .catch(() => {
-                                if (current()) this.#alert("discovery_failed", fields);
-                            }),
+                            .catch(() => fail("discovery_failed")),
                     );
-                }
+                } else return skip("no_provider");
                 return;
             }
             const permitted = () => current() && (!review || catalog.selected()?.id === provider?.id);
-            if (review && !review.upload) return;
+            if (review && !review.upload) return skip("uploads_disabled");
             if (review && provider && !provider.native) {
-                if (!review.upload || !provider.adapter || !permitted() || this.vitals.searchesToday() >= this.#persona.search.dailyCap) return;
+                if (!review.upload || !provider.adapter || !permitted()) return skip("no_provider");
+                if (this.vitals.searchesToday() >= this.#persona.search.dailyCap) return skip("search_limit");
                 if (!provider.ready) {
                     this.#alert("learning_key_missing", { provider: provider.id });
-                    return;
+                    return skip("missing_key");
                 }
                 this.vitals.noteSearch();
                 const lookupSignal = AbortSignal.any([signal, deadline.signal]);
@@ -1977,24 +2018,24 @@ export class Runtime {
             const active = learning.catalog.active();
             if (!active) {
                 if (learning.practice && (!review || !catalog.list().length)) {
+                    if (!catalog.practiceAvailable()) return skip("limit");
                     trace.record("learning.requested", fields);
                     this.#inBackground(
                         learning
                             .practice(signal)
                             .then((proposal) => {
-                                if (!current()) return;
+                                if (!current()) return trace.record("learning.cancelled", fields);
                                 const id = learning.catalog.stage(proposal);
                                 trace.record("learning.proposed", { ...fields, detail: { id } });
                             })
-                            .catch(() => {
-                                if (current()) this.#alert("learning_failed", fields);
-                            }),
+                            .catch(() => fail("learning_failed")),
                     );
-                }
+                } else return skip("no_recipe");
                 return;
             }
             const valid = () => permitted() && learning.catalog.active()?.id === active.id;
-            if (!learning.match || this.vitals.searchesToday() >= this.#persona.search.dailyCap) return;
+            if (!learning.match) return skip("uploads_disabled");
+            if (this.vitals.searchesToday() >= this.#persona.search.dailyCap) return skip("search_limit");
             const crop = cropFor(active.recipe, active.recipe.crop === "black_borders" && (await blackBorders(fetched.inline)));
             const lookupSignal = AbortSignal.any([signal, deadline.signal]);
             if (!valid() || lookupSignal.aborted) return;
@@ -2009,7 +2050,7 @@ export class Runtime {
                 : "No reliable anime scene match.";
             return { note, valid };
         } catch {
-            if (!signal.aborted) this.#alert("scene_lookup_failed", fields);
+            fail("scene_lookup_failed");
             return;
         } finally {
             stop();

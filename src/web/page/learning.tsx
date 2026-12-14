@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
-import type { LearningAction, LearningReview, LearningWorker } from "../api-types.ts";
+import type { ActivityEvent, LearningAction, LearningReview, LearningWorker } from "../api-types.ts";
 import type { Tab } from "./app.tsx";
+import { learningSummary, showDecisions } from "./dialogs.tsx";
 import { act, api, confirm, Facts, Loading, Pill, Time, tick, useStore } from "./ui.tsx";
 
 type Review = NonNullable<LearningReview>;
@@ -184,6 +185,45 @@ function Worker({ refreshId }: { refreshId: number }) {
     );
 }
 
+function RecentLearning({ refreshId }: { refreshId: number }) {
+    const poll = useStore(tick);
+    const [events, setEvents] = useState<ActivityEvent[]>();
+    useEffect(() => {
+        let live = true;
+        api<{ events: ActivityEvent[] }>("/learning/events").then(
+            (data) => {
+                if (live) setEvents(data.events);
+            },
+            () => {},
+        );
+        return () => {
+            live = false;
+        };
+    }, [poll, refreshId]);
+    if (!events) return null;
+    return (
+        <section class="card card-border bg-base-100" aria-label="Recent learning decisions">
+            <div class="card-body">
+                <h2 class="card-title">Recent learning decisions</h2>
+                {events.length === 0 && <p>No learning decisions recorded since startup.</p>}
+                {events.map((event) => (
+                    <div key={event.seq} class="flex items-center gap-3 border-t border-base-300 py-2">
+                        <div class="flex-1 min-w-0 break-words">
+                            <div class="text-xs text-base-content/70">
+                                <Time at={event.at} /> · {event.channelName ?? event.channel} · {event.kind}
+                            </div>
+                            <p>{learningSummary(event)}</p>
+                        </div>
+                        <button type="button" class="btn btn-sm" onClick={() => event.messageId && showDecisions(event.messageId)}>
+                            Why?
+                        </button>
+                    </div>
+                ))}
+            </div>
+        </section>
+    );
+}
+
 function View() {
     const [review, setReview] = useState<LearningReview | undefined>(undefined);
     const [refreshId, setRefreshId] = useState(0);
@@ -213,6 +253,7 @@ function View() {
                     </button>
                 </header>
                 <Worker refreshId={refreshId} />
+                <RecentLearning refreshId={refreshId} />
                 {review === undefined ? (
                     <Loading />
                 ) : review === null ? (
