@@ -60,6 +60,7 @@ const SHOWN_KEYS: Readonly<Record<string, readonly string[]>> = {
     "learning.source": ["provider", "matched"],
     "learning.used": ["skill", "pictures"],
     "learning.posted": ["pictures"],
+    "learning.chose": ["skill"],
     "link.read": ["site", "layer", "skill"],
     "link.skipped": ["reason", "site"],
     "gate.silent": ["result", "category"],

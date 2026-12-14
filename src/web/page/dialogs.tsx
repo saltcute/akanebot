@@ -67,6 +67,8 @@ export function learningSummary(event: TraceEvent) {
             return "The job finished. See the Learning tab for the result.";
         case "learning.used":
             return `Akane ran learned skill #${event.detail?.skill} for this message.`;
+        case "learning.chose":
+            return `Akane chose learned skill #${event.detail?.skill} for this request.`;
         case "learning.posted":
             return "Akane posted a picture one of her skills brought back.";
         case "learning.scene":

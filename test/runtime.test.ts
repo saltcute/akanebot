@@ -231,7 +231,14 @@ describe("Runtime", () => {
                     return output;
                 },
             };
-            const env = await setup({ learning: { operators: ["cli:admin"], catalog, review }, captureReplies: true, gate: choice, ...options });
+            const none = { request: "none", skill: "none", subject: "", task: "", example: "", interested: false };
+            const env = await setup({
+                learning: { operators: ["cli:admin"], catalog, review },
+                captureReplies: true,
+                gate: choice,
+                intent: () => JSON.stringify(none),
+                ...options,
+            });
             return { ...env, catalog, review, calls, id };
         }
         it("runs the skill the gate picks on the operator's own input, and keeps it out of captures and the trace", async () => {
@@ -388,24 +395,26 @@ describe("Runtime", () => {
             expect(chatLines(reply.calls.at(-1)?.transcript).at(-1)).toContain("内置简介");
             catalog.close();
         });
-        it("posts a picture her program brought back only when an operator asked for one, re-encoded, and never an explicit one", async () => {
+        it("posts a picture a program she ran for an operator brought back, re-encoded, only when she chooses to and never an explicit one", async () => {
             const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
                 // biome-ignore lint/style/useNamingConvention: EXIF tag names
                 .withMetadata({ exif: { IFD0: { Artist: "private-metadata" } } })
                 .jpeg()
                 .toBuffer();
             const output: SkillOutput = { text: "fragile — Hiten", images: [{ data: png.toString("base64"), mediaType: "image/jpeg" }] };
+            // Running the program on their request is asking for what it brings back, even when the gate didn't see a picture request.
             const cases = [
-                { who: "admin", asks: true, explicit: false, posted: true },
-                { who: "admin", asks: false, explicit: false, posted: false },
-                { who: "admin", asks: true, explicit: true, posted: false },
+                { who: "admin", asks: true, explicit: false, choose: true, posted: true },
+                { who: "admin", asks: false, explicit: false, choose: true, posted: true },
+                { who: "admin", asks: true, explicit: false, choose: false, posted: false },
+                { who: "admin", asks: true, explicit: true, choose: true, posted: false },
             ];
-            for (const { who, asks, explicit, posted } of cases) {
+            for (const { who, asks, explicit, choose, posted } of cases) {
                 const { adapter, settle, reply, trace, catalog } = await skilled(
                     {
                         gate: { useSkill: "Video info", skillInput: "BV1xx411c7mD", asksForPicture: asks },
                         vision: () => JSON.stringify(look({ description: "一张插画", explicit })),
-                        reply: () => JSON.stringify({ messages: ["给"], postPicture: 1 }),
+                        reply: () => JSON.stringify({ messages: ["给"], ...(choose ? { postPicture: 1 } : {}) }),
                         pictureMaxEdge: 64,
                     },
                     output,
@@ -417,7 +426,7 @@ describe("Runtime", () => {
                     const sent = adapter.sentImages[0]?.image;
                     expect(sent?.mime).toBe("image/jpeg");
                     expect(Buffer.from(sent?.bytes ?? []).includes(Buffer.from("private-metadata"))).toBe(false);
-                    expect(reply.calls.at(-1)?.volatile).toContain("you may post one your program brought back");
+                    expect(reply.calls.at(-1)?.volatile).toContain("You may post a picture your program brought back");
                     expect(trace.ofKind("learning.posted")).toHaveLength(1);
                 }
                 catalog.close();
@@ -428,6 +437,57 @@ describe("Runtime", () => {
             const id = adapter.say("admin", "@akane [img:https://cdn.example/a.png]");
             await settle();
             expect(trace.ofKind("image.skipped").map((event) => [event.messageId, event.detail])).toEqual([[id, { reason: "unreadable" }]]);
+            catalog.close();
+        });
+        it("lets the operator's own request pick a skill the gate missed, with the input the skill expects", async () => {
+            const catalog = new Catalog(":memory:", new ManualClock());
+            const session = catalog.sessions.create(origin("cli:group", "cli:admin", "original"), "program", "pixiv artwork search", {
+                task: "Find a random popular Pixiv illustration for a tag.",
+            });
+            const pixiv = {
+                ...skillFixture,
+                name: "Pixiv popular artwork search",
+                input: { description: "One Pixiv tag", pattern: "[0-9A-Za-z_ぁ-ヿ一-鿿]{1,30}" },
+                examples: [{ input: "百合", expect: ["Example title"] }],
+            };
+            const id = catalog.storeSkill(session, {
+                ...reportFixture,
+                skill: pixiv,
+                checks: [{ input: "百合", passed: true, detail: "Example title" }],
+            });
+            catalog.activateSkill(id);
+            const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
+                .png()
+                .toBuffer();
+            const runs: string[] = [];
+            const review: NonNullable<SourceLearning["review"]> = {
+                install: true,
+                run: async (_, input) => {
+                    runs.push(input);
+                    return { text: "fragile — Hiten", images: [{ data: png.toString("base64"), mediaType: "image/png" }] };
+                },
+            };
+            let choice: Record<string, unknown> = { useSkill: "Pixiv popular artwork search", skillInput: "百合" };
+            const { adapter, settle, reply, trace } = await setup({
+                learning: { operators: ["cli:admin"], catalog, review },
+                intent: () => JSON.stringify({ request: "use", skill: "none", subject: "", task: "", example: "", interested: true, ...choice }),
+                reply: (req) => (req.volatile.includes("You may post a picture") ? JSON.stringify({ messages: ["给"], postPicture: 1 }) : "嗯"),
+                pictureMaxEdge: 64,
+            });
+            adapter.say("admin", "@akane 来张女同");
+            await settle();
+            expect(runs).toEqual(["百合"]);
+            expect(reply.calls.find((call) => call.schema === intentSchema)?.volatile).toContain("Pixiv popular artwork search");
+            expect(adapter.sentImages).toHaveLength(1);
+            expect(trace.ofKind("learning.chose").map((event) => event.detail)).toEqual([{ skill: id }]);
+            // An input that names someone in the chat, or doesn't fit the format, never runs.
+            for (const bad of ["admin", "百合 & rm -rf"]) {
+                choice = { useSkill: "Pixiv popular artwork search", skillInput: bad };
+                adapter.say("admin", "@akane 再来一张");
+                await settle();
+            }
+            expect(runs).toEqual(["百合"]);
+            expect(trace.ofKind("learning.skipped").filter((event) => event.detail?.reason === "invalid_skill_choice")).toHaveLength(2);
             catalog.close();
         });
         it("never posts a program's picture for a guest", async () => {

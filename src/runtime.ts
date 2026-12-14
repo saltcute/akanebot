@@ -1434,12 +1434,12 @@ export class Runtime {
         // Learning depends on what the operator asked in their own line. The room cannot supply arguments.
         if (features.isExplicit || cost.overBudget()) this.#lessons?.skipPending(key, newMessages, features.isExplicit ? "explicit" : "budget");
         // A skill she already has answers the request, so it doesn't also start her learning one.
-        const skillRun =
+        let skillRun =
             withSkills && decision.speak && !features.isExplicit && !cost.overBudget()
                 ? await this.#useSkill(key, offeredSkills, features, newMessages, perception, lease.signal)
                 : undefined;
         if (skillRun) this.#lessons?.skipPending(key, newMessages, "skill_used");
-        const lesson =
+        let lesson =
             !features.isExplicit && !cost.overBudget() && !this.#shadowChannels.has(key)
                 ? await this.#lessons?.attend(key, newMessages, {
                       clock,
@@ -1456,6 +1456,14 @@ export class Runtime {
                       names: window.flatMap((m) => [m.sender.displayName, ...(m.sender.accountName ? [m.sender.accountName] : [])]),
                   })
                 : undefined;
+        if (lease.signal.aborted || this.#state.killed || this.#state.isMuted(key)) return;
+        // The stronger reading of an operator's line can pick a skill the gate missed, with the input it expects.
+        const usedFor = lesson?.use && newMessages.find((message) => message.messageId === lesson?.id);
+        if (lesson?.use && usedFor) {
+            if (!skillRun && decision.speak)
+                skillRun = await this.#runSkill(key, lesson.use.skill, lesson.use.input, usedFor, perception, lease.signal);
+            lesson = undefined;
+        }
         if (lease.signal.aborted || this.#state.killed || this.#state.isMuted(key)) return;
         if (lesson?.failed || (lesson?.valid && !lesson.valid()) || (skillRun && !skillRun.valid())) {
             perception.settle(seenSeq);
@@ -1584,10 +1592,11 @@ export class Runtime {
         // Pictures her programs brought back, numbered as she sees them. She may post one only when an operator asked her for a picture.
         const ownPictures = [...(skillRun?.pictures ?? []), ...linkPictures];
         const programCount = skillRun?.pictures.length ?? 0;
+        // A skill she ran for the operator's own request counts as being asked for what it brings back.
         const canPost =
             ownPictures.some((picture) => picture.post) &&
             !!channel.adapter.sendImage &&
-            features.asksForPicture &&
+            (features.asksForPicture || !!skillRun?.output) &&
             decision.addressed &&
             !!askerKey &&
             this.#isOperator(askerKey);
@@ -1646,7 +1655,7 @@ export class Runtime {
                 : []),
             ...(canPost
                 ? [
-                      "They asked you for a picture, and you may post one your program brought back: put its number in postPicture. Only post one that fits what they asked for.",
+                      "You may post a picture your program brought back: put its number in postPicture. Post one when they asked for a picture or it's plainly what they want, and only one that fits.",
                   ]
                 : requested && !technical
                   ? [pictureRequestNote(declined)]
@@ -2115,6 +2124,7 @@ export class Runtime {
         return [
             ...(search && !(search instanceof NoSearch) ? ["Searching the web for a short summary of a topic."] : []),
             ...(reading ? [reading] : []),
+            ...(learning?.review?.run ? ["Posting a picture one of your learned programs brought back, when the operator asks."] : []),
             ...(learning?.catalog.activeSkills().map((skill) => `${skill.name}: ${skill.summary}`) ?? []),
         ];
     }
@@ -2141,7 +2151,7 @@ export class Runtime {
         perception: ChannelPerception,
         signal: AbortSignal,
     ): Promise<{ output?: SkillOutput; pictures: SkillPicture[]; valid: () => boolean } | undefined> {
-        const { learning, trace, clock } = this.#options;
+        const { learning, trace } = this.#options;
         const run = learning?.review?.run;
         if (!run || !learning || !features.useSkill) return;
         const own = newMessages.filter((message) => !message.forwarded && this.#isOperator(userKey(message)));
@@ -2155,25 +2165,40 @@ export class Runtime {
             trace.record("learning.skipped", { channel: key, detail: { reason: "invalid_skill_choice" } });
             return;
         }
+        return this.#runSkill(key, choice.id, choice.input, source, perception, signal);
+    }
+
+    /** Runs one skill for an operator's line. The result is discarded if the skill is revoked, or the line edited or deleted, meanwhile. */
+    async #runSkill(
+        key: string,
+        skill: number,
+        input: string,
+        source: ChatMessage,
+        perception: ChannelPerception,
+        signal: AbortSignal,
+    ): Promise<{ output?: SkillOutput; pictures: SkillPicture[]; valid: () => boolean } | undefined> {
+        const { learning, trace, clock } = this.#options;
+        const run = learning?.review?.run;
+        if (!run || !learning) return;
         const fields = { channel: key, messageId: source.messageId };
         const valid = () =>
             !this.#state.killed &&
             !this.#state.isMuted(key) &&
-            !!learning.catalog.skill(choice.id) &&
+            !!learning.catalog.skill(skill) &&
             this.#isOperator(userKey(source)) &&
             perception.window().some((message) => message.messageId === source.messageId && !message.edited);
         const timeout = new AbortController();
         const stop = clock.setTimer(SKILL_TIMEOUT_MS, () => timeout.abort());
         try {
-            const output = await run(choice.id, choice.input, AbortSignal.any([signal, timeout.signal]));
+            const output = await run(skill, input, AbortSignal.any([signal, timeout.signal]));
             if (signal.aborted || !valid()) return { pictures: [], valid: () => false };
             const pictures = await this.#skillPictures(output, signal);
-            trace.record("learning.used", { ...fields, detail: { skill: choice.id, pictures: pictures.length } });
+            trace.record("learning.used", { ...fields, detail: { skill, pictures: pictures.length } });
             return { output, pictures, valid };
         } catch {
             if (signal.aborted) return { pictures: [], valid: () => false };
-            trace.record("learning.failed", { ...fields, detail: { reason: "skill_failed", skill: choice.id } });
-            this.#alert("skill_failed", { ...fields, skill: choice.id });
+            trace.record("learning.failed", { ...fields, detail: { reason: "skill_failed", skill } });
+            this.#alert("skill_failed", { ...fields, skill });
             return { pictures: [], valid };
         } finally {
             stop();
