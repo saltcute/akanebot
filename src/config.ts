@@ -17,7 +17,14 @@ const automatic = z.enum(["automatic", "disabled"]).default("automatic");
 const approval = z.enum(["approval", "disabled"]).default("approval");
 // automatic: a skill she wrote goes into use as soon as it passes its fresh-workspace run. approval: the operator approves it first.
 const installation = z.enum(["approval", "automatic", "disabled"]).default("approval");
-const learningPermissions = z.strictObject({ research: automatic, createSkills: automatic, installTools: installation, externalUploads: approval });
+// approval: she can write changes to her own source, which only ever go on a branch once the operator commits them in the console.
+const learningPermissions = z.strictObject({
+    research: automatic,
+    createSkills: automatic,
+    installTools: installation,
+    externalUploads: approval,
+    selfChanges: approval,
+});
 
 export const appConfigSchema = z.strictObject({
     ...llmConfigSchema.shape,

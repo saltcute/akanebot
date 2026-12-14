@@ -6,7 +6,8 @@ import { checkInServer } from "./check-in.ts";
 
 const guidance = z.strictObject({ id: z.number().int().positive(), text: z.string().min(1).max(500) });
 const packet = z.object({
-    brief: z.string().max(2000),
+    // A change job's brief carries the bot's source as a tar.
+    brief: z.string().max(48_000_000),
     context: z.string().max(90000),
     instructions: z.array(guidance),
 });

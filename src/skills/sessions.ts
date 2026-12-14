@@ -20,7 +20,7 @@ export const guidanceSchema = z
                 text,
             ),
     );
-export const skillKinds = z.enum(["program", "image_source", "anime_scene"]);
+export const skillKinds = z.enum(["program", "change", "image_source", "anime_scene"]);
 export type SkillKind = z.infer<typeof skillKinds>;
 export const controlSchema = z.enum(["guide", "remember", "resume", "stop", "status"]);
 export const rememberApproach = "Prefer the approach from the previous findings when it still applies.";
@@ -229,6 +229,7 @@ export class SessionStore {
             if (s.source === source || s.inheritedFrom === source || s.entries.some((e) => e.source === source)) {
                 this.#db.prepare("DELETE FROM learningSessions WHERE id=?").run(s.id);
                 this.#db.prepare("DELETE FROM skills WHERE session=?").run(s.id);
+                this.#db.prepare("DELETE FROM changes WHERE session=?").run(s.id);
             }
         }
     }

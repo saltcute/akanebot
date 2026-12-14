@@ -146,6 +146,22 @@ Reply directly to her question from the same operator account with a short examp
 
 Check-ins require the request to still be in her working window. Stale updates expire, and a restart does not replay them. Muting, shadow mode, opt-out and normal send limits apply. Runs started only from the console stay in the console.
 
+## Changes to herself
+
+Some things no skill can do, because they're about how she herself works: what she notices in a message, what she can send, when she answers. When an operator asks her for one of those, she writes the change to her own code instead, for you to review.
+
+| Example | What happens |
+| --- | --- |
+| “你能不能改一下自己，让你能把技能拿到的图发出来” | She writes a change that lets her post those pictures. |
+| “Make yourself able to read voice messages” | She writes a change for voice messages, if the platform makes it possible. |
+
+1. **Writing it.** The worker gets `git archive HEAD` of the repository she runs from, so nothing ignored by git, like `config.yaml`, `.env` or `data/`, is in it. Codex reads AGENTS.md, makes the change with tests on a disk volume of its own, and runs `pnpm check` until it passes. Your guidance in chat steers it like any other research.
+2. **Checking it.** The worker takes the diff from the workspace itself. A diff that touches secrets, local state, `node_modules`, git, binaries or symlinks is refused. Then a fresh workspace with no login applies it to a clean copy and runs `pnpm check`. Only that result counts.
+3. **Reviewing it.** **Learning → Proposed changes** shows the title, summary, risks, the files it touches, a warning for anything touching rails, send guards, adapters, keys, memory, the console or dependencies, the check output and the whole diff. She tells you in chat when one is waiting.
+4. **Applying it.** **Commit to a branch** applies the diff to the commit it was written against and commits it to `akane/change-<id>`, in a temporary worktree with git hooks off, so your checkout stays as it is and nothing in the change runs. Review the branch, merge it yourself, rebuild the worker if it changed (`pnpm learn build`) and restart. Until then the change does nothing.
+
+Read the whole diff before committing. Once merged and running, a change has the bot's access to its tokens, chat logs and memories. Set `learning.permissions.selfChanges: disabled` to turn this off. A change is never started on her own initiative, only when an operator asks. To try one outside chat, run `pnpm learn change "<task>"`, which saves the report and diff in `data/research/` and applies nothing.
+
 ## Use the sandbox
 
 For an open-ended task, run this on the operator machine while the worker is idle. It uses the dedicated ChatGPT login and prints a response and command count. Files disappear when the task ends.

@@ -1,12 +1,32 @@
 // This file runs only in the uncredentialed disposable container.
 import { spawn } from "node:child_process";
-import { lstat, readFile, realpath } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import { createServer } from "node:http";
 
 const maxOutput = 64 * 1024;
-// Pictures a skill saved for the bot. Only plain files directly in this directory can be read back.
+// Pictures a skill saved for the bot, and a change's diff. Only plain files directly in this directory can be read back.
 const outDir = "/work/out";
 const maxFile = 4 * 1024 * 1024;
+// The bot's source for a change job, as a tar. Unpacked once into /work/repo.
+const repoDir = "/work/repo";
+const maxUpload = 32 * 1024 * 1024;
+
+async function unpack(req: import("node:http").IncomingMessage) {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req) {
+        size += chunk.length;
+        if (size > maxUpload) throw new Error("Too large");
+        chunks.push(chunk);
+    }
+    await mkdir(repoDir);
+    await new Promise<void>((resolve, reject) => {
+        const child = spawn("tar", ["-x", "--no-same-owner", "--no-same-permissions", "-C", repoDir], { stdio: ["pipe", "ignore", "ignore"] });
+        child.once("error", reject);
+        child.once("close", (code) => (code === 0 ? resolve() : reject(new Error("Bad archive"))));
+        child.stdin.end(Buffer.concat(chunks));
+    });
+}
 
 function run(script: string, stdin: string, seconds: number) {
     return new Promise<{ exitCode: number; output: string; truncated: boolean }>((resolve, reject) => {
@@ -36,6 +56,15 @@ async function outFile(name: unknown) {
 
 // Only reachable on this job's internal Docker network. No host port is published.
 createServer(async (req, res) => {
+    if (req.method === "POST" && req.url === "/upload" && req.headers["content-type"] === "application/x-tar" && !req.headers.origin) {
+        try {
+            await unpack(req);
+            res.writeHead(204).end();
+        } catch {
+            res.writeHead(400).end();
+        }
+        return;
+    }
     if (
         req.headers.origin ||
         req.method !== "POST" ||

@@ -1,4 +1,5 @@
 import type { DecisionTrace } from "../lib/trace.ts";
+import type { ChangeReport } from "./change.ts";
 import { finding } from "./checkpoints.ts";
 import type { JobOrigin } from "./practice.ts";
 import { type Report, type SkillOutput, type SkillTask, verified } from "./research.ts";
@@ -20,6 +21,17 @@ import {
 import { type Updates, watchUpdates } from "./updates.ts";
 
 const titleFor = (skill: SkillKind) => (skill === "image_source" ? "illustration source search" : "anime scene matching");
+const changeSummary = (report: ChangeReport) =>
+    [
+        finding(report.title),
+        report.decision,
+        report.verification ? `Clean-copy check ${report.verification.passed ? "passed" : "failed"}` : "",
+        finding(report.summary, 900),
+        finding(report.blocker, 500),
+    ]
+        .filter(Boolean)
+        .join(" · ")
+        .slice(0, 1800);
 const resultSummary = (report: Report) =>
     [
         report.skill ? finding(report.skill.name) : "",
@@ -114,6 +126,7 @@ export class Conversations {
         const { practice, review } = this.#learning;
         if (skill === "anime_scene") return !!practice;
         if (skill === "image_source") return !!review?.discover && review.install;
+        if (skill === "change") return !!review?.propose;
         return !!review?.build;
     }
 
@@ -128,7 +141,8 @@ export class Conversations {
         goal?: SkillTask,
     ) {
         const { sessions } = this.#learning.catalog;
-        const s = sessions.create(ref, skill, skill === "program" && topic ? topic : titleFor(skill), skill === "program" ? goal : undefined);
+        const named = (skill === "program" || skill === "change") && topic;
+        const s = sessions.create(ref, skill, named ? topic : titleFor(skill), named ? goal : undefined);
         if (initial) sessions.add(s, "guide", initial);
         if (mode === "operator") sessions.focus(ref, s);
         return this.#run(s, mode, ref, signal, valid);
@@ -182,6 +196,10 @@ export class Conversations {
                     if (review.autoActivate && verified(report)) catalog.activateSkill(id);
                     return id;
                 };
+            } else if (session.skill === "change" && review?.propose) {
+                const report = await review.propose(sessionTask(session).task, signal, key);
+                summary = changeSummary(report);
+                save = () => catalog.storeChange(session, report);
             } else if (session.skill === "image_source" && review?.discover && review.install) {
                 const provider = await review.discover(signal, mode, key);
                 summary = `${provider.service} · ${provider.terms}`;

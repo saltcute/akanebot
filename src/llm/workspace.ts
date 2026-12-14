@@ -78,6 +78,18 @@ export async function startGateway() {
     };
 }
 
+/** The bot's source, unpacked into /work/repo for a change job. Only works once per workspace. */
+export async function uploadRepo(tar: Uint8Array) {
+    const response = await fetch("http://workspace:8080/upload", {
+        method: "POST",
+        redirect: "error",
+        headers: { "content-type": "application/x-tar" },
+        body: tar,
+    });
+    await response.body?.cancel();
+    if (response.status !== 204) throw new Error("Upload failed");
+}
+
 /** One file a program saved in /work/out, by its plain name. Missing, oversized or unusual files read as undefined. */
 export async function readOutFile(name: string, maxBytes: number) {
     const response = await fetch("http://workspace:8080/file", {

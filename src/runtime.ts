@@ -96,6 +96,7 @@ import {
 } from "./reply/prompt.ts";
 import { type ContextGroup, copiesExcerpt, RecentConversations } from "./reply/recent-context.ts";
 import { type Pacing, readingDelay, thinkingDelay, typingDelay } from "./reply/timing.ts";
+import { changeBranch, commitToBranch } from "./skills/apply.ts";
 import { type ActiveSkill, evaluate, type ProviderAction, type SkillAction } from "./skills/catalog.ts";
 import { Lessons } from "./skills/lessons.ts";
 import type { WorkerStatus } from "./skills/practice.ts";
@@ -119,6 +120,8 @@ export type ControlOptions = {
 export type RuntimeOptions = {
     learning?: SourceLearning;
     workerStatus?: () => Promise<WorkerStatus | null>;
+    /** The git checkout she runs from. A change the operator approves goes on a branch here, never into the checkout itself. */
+    repoDir?: string;
     clock: Clock;
     rng: Rng;
     trace: DecisionTrace;
@@ -344,6 +347,7 @@ export class Runtime {
     #persona: Persona;
     #state: ControlState;
     #people: People;
+    #committing = new Set<number>();
     #allowedChannels: ReadonlySet<string>;
     #shadowChannels: ReadonlySet<string>;
     #background = new Set<Promise<void>>();
@@ -873,6 +877,8 @@ export class Runtime {
             uploads: Boolean(review.upload),
             automatic: Boolean(review.discover),
             canApprove: review.install && Boolean(review.run),
+            canCommit: Boolean(this.#options.repoDir),
+            changes: catalog.changes(),
             autoActivate: Boolean(review.autoActivate),
             skills: catalog.skills(),
             providers: catalog.providers(),
@@ -892,6 +898,46 @@ export class Runtime {
         if (!accepted) return false;
         this.noteOperatorAction(`research_${action}`, { id: key.id, run: key.run });
         return true;
+    }
+
+    /**
+     * The operator's decision on a change she wrote to her own source. Committing puts it on a branch of its own for them to merge,
+     * and only one that passed in a clean copy can go. The checkout she runs from stays as it is.
+     */
+    async decideChange(id: number, revision: string, action: "commit" | "reject"): Promise<"done" | "unavailable" | "failed"> {
+        const learning = this.#options.learning;
+        const record = learning?.catalog.changeRecord(id);
+        if (!learning || !record || record.revision !== revision) return "unavailable";
+        if (action === "reject") {
+            if (!learning.catalog.decideChange(id, revision, "reject")) return "unavailable";
+            this.noteOperatorAction("change_reject", { id });
+            return "done";
+        }
+        const repo = this.#options.repoDir;
+        // One commit at a time per change, so a double click can't race two branches.
+        if (!repo || record.state !== "pending" || !record.verified || this.#committing.has(id)) return "unavailable";
+        this.#committing.add(id);
+        const branch = changeBranch(id);
+        try {
+            const title = record.title.replace(/\s+/g, " ").trim().slice(0, 100) || `Change ${id}`;
+            const body = [
+                record.summary,
+                record.risks && `Risks: ${record.risks}`,
+                record.tests && `Tests: ${record.tests}`,
+                `Written by Akane for an operator's request (change ${id}), and checked with pnpm check on a clean copy of ${record.base.slice(0, 12)}.`,
+            ]
+                .filter(Boolean)
+                .join("\n\n");
+            await commitToBranch({ repo, base: record.base, diff: record.diff, branch, title, body });
+        } catch {
+            this.#alert("change_commit_failed", { id });
+            return "failed";
+        } finally {
+            this.#committing.delete(id);
+        }
+        if (!learning.catalog.decideChange(id, revision, "commit", branch)) return "unavailable";
+        this.noteOperatorAction("change_commit", { id });
+        return "done";
     }
 
     /** Approving needs the skill to have passed its fresh-workspace run. Revoking stops it running, including any run in flight. */
@@ -2125,6 +2171,9 @@ export class Runtime {
             ...(search && !(search instanceof NoSearch) ? ["Searching the web for a short summary of a topic."] : []),
             ...(reading ? [reading] : []),
             ...(learning?.review?.run ? ["Posting a picture one of your learned programs brought back, when the operator asks."] : []),
+            ...(learning?.review?.propose
+                ? ["Writing a change to how you yourself work, for the operator to review and apply. It never takes effect on its own."]
+                : []),
             ...(learning?.catalog.activeSkills().map((skill) => `${skill.name}: ${skill.summary}`) ?? []),
         ];
     }

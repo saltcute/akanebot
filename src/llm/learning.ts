@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import type { Clock } from "../lib/clock.ts";
+import { type ChangeReport, changeDraftSchema, changeReportSchema, changeTaskSchema, checkDiff, verificationSchema } from "../skills/change.ts";
 import { validateDiscovery } from "../skills/provider.ts";
 import { type Correction, type Proposal, proposalSchema } from "../skills/recipe.ts";
 import {
@@ -27,6 +28,7 @@ const image = "akanebot-learning:1";
 const workspaceImage = "akanebot-workspace:1";
 const container = "akanebot-learning";
 const docker = promisify(execFile);
+const run = promisify(execFile);
 
 // Stage only locked dependencies and the fixed worker. No repo, config, login or live data in the build context.
 export function buildWorker() {
@@ -56,6 +58,7 @@ export function buildWorker() {
         copyFileSync(join(import.meta.dirname, "../skills/recipe.ts"), join(app, "skills/recipe.ts"));
         copyFileSync(join(import.meta.dirname, "../skills/research.ts"), join(app, "skills/research.ts"));
         copyFileSync(join(import.meta.dirname, "../skills/discovery.ts"), join(app, "skills/discovery.ts"));
+        copyFileSync(join(import.meta.dirname, "../skills/change.ts"), join(app, "skills/change.ts"));
         cpSync(new URL("../", sdk), join(app, "node_modules/@openai/codex-sdk"), {
             recursive: true,
             filter: (source) => !source.endsWith("/node_modules"),
@@ -71,7 +74,7 @@ RUN mkdir /account && chown node:node /account && chmod 700 /account
 RUN node -e 'require("node:fs").writeFileSync("/app/roots.pem",require("node:tls").rootCertificates.join("\\n")+"\\n")'
 USER node
 WORKDIR /tmp
-ENTRYPOINT ["timeout", "--kill-after=5s", "630s", "node", "/app/llm/learning-worker.ts"]
+ENTRYPOINT ["timeout", "--kill-after=5s", "2430s", "node", "/app/llm/learning-worker.ts"]
 `,
         );
         execFileSync("docker", ["build", "--network=none", "-t", image, root], { stdio: "inherit" });
@@ -80,17 +83,22 @@ ENTRYPOINT ["timeout", "--kill-after=5s", "630s", "node", "/app/llm/learning-wor
     }
 }
 
-type Task = "scene" | "improve" | "research" | "discover" | "sandbox" | "execute" | "check";
+type Task = "scene" | "improve" | "research" | "discover" | "sandbox" | "execute" | "check" | "change" | "verify-change";
+// Jobs that run without the ChatGPT login, in the executor's name.
+const uncredentialed = (action: string) => action === "execute" || action === "check" || action === "verify-change";
+/** How long each kind of job may take, waiting for nothing but itself. A change installs and checks the whole repo, more than once. */
+const DEADLINES: Partial<Record<Task, number>> = { change: 1_800_000, "verify-change": 900_000 };
+const DEFAULT_DEADLINE = 600_000;
 export function workerArgs(action: Task | "login" | "status" | "verify", networks: string[] = []) {
     return [
         "run",
         "--rm",
         "--init",
-        ...(action === "research" || action === "improve" || action === "execute" || action === "sandbox" ? ["--interactive"] : []),
+        ...(["research", "improve", "execute", "sandbox", "change", "verify-change"].includes(action) ? ["--interactive"] : []),
         ...networks,
         "--pull=never",
         "--name",
-        action === "execute" || action === "check" ? `${container}-executor` : container,
+        uncredentialed(action) ? `${container}-executor` : container,
         "--read-only",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
@@ -102,7 +110,7 @@ export function workerArgs(action: Task | "login" | "status" | "verify", network
         "--tmpfs=/home/node:rw,nosuid,nodev,size=64m,mode=0700,uid=1000,gid=1000",
         ...(action === "verify"
             ? ["--network=none"]
-            : action === "execute" || action === "check"
+            : uncredentialed(action)
               ? []
               : ["--mount=type=volume,src=akanebot-learning-account,dst=/account"]),
         image,
@@ -154,11 +162,42 @@ export async function executeSkill(clock: Clock, signal: AbortSignal, script: st
     return skillOutputSchema.parse(await runJob(clock, signal, "execute", JSON.stringify({ script, input: skillInput.parse(input) })));
 }
 
+/** The committed source the change is made against. Ignored files, so config, keys and data, are never in it. */
+export async function snapshotRepo(cwd = process.cwd()) {
+    const base = (await run("git", ["rev-parse", "HEAD"], { cwd })).stdout.trim();
+    const archive = await run("git", ["archive", "--format=tar", base], { cwd, encoding: "buffer", maxBuffer: 32 * 1024 * 1024 });
+    return { base, tar: archive.stdout };
+}
+
+/**
+ * Codex changes a copy of the bot's own source and the worker collects the diff. Then a fresh workspace applies it to a clean
+ * copy and runs pnpm check, which is the only test result that counts. Nothing is applied here.
+ */
+export async function proposeChange(clock: Clock, signal: AbortSignal, task: string, live?: LiveJob, cwd = process.cwd()): Promise<ChangeReport> {
+    const repo = await snapshotRepo(cwd);
+    const brief = JSON.stringify({ ...changeTaskSchema.parse({ task }), repo: repo.tar.toString("base64") });
+    const draft = changeDraftSchema.parse(await runJob(clock, signal, "change", brief, live));
+    let verification: ChangeReport["verification"] = null;
+    if (draft.decision === "ready" && checkDiff(draft.diff).ok) {
+        live?.event("testing", "Applying the change to a clean copy of the source and running pnpm check.");
+        verification = await verifyChange(clock, signal, repo.tar, draft.diff).catch(() => {
+            signal.throwIfAborted();
+            return { passed: false, output: "The clean-copy check could not run." };
+        });
+    }
+    return changeReportSchema.parse({ ...draft, base: repo.base, verification });
+}
+
+export async function verifyChange(clock: Clock, signal: AbortSignal, tar: Buffer, diff: string) {
+    return verificationSchema.parse(await runJob(clock, signal, "verify-change", JSON.stringify({ repo: tar.toString("base64"), diff })));
+}
+
 export async function discoverWorker(clock: Clock, signal: AbortSignal, live?: LiveJob) {
     return validateDiscovery(await runJob(clock, signal, "discover", undefined, live));
 }
 
-export function workspaceArgs(network: string) {
+/** `disk` gives /work a volume of its own instead of memory, for a change job's full install. It goes with the container. */
+export function workspaceArgs(network: string, disk = false) {
     return [
         "run",
         "--rm",
@@ -169,12 +208,12 @@ export function workspaceArgs(network: string) {
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--user=node",
-        "--memory=2g",
+        disk ? "--memory=3g" : "--memory=2g",
         "--cpus=2",
         "--pids-limit=256",
         "--shm-size=256m",
         "--tmpfs=/tmp:rw,nosuid,nodev,exec,size=256m,mode=1777",
-        "--tmpfs=/work:rw,nosuid,nodev,exec,size=1g,mode=0700,uid=1000,gid=1000",
+        disk ? "--mount=type=volume,dst=/work" : "--tmpfs=/work:rw,nosuid,nodev,exec,size=1g,mode=0700,uid=1000,gid=1000",
         `--network=name=${network},alias=workspace`,
         workspaceImage,
     ];
@@ -183,7 +222,7 @@ export function workspaceArgs(network: string) {
 let nextJob = 0;
 // Allocate fresh networks per job. The workspace has no route to the host or the Internet.
 // Only the trusted controller has an external interface. Never mount the Docker socket.
-async function withWorkspace<T>(signal: AbortSignal, offline: boolean, work: (networks: string[]) => Promise<T>) {
+async function withWorkspace<T>(signal: AbortSignal, offline: boolean, work: (networks: string[]) => Promise<T>, disk = false) {
     const name = `akanebot-job-${process.pid}-${++nextJob}`;
     const cleanup: string[][] = [];
     try {
@@ -203,8 +242,8 @@ async function withWorkspace<T>(signal: AbortSignal, offline: boolean, work: (ne
             networks.unshift(`--network=${name}-out`);
         }
         signal.throwIfAborted();
-        const sandbox = await docker("docker", workspaceArgs(name));
-        cleanup.push(["container", "rm", "--force", sandbox.stdout.trim()]);
+        const sandbox = await docker("docker", workspaceArgs(name, disk));
+        cleanup.push(["container", "rm", "--force", "--volumes", sandbox.stdout.trim()]);
         signal.throwIfAborted();
         return await work(networks);
     } finally {
@@ -224,66 +263,75 @@ export async function checkWorkspace(clock: Clock) {
 async function runJob(clock: Clock, signal: AbortSignal, action: Task, brief?: string, live?: LiveJob): Promise<unknown> {
     signal.throwIfAborted();
     const deadline = new AbortController();
-    const stop = clock.setTimer(600_000, () => deadline.abort());
+    const stop = clock.setTimer(DEADLINES[action] ?? DEFAULT_DEADLINE, () => deadline.abort());
     const combined = AbortSignal.any([signal, deadline.signal]);
     try {
-        return await withWorkspace(combined, action === "check", async (networks) => {
-            const args = workerArgs(action, networks);
-            if (live) {
-                if (!args.includes("--interactive")) args.splice(1, 0, "--interactive");
-                args.push("live");
-            }
-            // A skill's result can carry two pictures. Everything else is small.
-            const job = docker("docker", args, { signal: combined, maxBuffer: action === "execute" ? 16_000_000 : 256_000 });
-            if (live) {
-                const { stdin, stdout: stream } = job.child;
-                if (!stream || !stdin) throw new Error("Missing worker streams");
-                const lines = createInterface({ input: stream });
-                lines.on("line", (line) => {
-                    try {
-                        const packet = JSON.parse(line);
-                        if (Number.isSafeInteger(packet.accepted)) live.accepted(packet.accepted);
-                        if (packet.event) live.event(packet.event, packet.detail);
-                    } catch {
-                        deadline.abort();
-                    }
-                });
-                const instructions = live.pending();
-                const sent = new Set(instructions.map((item) => item.id));
-                stdin.on("error", () => {});
-                stdin.write(`${JSON.stringify({ brief: brief ?? "", context: live.context, instructions })}\n`);
-                let cancel = () => {};
-                const poll = () => {
-                    try {
-                        for (const item of live.pending())
-                            if (!sent.has(item.id)) {
-                                sent.add(item.id);
-                                stdin.write(`${JSON.stringify(item)}\n`);
-                            }
-                        cancel = clock.setTimer(350, poll);
-                    } catch {
-                        deadline.abort();
-                    }
-                };
-                poll();
-                try {
-                    const { stdout } = await job;
-                    combined.throwIfAborted();
-                    return JSON.parse(stdout.trimEnd().split("\n").at(-1) ?? "");
-                } finally {
-                    cancel();
-                    lines.close();
-                    stdin.end();
+        const disk = action === "change" || action === "verify-change";
+        return await withWorkspace(
+            combined,
+            action === "check",
+            async (networks) => {
+                const args = workerArgs(action, networks);
+                if (live) {
+                    if (!args.includes("--interactive")) args.splice(1, 0, "--interactive");
+                    args.push("live");
                 }
-            }
-            if (brief !== undefined) {
-                job.child.stdin?.on("error", () => deadline.abort());
-                job.child.stdin?.end(brief);
-            }
-            const { stdout } = await job;
-            combined.throwIfAborted();
-            return JSON.parse(stdout);
-        });
+                // A skill's result can carry two pictures. Everything else is small.
+                const job = docker("docker", args, {
+                    signal: combined,
+                    maxBuffer: action === "execute" ? 16_000_000 : action === "change" ? 8_000_000 : 256_000,
+                });
+                if (live) {
+                    const { stdin, stdout: stream } = job.child;
+                    if (!stream || !stdin) throw new Error("Missing worker streams");
+                    const lines = createInterface({ input: stream });
+                    lines.on("line", (line) => {
+                        try {
+                            const packet = JSON.parse(line);
+                            if (Number.isSafeInteger(packet.accepted)) live.accepted(packet.accepted);
+                            if (packet.event) live.event(packet.event, packet.detail);
+                        } catch {
+                            deadline.abort();
+                        }
+                    });
+                    const instructions = live.pending();
+                    const sent = new Set(instructions.map((item) => item.id));
+                    stdin.on("error", () => {});
+                    stdin.write(`${JSON.stringify({ brief: brief ?? "", context: live.context, instructions })}\n`);
+                    let cancel = () => {};
+                    const poll = () => {
+                        try {
+                            for (const item of live.pending())
+                                if (!sent.has(item.id)) {
+                                    sent.add(item.id);
+                                    stdin.write(`${JSON.stringify(item)}\n`);
+                                }
+                            cancel = clock.setTimer(350, poll);
+                        } catch {
+                            deadline.abort();
+                        }
+                    };
+                    poll();
+                    try {
+                        const { stdout } = await job;
+                        combined.throwIfAborted();
+                        return JSON.parse(stdout.trimEnd().split("\n").at(-1) ?? "");
+                    } finally {
+                        cancel();
+                        lines.close();
+                        stdin.end();
+                    }
+                }
+                if (brief !== undefined) {
+                    job.child.stdin?.on("error", () => deadline.abort());
+                    job.child.stdin?.end(brief);
+                }
+                const { stdout } = await job;
+                combined.throwIfAborted();
+                return JSON.parse(stdout);
+            },
+            disk,
+        );
     } catch {
         if (combined.aborted) throw new Error("Learning job cancelled or timed out.");
         throw new Error("Learning failed. Check the workspace with pnpm learn verify and the login with pnpm learn status.");

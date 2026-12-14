@@ -134,8 +134,14 @@ function Worker({ refreshId }: { refreshId: number }) {
     }, [poll, refreshId]);
 
     const status = worker && worker !== "error" && worker.state === "online" ? worker.status : null;
-    const jobName = (kind: "discovery" | "training" | "research" | "skill") =>
-        ({ discovery: "Provider discovery", training: "Scene training", research: "Learning a skill", skill: "Running a skill" })[kind];
+    const jobName = (kind: "discovery" | "training" | "research" | "skill" | "change") =>
+        ({
+            discovery: "Provider discovery",
+            training: "Scene training",
+            research: "Learning a skill",
+            skill: "Running a skill",
+            change: "Writing a change to herself",
+        })[kind];
     return (
         <section class="card card-border bg-base-100" aria-label="Learning worker">
             <div class="card-body gap-3">
@@ -228,6 +234,140 @@ function RecentLearning({ refreshId }: { refreshId: number }) {
 }
 
 type Skill = Review["skills"][number];
+type Change = Review["changes"][number];
+
+/** A diff shown as text, a line at a time, coloured by what it does. Nothing in it is ever treated as markup. */
+function Diff({ diff }: { diff: string }) {
+    const lines = diff.split("\n");
+    return (
+        <pre class="overflow-auto max-h-[32rem] min-w-0 bg-base-200 rounded p-3 text-xs leading-5">
+            {lines.map((line, index) => {
+                const tone = line.startsWith("diff --git")
+                    ? "font-bold"
+                    : line.startsWith("+") && !line.startsWith("+++")
+                      ? "text-success"
+                      : line.startsWith("-") && !line.startsWith("---")
+                        ? "text-error"
+                        : line.startsWith("@@")
+                          ? "text-info"
+                          : "";
+                return (
+                    <div key={index} class={tone}>
+                        {line || " "}
+                    </div>
+                );
+            })}
+        </pre>
+    );
+}
+
+function ChangeCard({ item, review, refresh }: { item: Change; review: Review; refresh: () => Promise<void> }) {
+    const { id, revision, state } = item;
+    const [busy, setBusy] = useState(false);
+    const decide = async (action: "commit" | "reject") => {
+        const title = action === "commit" ? "Commit to a branch" : "Reject change";
+        const message =
+            action === "commit"
+                ? `Apply this diff to ${item.base.slice(0, 12)} and commit it to akane/change-${id} in the bot's repository. Your checkout stays as it is. Read the whole diff first: once merged and restarted, it runs with access to the bot's tokens, chat logs and memories.`
+                : "This change stays unused.";
+        if (!(await confirm({ title: `${title}?`, action: title, message, danger: action === "commit" }))) return;
+        setBusy(true);
+        await act(() => api("/learning/changes", { method: "POST", body: { id, revision, action } }), "Change updated");
+        await act(refresh);
+        setBusy(false);
+    };
+    const tone = state === "committed" ? "ok" : state === "pending" ? "accent" : "";
+    const check = item.verification;
+    return (
+        <article class="card card-border bg-base-100">
+            <div class="card-body gap-3 min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                    <h3 class="card-title break-words">
+                        <bdi>{item.title || "Untitled change"}</bdi>
+                    </h3>
+                    <Pill tone={tone}>{state}</Pill>
+                    <span class="text-xs text-base-content/60">
+                        Change #{id} · research #{item.session} · <Time at={item.created} />
+                    </span>
+                </div>
+                {item.decision === "blocked" && (
+                    <p class="alert alert-warning break-words">
+                        <bdi>{item.blocker || "Blocked without a reason."}</bdi>
+                    </p>
+                )}
+                {item.refused && <p class="alert alert-error">This diff can't be applied: {item.refused.replaceAll("_", " ")}.</p>}
+                <p class="whitespace-pre-wrap break-words">
+                    <bdi>{item.summary}</bdi>
+                </p>
+                <Facts
+                    rows={[
+                        ["Written against", <code>{item.base.slice(0, 12)}</code>],
+                        [
+                            "Files",
+                            item.files.length ? (
+                                <div class="break-all">
+                                    {item.files.map((file) => (
+                                        <div key={file}>{file}</div>
+                                    ))}
+                                </div>
+                            ) : (
+                                "None"
+                            ),
+                        ],
+                        ["Clean-copy check", check ? (check.passed ? "pnpm check passed" : "pnpm check failed") : "Not run"],
+                        !!item.risks && ["Risks", <bdi class="whitespace-pre-wrap">{item.risks}</bdi>],
+                        !!item.tests && ["Tests", <bdi>{item.tests}</bdi>],
+                        !!item.branch && ["Branch", <code>{item.branch}</code>],
+                    ]}
+                />
+                {item.flags.length > 0 && (
+                    <div class="alert alert-warning grid gap-1">
+                        <strong>Look closely: this touches</strong>
+                        {item.flags.map((flag) => (
+                            <div key={`${flag.file}-${flag.reason}`} class="break-all">
+                                <code>{flag.file}</code> · {flag.reason}
+                            </div>
+                        ))}
+                    </div>
+                )}
+                {check && (
+                    <details>
+                        <summary class="cursor-pointer text-sm">Output of the clean-copy check</summary>
+                        <pre class="whitespace-pre-wrap break-words text-xs mt-2 max-h-72 overflow-auto">{check.output}</pre>
+                    </details>
+                )}
+                {item.diff && (
+                    <details open={state === "pending"}>
+                        <summary class="cursor-pointer text-sm">Diff</summary>
+                        <Diff diff={item.diff} />
+                    </details>
+                )}
+                {item.branch && (
+                    <p class="text-sm">
+                        Review and merge it yourself, for example with <code>git merge {item.branch}</code>, then restart the bot.
+                    </p>
+                )}
+                <div class="flex flex-wrap gap-2">
+                    {state === "pending" && (
+                        <button
+                            type="button"
+                            class="btn btn-primary btn-sm"
+                            disabled={busy || !review.canCommit || !item.verified}
+                            onClick={() => decide("commit")}
+                        >
+                            Commit to a branch
+                        </button>
+                    )}
+                    {(state === "pending" || state === "draft") && (
+                        <button type="button" class="btn btn-ghost btn-sm" disabled={busy} onClick={() => decide("reject")}>
+                            Reject
+                        </button>
+                    )}
+                </div>
+            </div>
+        </article>
+    );
+}
 
 function SkillCard({ item, review, refresh }: { item: Skill; review: Review; refresh: () => Promise<void> }) {
     const { id, revision, state, skill, checks } = item;
@@ -397,6 +537,15 @@ function View() {
                         {review.skills.length === 0 && <p>No skills yet. Ask Akane in chat to do something she can't do yet.</p>}
                         {review.skills.map((item) => (
                             <SkillCard key={item.id} item={item} review={review} refresh={refresh} />
+                        ))}
+                        <h2 class="text-lg font-semibold">Proposed changes</h2>
+                        <p class="text-sm">
+                            Changes Akane wrote to her own code when an operator asked for something only that would allow. Each passed or failed{" "}
+                            <code>pnpm check</code> on a clean copy. Nothing is applied until you commit it to a branch and merge it yourself.
+                        </p>
+                        {review.changes.length === 0 && <p>No proposed changes yet.</p>}
+                        {review.changes.map((item) => (
+                            <ChangeCard key={item.id} item={item} review={review} refresh={refresh} />
                         ))}
                         <h2 class="text-lg font-semibold">Image source tools</h2>
                         <p>

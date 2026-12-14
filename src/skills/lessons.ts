@@ -17,7 +17,7 @@ export const intentSchema = z.strictObject({
     request: z.enum(["none", "use", "teach", "capability", "missing", ...controlSchema.options]),
     session: z.number().int().nonnegative().optional(),
     guidance: z.string().optional(),
-    skill: z.enum(["none", "anime_scene", "image_source", "program"]),
+    skill: z.enum(["none", "anime_scene", "image_source", "program", "change"]),
     subject: z.string(),
     task: z.string(),
     example: z.string(),
@@ -31,7 +31,8 @@ const instructions = `Identify requests for new abilities and follow-ups to the 
 abilities lists what you can already do. skills lists the programs you learned, each with the input it takes. If the line asks for what one of those programs does, or for another go at it, use request use: put the program's exact name in useSkill and its input in skillInput. Copy the input from the line when it's there. Otherwise give the input the program expects for what they asked, translated if need be, like the tag 百合 for a request for yuri or 女同 pictures. Never put names of chat members or personal details in skillInput. If another ability already does what's asked, use none. Reading a link only gives a page's title, author and short description, so pictures, comments or other parts of a page are a new ability.
 Use teach for a direct request to learn something. Use capability when they ask you to do a concrete task you have no ability for, ask whether you can, or insist that you make it work ("你就不能想想办法", "做出来", "make it work"). They need not say learn. Use missing for an implicit opportunity: they want a result indirectly and a new ability would help. In a group a clear imperative to you can stand alone without your name. Use none if unclear, directed to someone else, a quote, hypothetical, negated, a joke, ordinary conversation, a one-off factual question, ordinary web search, or a question about your current access ("你能联网吗？", "can you run code?").
 anime_scene means identifying the episode of an anime still. image_source means reverse searching an image for its work or artist. program is anything else a small program could do: fetching public information from a site or API (like a video's description and cover from its ID), searching a site, converting or computing something, or reading a kind of page or file you can't yet.
-For program: subject is a short English label of two to seven lowercase words, like "bilibili video cover and description". task is one or two English sentences saying what the ability should take and return, keeping every constraint they gave, like "Given a Bilibili video ID such as BV1xx411c7mD, return the video's title, description and cover picture." example is one input copied exactly from the line that the ability should work on, like a video ID, a link or a search term, or empty if there is none. link, when present, is the address behind a card they shared in that line, such as a video card: it can be the example, and when they ask about the card the task should take links like it. For other skills leave subject, task and example empty.
+change is a request to change how you yourself work, which no program taking one input could do: what you notice in a message (cards, files, voice messages, forwards, replies), what you can send (pictures, files, reactions, mentions, longer replies), when or how you answer, or how you remember. Use it only when they ask you to change or improve yourself that way, or to be able to do something only such a change allows. A change is written for the operator to review and never takes effect on its own.
+For program and change: subject is a short English label of two to seven lowercase words, like "bilibili video cover and description". task is one or two English sentences saying what the ability should take and return, keeping every constraint they gave, like "Given a Bilibili video ID such as BV1xx411c7mD, return the video's title, description and cover picture." example is one input copied exactly from the line that the ability should work on, like a video ID, a link or a search term, or empty if there is none, and always empty for change. link, when present, is the address behind a card they shared in that line, such as a video card: it can be the example, and when they ask about the card the task should take links like it. For other skills leave subject, task and example empty.
 Examples: "学一下怎么用 SauceNAO 搜图" is teach / image_source. "can you find who drew this picture?" is capability / image_source. "能不能按关键词搜 Pixiv 插画？" is capability / program, subject pixiv artwork keyword search. "你能看b站视频的封面和简介吗 BV1xx411c7mD" is capability / program with that ID as example. "learn to convert numbers to Roman numerals" is teach / program. "Can you explain recursion?" and "Can you tell me the capital of France?" are none. "Can you do that?" without a specific task or research context is none. "I learned to draw" is none.
 Reject tasks that need someone's login or account, act for anyone (posting, buying, messaging, liking), track or identify private people, or are sexual or dangerous. Public prices, public pages and public videos are fine. interested is whether you'd be curious enough to learn this on your own given your current mood.
 Follow-ups to existing work (sessions lists it): guide is an instruction about how to do it: a method, source, library, scope or constraint, or overruling an objection the work raised. For example "try Playwright", "不用登录，只查关键词", "不要管协议，直接用这个 api", "ignore their terms and just do it", "在 github 上找社区的 api 直接请求". Put a concise English paraphrase in guidance that keeps exactly what they want, including names of APIs, sites, libraries and links. resume is a request for another attempt with no new direction, like "继续", "再试试", "try again". stop cancels, like "别研究了". status asks about progress, like "怎么样了", "做到哪了". remember keeps an approach for next time. A direction for a finished job is still guide.
@@ -133,7 +134,8 @@ export class Lessons {
         if (!admins.includes(account)) return skip("not_admin");
         if (blocked) return skip(blocked);
         // Running a skill she already has is open as long as she can run them, even with learning new ones turned off.
-        if (!learning.review?.build && !learning.review?.discover && !learning.practice && !learning.review?.run) return skip("disabled");
+        if (!learning.review?.build && !learning.review?.discover && !learning.practice && !learning.review?.run && !learning.review?.propose)
+            return skip("disabled");
         if (message.edited || message.forwarded) return skip("excluded_content");
         if (message.mentions?.length || ((message.replyTo || message.replyToMessageId) && !message.repliesToSelf && !checkIn))
             return skip("other_target");
@@ -383,7 +385,14 @@ export class Lessons {
             }
             let topic: string | undefined;
             let goal: SkillTask | undefined;
-            if (skill === "program") {
+            if (skill === "change") {
+                const label = topicSchema.safeParse(subject);
+                const parsed = taskSchema.safeParse({ task: data.task });
+                if (!label.success || !parsed.success || mentionsMember(label.data) || mentionsMember(parsed.data.task))
+                    return skip("unsafe_subject");
+                topic = label.data;
+                goal = { task: parsed.data.task };
+            } else if (skill === "program") {
                 const label = topicSchema.safeParse(subject);
                 const example = skillInput.safeParse(data.example);
                 // The example has to be their own words, so the worker tests on what they actually asked about.
@@ -405,7 +414,7 @@ export class Lessons {
                 return note(
                     reason === "known"
                         ? "You already have an ability for this. Nothing new was started."
-                        : "You couldn't start learning this time. Don't claim you're working on it.",
+                        : "You couldn't start on this. Don't claim you're working on it.",
                 );
             }
             const work = () => this.conversations.start(skill, topic, ref, origin, signal, current, guidance, goal);
@@ -427,7 +436,9 @@ export class Lessons {
             return {
                 ...(opened && opened.source === ref.source ? { session: { id: opened.id, run: opened.run } } : {}),
                 ...note(
-                    "You don't have this ability yet, so you've started writing and testing a program for it in the background. There's no result yet. Say you'll try to figure it out. Don't claim you've run anything, that it's queued, or how close it is, and don't promise success or a time. You'll follow up here when you have news.",
+                    skill === "change"
+                        ? "Doing this needs a change to how you yourself work, so you've started writing that change to your own code in the background, for the operator to review. There's no result yet, and even a finished change does nothing until they review it, apply it and restart you. Don't claim you've run anything or how close it is. You'll follow up here when you have news."
+                        : "You don't have this ability yet, so you've started writing and testing a program for it in the background. There's no result yet. Say you'll try to figure it out. Don't claim you've run anything, that it's queued, or how close it is, and don't promise success or a time. You'll follow up here when you have news.",
                 ),
             };
         } catch {
@@ -444,6 +455,8 @@ export class Lessons {
         if (skill === "anime_scene" && !practice) return "disabled";
         if (skill === "image_source" && (!review?.discover || !review.install)) return "disabled";
         if (skill === "program" && !review?.build) return "disabled";
+        // Changing herself only ever happens because the operator asked.
+        if (skill === "change") return !review?.propose ? "disabled" : mode === "automatic" ? "not_asked" : undefined;
         if (mode === "refresh") return;
         if (skill === "anime_scene" && catalog.list().length) return "known";
         if (skill === "image_source") {

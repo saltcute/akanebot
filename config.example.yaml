@@ -14,6 +14,7 @@
 #     createSkills: automatic
 #     installTools: approval     # automatic puts a skill she wrote in use once it passes its tests, without the console
 #     externalUploads: approval
+#     selfChanges: approval      # she may write changes to her own code, which you commit to a branch in the Learning tab and merge yourself
 
 persona: personas/akane.md
 

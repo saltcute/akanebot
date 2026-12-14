@@ -2,6 +2,7 @@ import sharp from "sharp";
 import { z } from "zod";
 import type { InlineImage } from "../images/shrink.ts";
 import type { Catalog } from "./catalog.ts";
+import type { ChangeReport } from "./change.ts";
 import type { Discovery } from "./discovery.ts";
 import type { JobOrigin } from "./practice.ts";
 import type { Upload } from "./provider.ts";
@@ -19,6 +20,8 @@ export type SourceLearning = {
         install: boolean;
         /** Puts a skill in use as soon as it passes its fresh-workspace run, without waiting for the console. */
         autoActivate?: boolean;
+        /** Has the worker write a change to her own source, checked in a clean copy, for the operator to review. */
+        propose?: (task: string, signal: AbortSignal, session?: SessionKey) => Promise<ChangeReport>;
         /** Runs an active skill on one input in a fresh workspace. */
         run?: (id: number, input: string, signal: AbortSignal) => Promise<SkillOutput>;
         upload?: Upload;

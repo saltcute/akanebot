@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { CliAdapter } from "../src/adapters/cli.ts";
@@ -79,6 +83,7 @@ type Setup = {
     pictureMaxEdge?: number;
     replyIsBlind?: boolean;
     links?: LinkOpener;
+    repoDir?: string;
     captureReplies?: boolean;
     maxShare?: number;
 };
@@ -202,6 +207,7 @@ async function setup(options: Setup) {
         ...(options.pictureMaxEdge === undefined ? {} : { pictureMaxEdge: options.pictureMaxEdge }),
         ...(options.links ? { links: options.links } : {}),
         ...(options.captureReplies ? { captureReplies: true } : {}),
+        ...(options.repoDir ? { repoDir: options.repoDir } : {}),
     });
     await runtime.start();
     const settle = async (ms = 1000) => {
@@ -594,6 +600,115 @@ describe("Runtime", () => {
             const update = reply.calls.find((call) => call.schema === updateSchema);
             expect(JSON.parse(update?.volatile ?? "{}").stage).toBe("review");
             catalog.close();
+        });
+    });
+    describe("changes to herself", () => {
+        function repository() {
+            const run = (cwd: string, ...args: string[]) =>
+                execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@localhost", "-c", "init.defaultBranch=main", ...args], {
+                    cwd,
+                    encoding: "utf8",
+                });
+            const dir = mkdtempSync(join(tmpdir(), "akane-runtime-repo-"));
+            run(dir, "init", "-q");
+            writeFileSync(join(dir, "hello.ts"), "export const hello = 1;\n");
+            run(dir, "add", "-A");
+            run(dir, "commit", "-qm", "base");
+            const base = run(dir, "rev-parse", "HEAD").trim();
+            writeFileSync(join(dir, "hello.ts"), "export const hello = 2;\n");
+            const diff = run(dir, "diff", "--no-color", "HEAD");
+            run(dir, "checkout", "-q", "--", "hello.ts");
+            return { dir, base, diff, run };
+        }
+        it("writes a change for the operator's review, says so, and commits it to a branch only when they decide", async () => {
+            const { dir, base, diff, run } = repository();
+            const catalog = new Catalog(":memory:", new ManualClock());
+            const tasks: string[] = [];
+            const review: NonNullable<SourceLearning["review"]> = {
+                install: true,
+                propose: async (task) => {
+                    tasks.push(task);
+                    return {
+                        decision: "ready",
+                        title: "Say hello twice",
+                        summary: "Changes hello.",
+                        risks: "",
+                        tests: "",
+                        evidence: "",
+                        blocker: "",
+                        diff,
+                        base,
+                        verification: { passed: true, output: "ok" },
+                    };
+                },
+            };
+            const { adapter, settle, runtime, reply, trace } = await setup({
+                learning: { operators: ["cli:admin"], catalog, review },
+                repoDir: dir,
+                intent: () =>
+                    JSON.stringify({
+                        request: "capability",
+                        skill: "change",
+                        subject: "post skill pictures",
+                        task: "Let her post pictures her skills bring back.",
+                        example: "BV1xx411c7mD",
+                        interested: false,
+                    }),
+                update: (req) => JSON.stringify({ message: `写好了 ${JSON.parse(req.volatile).findings.title}` }),
+            });
+            const id = adapter.say("admin", "@akane 你能不能改一下自己，让你能把技能拿到的图发出来");
+            await settle();
+            expect(tasks).toEqual(["Let her post pictures her skills bring back."]);
+            const answer = reply.calls.find((call) => call.schema !== intentSchema && call.schema !== updateSchema);
+            expect(answer?.volatile).toContain("writing that change to your own code");
+            const update = reply.calls.find((call) => call.schema === updateSchema);
+            expect(JSON.parse(update?.volatile ?? "{}").stage).toBe("proposed");
+            expect(adapter.sent.at(-1)).toMatchObject({ replyToMessageId: id, text: "写好了 Say hello twice" });
+            const change = runtime.learningReview()?.changes[0];
+            expect(change).toMatchObject({ state: "pending", verified: true, files: ["hello.ts"] });
+            expect(run(dir, "branch", "--list", "akane/*")).toBe("");
+            expect(await runtime.decideChange(change?.id ?? 0, "0".repeat(64), "commit")).toBe("unavailable");
+            expect(await runtime.decideChange(change?.id ?? 0, change?.revision ?? "", "commit")).toBe("done");
+            expect(run(dir, "show", `akane/change-${change?.id}:hello.ts`)).toBe("export const hello = 2;\n");
+            expect(run(dir, "rev-parse", "HEAD").trim()).toBe(base);
+            expect(runtime.learningReview()?.changes[0]).toMatchObject({ state: "committed", branch: `akane/change-${change?.id}` });
+            expect(trace.ofKind("control.web").map((event) => event.detail)).toEqual([{ action: "change_commit", id: change?.id }]);
+            catalog.close();
+            rmSync(dir, { recursive: true, force: true });
+        });
+        it("never writes a change because she felt like it, and only when it's switched on", async () => {
+            for (const enabled of [true, false]) {
+                const catalog = new Catalog(":memory:", new ManualClock());
+                const tasks: string[] = [];
+                const review: NonNullable<SourceLearning["review"]> = {
+                    install: true,
+                    ...(enabled
+                        ? {
+                              propose: async (task: string) => {
+                                  tasks.push(task);
+                                  throw new Error("unused");
+                              },
+                          }
+                        : {}),
+                };
+                const { adapter, settle, trace } = await setup({
+                    learning: { operators: ["cli:admin"], catalog, review },
+                    intent: () =>
+                        JSON.stringify({
+                            request: "missing",
+                            skill: "change",
+                            subject: "longer replies",
+                            task: "Let her write longer replies.",
+                            example: "",
+                            interested: true,
+                        }),
+                });
+                adapter.say("admin", "@akane 你说话怎么这么短");
+                await settle();
+                expect(tasks).toEqual([]);
+                expect(trace.ofKind("learning.skipped").at(-1)?.detail?.reason).toBe(enabled ? "not_asked" : "disabled");
+                catalog.close();
+            }
         });
     });
     describe("natural language learning", () => {

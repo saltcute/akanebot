@@ -21,9 +21,10 @@ import { loadPersona } from "./persona/loader.ts";
 import { watchPersona } from "./persona/watch.ts";
 import { Runtime } from "./runtime.ts";
 import { Catalog, SKILL_PATH } from "./skills/catalog.ts";
-import { discover, learnSkill, practice, runSkill, workerStatus } from "./skills/practice.ts";
+import { discover, learnSkill, practice, requestChange, runSkill, workerStatus } from "./skills/practice.ts";
 import { createUpload } from "./skills/provider.ts";
 import { traceMoe } from "./skills/scene.ts";
+import type { SessionKey } from "./skills/sessions.ts";
 import { createConfigView } from "./web/config-view.ts";
 import { startWebConsole } from "./web/start.ts";
 
@@ -93,6 +94,7 @@ const catalog = settings && (!("enabled" in settings) || settings.enabled) ? new
 const permissions = settings && "permissions" in settings ? settings.permissions : undefined;
 if (permissions) catalog?.enableProviderReview();
 const runtime = new Runtime({
+    repoDir: process.cwd(),
     workerStatus: () => workerStatus(clock),
     ...(catalog && settings
         ? {
@@ -113,6 +115,12 @@ const runtime = new Runtime({
                                     ? {
                                           discover: (signal, origin, session) => discover(signal, undefined, origin, session),
                                           build: (task, signal, origin, session) => learnSkill(task, signal, undefined, origin, session),
+                                          ...(permissions.selfChanges === "approval"
+                                              ? {
+                                                    propose: (task: string, signal: AbortSignal, session?: SessionKey) =>
+                                                        requestChange(task, signal, undefined, session),
+                                                }
+                                              : {}),
                                       }
                                     : {}),
                                 ...(permissions.externalUploads === "approval"

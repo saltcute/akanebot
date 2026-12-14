@@ -10,7 +10,8 @@ import type { Origin, Session, SessionKey } from "./sessions.ts";
 
 // learned: the skill is in use. review: it works and waits for approval. blocked: no acceptable method without the operator's help.
 // unverified: it didn't pass its fresh-workspace run.
-type Result = "recipe" | "provider" | "alternative" | "key" | "activate" | "learned" | "review" | "blocked" | "unverified";
+// proposed: a change to her own source that passed in a clean copy and waits for the operator's review.
+type Result = "recipe" | "provider" | "alternative" | "key" | "activate" | "learned" | "review" | "blocked" | "unverified" | "proposed";
 type Stage = Checkpoint | "testing" | Result;
 export type ResearchUpdate = SessionKey & {
     target: Origin;
@@ -48,6 +49,7 @@ export async function composeUpdate(
 Write one short chat reply in the language of the operator's request, about the ability they asked you to learn. You can't see more than the supplied findings.
 - learned: you wrote and tested a program for it and it's in use now. If result is supplied, you just used it on their request: answer what they asked from the result, naturally, and mention you figured it out. Describe pictures only from their captions.
 - review: it works, but the operator still has to approve it in the Learning tab before you can use it. Say what it does and what the test showed.
+- proposed: you wrote a change to how you yourself work, and it passed its checks on a clean copy of your code. It does nothing until the operator reviews it in the Learning tab, commits it, merges it and restarts you. Say briefly what it changes.
 - blocked or unverified: say plainly that it doesn't work yet, what was tried and what you need from them.
 - method_found, prototype_ready, testing: a short progress note. need_scope, need_example, need_approach: explain what was tried and ask the specific question.
 Lead with the concrete result. Distinguish what was tested from what wasn't. Never claim anything the findings don't support.
@@ -98,6 +100,24 @@ function finalNotice(catalog: Catalog, session: Session, id: number): Notice | u
         return {
             stage,
             facts: { topic: session.topic, service: finding(item.service), terms: finding(item.terms), state: item.state, configured: item.ready },
+        };
+    }
+    if (session.skill === "change") {
+        const change = catalog.changeRecord(id);
+        if (!change || change.session !== session.id) return;
+        const stage: Result = change.state === "pending" ? "proposed" : change.decision === "blocked" ? "blocked" : "unverified";
+        return {
+            stage,
+            revision: change.revision,
+            facts: {
+                topic: session.topic,
+                title: finding(change.title),
+                summary: finding(change.summary, 1200),
+                risks: finding(change.risks, 600),
+                blocker: finding(change.blocker, 600),
+                files: change.files.length,
+                cleanCopyCheck: change.verification ? (change.verification.passed ? "passed" : "failed") : "not run",
+            },
         };
     }
     const skill = catalog.skillRecord(id);

@@ -349,6 +349,22 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
         },
         {
             method: "POST",
+            path: /^\/api\/learning\/changes$/,
+            handle: async ({ body }) => {
+                const { id, revision, action } = z
+                    .strictObject({
+                        id: z.number().int().positive(),
+                        revision: z.string().regex(/^[a-f0-9]{64}$/),
+                        action: z.enum(["commit", "reject"]),
+                    })
+                    .parse(body);
+                const result = await runtime.decideChange(id, revision, action);
+                if (result === "unavailable") throw new HttpError(409, "Change changed or unavailable. Refresh the Learning tab.");
+                if (result === "failed") throw new HttpError(500, "Git couldn't apply the change on a new branch. Check the bot's log.");
+            },
+        },
+        {
+            method: "POST",
             path: /^\/api\/learning$/,
             handle: ({ body }) => {
                 const { id, action } = z

@@ -32,6 +32,21 @@ function sessionLine(s: Session, learning: SourceLearning) {
         const step = s.entries.findLast((e) => e.run === s.run && (e.kind === "testing" || checkpoints.some((c) => c === e.kind)));
         return `${s.topic}: ${s.state === "queued" ? "waiting for the sandbox" : "in progress"}${step ? `, latest step ${step.kind}` : ", nothing to report yet"}`;
     }
+    if (s.state === "completed" && s.skill === "change") {
+        const change = learning.catalog.latestChange(s.id);
+        const outcome = !change
+            ? "finished"
+            : change.state === "pending"
+              ? "a change to how you work, written and checked, waiting for the operator's review. It does nothing until they apply it and restart you"
+              : change.state === "committed"
+                ? "a change the operator committed for themselves to merge. It works once they merge it and restart you"
+                : change.state === "rejected"
+                  ? "a change the operator turned down"
+                  : change.decision === "blocked"
+                    ? "a change that's blocked and needs the operator's help"
+                    : "a change that didn't pass its checks";
+        return `${s.topic}: ${outcome}`;
+    }
     if (s.state !== "completed" || s.skill !== "program") return `${s.topic}: ${s.state}`;
     const skill = learning.catalog.latestSkill(s.id);
     const outcome = !skill
@@ -75,6 +90,10 @@ export async function capabilities(access: Access) {
             else if (worker.current || worker.queued) state.push("Your sandbox is busy with other work, so something new would wait its turn.");
             else state.push("Your sandbox is up.");
         }
+        if (review?.propose)
+            state.push(
+                "For something only a change to how you yourself work would allow, you can write that change to your own code for the operator to review. It never takes effect until they apply it and restart you.",
+            );
         const skills = review?.run && worker !== null ? catalog.activeSkills() : [];
         if (skills.length) {
             blocks.push(`<learned_abilities>\n${skills.map((s) => `- ${s.name}: ${s.summary}`).join("\n")}\n</learned_abilities>`);

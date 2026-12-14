@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Clock } from "../lib/clock.ts";
+import { type ChangeReport, changeReportSchema, checkDiff, verifiedChange } from "./change.ts";
 import type { Discovery } from "./discovery.ts";
 import { credentialName, validateDiscovery } from "./provider.ts";
 import { type Correction, cropFor, type Proposal, proposalSchema, type Recipe, selectScene } from "./recipe.ts";
@@ -38,6 +39,11 @@ export type SkillAction = "approve" | "reject" | "revoke";
  */
 export type SkillState = "draft" | "pending" | "active" | "rejected" | "revoked" | "superseded";
 export type ActiveSkill = Pick<SkillSpec, "name" | "summary" | "whenToUse" | "input"> & { id: number };
+/**
+ * pending: passed in a clean copy, waiting for the operator. draft: blocked, unsafe or failing. committed: the operator put it on a
+ * branch for themselves to merge. rejected: the operator turned it down.
+ */
+export type ChangeState = "pending" | "draft" | "committed" | "rejected";
 export type Provider = Discovery & {
     id: number;
     state: "pending" | "installed" | "active" | "dismissed" | "unsupported";
@@ -68,6 +74,11 @@ export class Catalog {
                 state TEXT NOT NULL, source TEXT NOT NULL, requester TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS skillSession ON skills(session);
+            CREATE TABLE IF NOT EXISTS changes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, session INTEGER NOT NULL, created INTEGER NOT NULL, report TEXT NOT NULL,
+                state TEXT NOT NULL, branch TEXT, source TEXT NOT NULL, requester TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS changeSession ON changes(session);
             CREATE UNIQUE INDEX IF NOT EXISTS oneActiveSkill ON skills(session) WHERE state='active';
             CREATE TABLE IF NOT EXISTS providers (
                 id INTEGER PRIMARY KEY, proposal TEXT UNIQUE NOT NULL, state TEXT NOT NULL
@@ -185,13 +196,85 @@ export class Catalog {
         }
     }
 
+    /** Saves a proposed change to her source. One that passed in a clean copy waits for the operator, anything else stays a draft. */
+    storeChange(session: Pick<Session, "id" | "source" | "owner">, report: ChangeReport) {
+        const parsed = changeReportSchema.parse(report);
+        const state: ChangeState = verifiedChange(parsed) ? "pending" : "draft";
+        const result = this.#db
+            .prepare("INSERT INTO changes(session,created,report,state,source,requester) VALUES(?,?,?,?,?,?)")
+            .run(session.id, this.#clock.now(), JSON.stringify(parsed), state, session.source, session.owner);
+        return Number(result.lastInsertRowid);
+    }
+
+    #changeView(row: Record<string, unknown>) {
+        const report = changeReportSchema.parse(JSON.parse(String(row.report)));
+        const created = Number(row.created);
+        const check = checkDiff(report.diff);
+        return {
+            id: Number(row.id),
+            session: Number(row.session),
+            created,
+            state: String(row.state) as ChangeState,
+            branch: row.branch == null ? null : String(row.branch),
+            verified: verifiedChange(report),
+            files: check.files,
+            flags: check.ok ? check.flags : [],
+            refused: check.ok ? null : check.reason,
+            revision: reference(String(row.id), String(created), String(row.report), String(row.state), String(row.branch)),
+            ...report,
+        };
+    }
+
+    changeRecord(id: number) {
+        const row = this.#db.prepare("SELECT * FROM changes WHERE id=?").get(id);
+        return row && this.#changeView(row);
+    }
+
+    latestChange(session: number) {
+        const row = this.#db.prepare("SELECT * FROM changes WHERE session=? ORDER BY id DESC LIMIT 1").get(session);
+        return row && this.#changeView(row);
+    }
+
+    changes() {
+        return this.#db
+            .prepare("SELECT * FROM changes ORDER BY id DESC LIMIT 20")
+            .all()
+            .map((row) => this.#changeView(row));
+    }
+
+    /** Records the operator's decision. Committing needs the change to have passed in a clean copy and the branch it went to. */
+    decideChange(id: number, revision: string, action: "commit" | "reject", branch?: string) {
+        this.#db.exec("BEGIN IMMEDIATE");
+        try {
+            const view = this.changeRecord(id);
+            const allowed =
+                !!view &&
+                view.revision === revision &&
+                (action === "commit" ? view.state === "pending" && view.verified && !!branch : view.state !== "committed");
+            if (!allowed) {
+                this.#db.exec("ROLLBACK");
+                return false;
+            }
+            this.#db
+                .prepare("UPDATE changes SET state=?, branch=? WHERE id=?")
+                .run(action === "commit" ? "committed" : "rejected", action === "commit" ? (branch ?? null) : null, id);
+            this.#db.exec("COMMIT");
+            return true;
+        } catch (error) {
+            this.#db.exec("ROLLBACK");
+            throw error;
+        }
+    }
+
     forgetResearchSource(channel: string, id: string) {
         this.sessions.forget(reference(channel, id));
         this.#db.prepare("DELETE FROM skills WHERE source=?").run(reference(channel, id));
+        this.#db.prepare("DELETE FROM changes WHERE source=?").run(reference(channel, id));
     }
     forgetResearchAccount(account: string) {
         this.sessions.forgetOwner(reference(account));
         this.#db.prepare("DELETE FROM skills WHERE requester=?").run(reference(account));
+        this.#db.prepare("DELETE FROM changes WHERE requester=?").run(reference(account));
     }
 
     enableProviderReview() {

@@ -1,6 +1,16 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { SystemClock } from "../lib/clock.ts";
-import { account, buildSkill, buildWorker, checkWorkspace, discoverWorker, executeSkill, runWorker, sandboxTask } from "../llm/learning.ts";
+import {
+    account,
+    buildSkill,
+    buildWorker,
+    checkWorkspace,
+    discoverWorker,
+    executeSkill,
+    proposeChange,
+    runWorker,
+    sandboxTask,
+} from "../llm/learning.ts";
 import { Catalog, evaluate, SKILL_PATH } from "../skills/catalog.ts";
 import { LEARNING_SOCKET, serveLearning } from "../skills/practice.ts";
 import { correctionSchema } from "../skills/recipe.ts";
@@ -38,6 +48,21 @@ async function main() {
         console.log(`Review the untrusted report in ${path}. Nothing was installed. To keep a skill, ask Akane in chat.`);
         return;
     }
+    if (command === "change") {
+        if (!arg || process.argv.length !== 4) throw new Error('Give one quoted task, like "Let her post pictures her skills bring back".');
+        const job = new AbortController();
+        process.once("SIGINT", () => job.abort());
+        process.once("SIGTERM", () => job.abort());
+        const report = await proposeChange(clock, job.signal, arg);
+        mkdirSync("data/research", { recursive: true, mode: 0o700 });
+        const path = `data/research/change-${clock.now()}.json`;
+        writeFileSync(path, JSON.stringify(report, null, 2), { mode: 0o600, flag: "wx" });
+        const check = report.verification ? (report.verification.passed ? "passed" : "failed") : "not run";
+        console.log(
+            `${report.decision}: ${report.title || report.blocker}. Clean-copy check ${check}. Review the untrusted diff in ${path}. Nothing was applied.`,
+        );
+        return;
+    }
     if (command === "demo") {
         const catalog = new Catalog(":memory:", clock);
         const id = catalog.stage({ recipe: { tool: "scene_match", crop: "black_borders", minimum: 90, margin: 4 }, rationale: "Synthetic demo" });
@@ -60,6 +85,7 @@ async function main() {
                     discoverWorker,
                     buildSkill,
                     executeSkill,
+                    (c, s, task, live) => proposeChange(c, s, task, live),
                 );
                 await new Promise<void>((resolve, reject) => {
                     server.once("error", reject);
@@ -108,7 +134,7 @@ async function main() {
                 break;
             default:
                 console.log(
-                    "pnpm learn build | verify | login | status | sandbox <task> | demo | train | improve <problem> | discover | research <task> [example] | serve | list | approve <version> | disable",
+                    "pnpm learn build | verify | login | status | sandbox <task> | demo | train | improve <problem> | discover | research <task> [example] | change <task> | serve | list | approve <version> | disable",
                 );
         }
     } finally {
