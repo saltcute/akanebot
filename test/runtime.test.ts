@@ -1788,6 +1788,29 @@ describe("Runtime", () => {
             expect(topics).toEqual([]);
             catalog.close();
         });
+        it("checks an operator's line that doesn't name her only when the gate says it was meant for her", async () => {
+            const line = "那你看看有没有办法查价格呢";
+            for (const [addressedToMe, guest] of [
+                ["yes", false],
+                ["no", false],
+                ["yes", true],
+            ] as const) {
+                const { adapter, settle, topics, catalog, runtime } = await school({ request: "capability" }, { gate: { addressedToMe } });
+                if (guest) adapter.say("guest", "@akane 在吗");
+                const id = adapter.say("admin", line);
+                await settle();
+                const events = runtime.decisionsAbout(id).filter((event) => event.kind.startsWith("learning."));
+                if (addressedToMe === "yes" && !guest) {
+                    expect(events[0]).toMatchObject({ kind: "learning.considered", detail: { by: "gate" } });
+                    expect(topics).toEqual(["steam game prices"]);
+                } else {
+                    // Someone else talking to her doesn't make the operator's line a request, and neither does a line to the room.
+                    expect(events).toEqual([]);
+                    expect(topics).toEqual([]);
+                }
+                catalog.close();
+            }
+        });
         it("still limits self-initiated learning when nobody asked her to learn", async () => {
             const { adapter, settle, topics, runtime, catalog } = await school({ request: "missing" });
             catalog.reservePractice();

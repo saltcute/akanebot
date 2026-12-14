@@ -55,6 +55,8 @@ type Input = {
     accounts: ReadonlySet<string>;
     direct: boolean;
     forced: boolean;
+    /** Nothing in the line says it's for her or about her learning. It waits for the gate, which can tell from the chat. */
+    tentative: boolean;
     controller: AbortController;
     claimed: boolean;
 };
@@ -75,6 +77,8 @@ type LessonContext = {
      * nothing new and passes nothing from the chat to the worker.
      */
     explicit?: boolean;
+    /** Lines the gate judged were meant for her, though they don't name her, like a follow-up in a conversation with her. */
+    meantForHer?: ReadonlySet<string>;
 };
 export type LessonNote = {
     id: string;
@@ -124,18 +128,19 @@ export class Lessons {
         const direct = !!checkIn || isAddressed(message) || !!findNamer([message], persona) || capabilityQuestion.test(text);
         const forced = !!message.forced && /^learn\s/i.test(text);
         if (message.forced && !forced) return;
-        if (!direct && !/\b(learn|teach|figure out how|pick up)\b|学|學|覚えて|배워/iu.test(text)) {
-            if (!admins.includes(account) || !this.conversations.forChat({ channel, account, id: message.messageId }).length) return;
-            if (
-                !(recent.length && /[a-z]{3}|可以|不如|要不|考虑|再|查|搜|走|换|試|试|改|建议/iu.test(text)) &&
-                !/\b(try|use|instead|avoid|skip|focus|progress|going|update|status|stop|cancel|continue|resume|remember|prefer|only|don't|without|switch|ignore)\b|试|換|换|改|用|不要|不用|别管|不管|忽略|只|继续|进度|怎样|怎么样|如何|到哪|停|取消|别|记住|下次|研究|做/iu.test(
-                    text,
-                )
-            )
-                return;
-        }
+        const cued =
+            direct ||
+            /\b(learn|teach|figure out how|pick up)\b|学|學|覚えて|배워/iu.test(text) ||
+            (admins.includes(account) &&
+                this.conversations.forChat({ channel, account, id: message.messageId }).length > 0 &&
+                ((recent.length > 0 && /[a-z]{3}|可以|不如|要不|考虑|再|查|搜|走|换|試|试|改|建议/iu.test(text)) ||
+                    /\b(try|use|instead|avoid|skip|focus|progress|going|update|status|stop|cancel|continue|resume|remember|prefer|only|don't|without|switch|ignore)\b|试|換|换|改|用|不要|不用|别管|不管|忽略|只|继续|进度|怎样|怎么样|如何|到哪|停|取消|别|记住|下次|研究|做/iu.test(
+                        text,
+                    )));
+        // An uncued line goes through the same checks, quietly, since it most likely isn't a request at all.
+        const tentative = !cued;
         const fields = { channel, messageId: message.messageId };
-        const skip = (reason: string) => trace.record("learning.skipped", { ...fields, detail: { reason } });
+        const skip = (reason: string) => (tentative ? undefined : trace.record("learning.skipped", { ...fields, detail: { reason } }));
         if (!admins.includes(account)) return skip("not_admin");
         if (blocked) return skip(blocked);
         // Running a skill she already has is open as long as she can run them, even with learning new ones turned off.
@@ -148,7 +153,7 @@ export class Lessons {
         // Their own words go to the worker. Not what someone forwarded, not anything that looks like a key, not anyone's account ID.
         if (/\[forwarded|\[link:|[A-Za-z0-9_-]{32,}/i.test(text) || text.match(/\d{5,}/g)?.some((digits) => accounts.has(digits)))
             return skip("unsafe_input");
-        trace.record("learning.considered", fields);
+        if (!tentative) trace.record("learning.considered", fields);
         this.#inputs.add({
             channel,
             id: message.messageId,
@@ -158,6 +163,7 @@ export class Lessons {
             accounts,
             direct,
             forced,
+            tentative,
             controller: new AbortController(),
             claimed: false,
             ...(checkIn ? { checkIn } : {}),
@@ -170,7 +176,7 @@ export class Lessons {
         for (const input of this.#inputs) {
             if ((channel && channel !== input.channel) || (id && id !== input.id) || (account && account !== input.account)) continue;
             input.controller.abort();
-            this.#options.trace.record("learning.cancelled", { channel: input.channel, messageId: input.id });
+            if (!input.tentative) this.#options.trace.record("learning.cancelled", { channel: input.channel, messageId: input.id });
             this.#inputs.delete(input);
         }
     }
@@ -178,7 +184,7 @@ export class Lessons {
         const ids = new Set(messages.map((m) => m.messageId));
         for (const input of this.#inputs) {
             if (input.channel !== channel || input.claimed || !ids.has(input.id)) continue;
-            this.#options.trace.record("learning.skipped", { channel, messageId: input.id, detail: { reason } });
+            if (!input.tentative) this.#options.trace.record("learning.skipped", { channel, messageId: input.id, detail: { reason } });
             this.#inputs.delete(input);
         }
     }
@@ -188,9 +194,21 @@ export class Lessons {
     }
 
     async attend(channel: string, messages: readonly ChatMessage[], context: LessonContext): Promise<LessonNote | undefined> {
-        const eligible = [...this.#inputs].filter(
+        const read = [...this.#inputs].filter(
             (item) => item.channel === channel && !item.claimed && messages.some((m) => m.messageId === item.id && userKey(m) === item.account),
         );
+        const eligible = read.filter((item) => {
+            if (!item.tentative) return true;
+            if (!context.meantForHer?.has(item.id)) {
+                this.#inputs.delete(item);
+                return false;
+            }
+            // The gate says it was meant for her, which is as good as being addressed.
+            item.tentative = false;
+            item.direct = true;
+            this.#options.trace.record("learning.considered", { channel, messageId: item.id, detail: { by: "gate" } });
+            return true;
+        });
         // Multiple requests can arrive in the same read. Only the conversational note needs a single target.
         let latest: LessonNote | undefined;
         let forced: LessonNote | undefined;

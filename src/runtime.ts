@@ -1628,10 +1628,15 @@ export class Runtime {
                 ? await this.#useSkill(key, offeredSkills, features, asker, window, perception, lease.signal)
                 : undefined;
         if (skillRun) this.#lessons?.skipPending(key, newMessages, "skill_used");
+        // An operator's follow-up rarely names her, but the gate can tell it was meant for her.
+        const meantForHer = new Set(
+            decision.addressed || decision.followUp ? newMessages.filter((m) => userKey(m) === askerKey).map((m) => m.messageId) : [],
+        );
         let lesson =
             !cost.overBudget() && !this.#shadowChannels.has(key)
                 ? await this.#lessons?.attend(key, newMessages, {
                       clock,
+                      meantForHer,
                       explicit: features.isExplicit,
                       abilities: this.#abilities(),
                       persona,

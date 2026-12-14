@@ -73,7 +73,7 @@ Linking accounts under `people` shares person-level protections such as opt-out.
 
 ## Ask in chat
 
-In any enabled group or private chat, ask Akane directly in a single message. You can mention her, call her by name, ask whether she can do something, or just tell her to. No command is required. Put an example in the same line when there is one, such as a video ID, so she tests on what you actually meant.
+In any enabled group or private chat, ask Akane directly in a single message. You can mention her, call her by name, ask whether she can do something, or just tell her to. No command is required. A line that does none of these, like a follow-up while you're already talking with her, is checked too when the gate judges it was meant for her. Put an example in the same line when there is one, such as a video ID, so she tests on what you actually meant.
 
 | Example | What can happen |
 | --- | --- |
