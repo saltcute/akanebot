@@ -64,9 +64,10 @@ export function learningSummary(event: TraceEvent) {
             return "The learning request was cancelled.";
         case "learning.proposed":
         case "learning.provider_proposed":
-            return "A result is ready for review in the Learning tab.";
+            return "The job finished. See the Learning tab for the result.";
+        case "learning.used":
+            return `Akane ran learned skill #${event.detail?.skill} for this message.`;
         case "learning.scene":
-        case "learning.lookup":
         case "learning.source":
             return event.detail?.matched ? "Lookup returned a result." : "Lookup found no reliable match.";
         default:

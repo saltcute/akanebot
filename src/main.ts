@@ -21,8 +21,7 @@ import { loadPersona } from "./persona/loader.ts";
 import { watchPersona } from "./persona/watch.ts";
 import { Runtime } from "./runtime.ts";
 import { Catalog, SKILL_PATH } from "./skills/catalog.ts";
-import { createPublicLookup } from "./skills/lookup.ts";
-import { discover, invokeProgram, practice, researchTopic, workerStatus } from "./skills/practice.ts";
+import { discover, learnSkill, practice, runSkill, workerStatus } from "./skills/practice.ts";
 import { createUpload } from "./skills/provider.ts";
 import { traceMoe } from "./skills/scene.ts";
 import { createConfigView } from "./web/config-view.ts";
@@ -107,14 +106,13 @@ const runtime = new Runtime({
                   ...(permissions
                       ? {
                             review: {
-                                install: permissions.installTools === "approval",
-                                ...(permissions.installTools === "approval"
-                                    ? { lookup: createPublicLookup({ blockedHosts: config.links.blockedHosts }), program: invokeProgram }
-                                    : {}),
+                                install: permissions.installTools !== "disabled",
+                                autoActivate: permissions.installTools === "automatic",
+                                ...(permissions.installTools !== "disabled" ? { run: (id, input, signal) => runSkill(id, input, signal) } : {}),
                                 ...(permissions.research === "automatic" && permissions.createSkills === "automatic"
                                     ? {
                                           discover: (signal, origin, session) => discover(signal, undefined, origin, session),
-                                          research: (topic, signal, origin, session) => researchTopic(topic, signal, undefined, origin, session),
+                                          build: (task, signal, origin, session) => learnSkill(task, signal, undefined, origin, session),
                                       }
                                     : {}),
                                 ...(permissions.externalUploads === "approval"

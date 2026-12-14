@@ -40,9 +40,9 @@ function describe(event: Entry) {
         case "tool_failed":
             return "A tool call failed";
         case "testing":
-            return "Testing the proposed program in a fresh sandbox";
+            return "Running the examples again in a fresh workspace";
         case "completed":
-            return "Result ready for review";
+            return "Finished · see Learned skills below";
         case "stopped":
             return "Stopped";
         case "interrupted":
@@ -185,7 +185,8 @@ export function ResearchConversations({ refreshId, onResult }: { refreshId: numb
                     onInput={(event) => update(event.currentTarget.value)}
                 />
                 <p class="text-xs text-base-content/70">
-                    Use public instructions only. Keep credentials, links and private details out. Remember saves a preference for this skill.
+                    Your instruction goes to the worker as written and overrides its own choices. Keep credentials and private details out. Remember
+                    saves a preference for this skill.
                 </p>
                 <div class="flex gap-2 flex-wrap">
                     <button

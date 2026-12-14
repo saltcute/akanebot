@@ -8,6 +8,7 @@ export const NEW_MESSAGES_MARKER = "--- new ---";
 
 const MAX_NAME_CHARS = 32;
 const MAX_LOOKUP_CHARS = 400;
+const MAX_SKILL_RESULT_CHARS = 2000;
 const MAX_REACTIONS_SHOWN = 6;
 const MAX_REACTION_QUOTE_CHARS = 40;
 const MAX_REPLY_QUOTE_CHARS = 100;
@@ -233,6 +234,21 @@ export function renderGroupEvent(event: GroupEvent, pinned?: ChatMessage): strin
         case "unpinned":
             return `${by ?? "someone"} ${event.kind} ${renderPinnedMessage(pinned)}`;
     }
+}
+
+/** What one of her own programs returned. Longer than a search note, because it's the answer she was asked for. */
+export function renderSkillResult(text: string, captions: readonly string[]): string {
+    const body = [
+        text
+            .replace(/https?:\/\/\S+/g, "")
+            .replace(/<\/?lookup>/gi, "")
+            .trim()
+            .slice(0, MAX_SKILL_RESULT_CHARS),
+        ...captions.map((caption, index) => `Picture ${index + 1}: ${caption.replace(/<\/?lookup>/gi, "")}`),
+    ]
+        .filter(Boolean)
+        .join("\n");
+    return body ? `<lookup>\n${body}\n</lookup>\n` : "";
 }
 
 export function renderLookup(note: string): string {

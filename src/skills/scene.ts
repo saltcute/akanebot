@@ -3,11 +3,10 @@ import { z } from "zod";
 import type { InlineImage } from "../images/shrink.ts";
 import type { Catalog } from "./catalog.ts";
 import type { Discovery } from "./discovery.ts";
-import type { PublicLookup } from "./lookup.ts";
 import type { JobOrigin } from "./practice.ts";
 import type { Upload } from "./provider.ts";
 import type { Proposal, Scene } from "./recipe.ts";
-import type { Report } from "./research.ts";
+import type { Report, SkillOutput, SkillTask } from "./research.ts";
 import type { SessionKey } from "./sessions.ts";
 
 export type SourceLearning = {
@@ -15,10 +14,13 @@ export type SourceLearning = {
     catalog: Catalog;
     review?: {
         discover?: (signal: AbortSignal, origin?: JobOrigin, session?: SessionKey) => Promise<Discovery>;
-        research?: (topic: string, signal: AbortSignal, origin?: JobOrigin, session?: SessionKey) => Promise<Report>;
+        /** Has the worker write and test a program for what an operator asked. */
+        build?: (task: SkillTask, signal: AbortSignal, origin?: JobOrigin, session?: SessionKey) => Promise<Report>;
         install: boolean;
-        lookup?: PublicLookup;
-        program?: (id: number, input: string, signal: AbortSignal) => Promise<string>;
+        /** Puts a skill in use as soon as it passes its fresh-workspace run, without waiting for the console. */
+        autoActivate?: boolean;
+        /** Runs an active skill on one input in a fresh workspace. */
+        run?: (id: number, input: string, signal: AbortSignal) => Promise<SkillOutput>;
         upload?: Upload;
     };
     practice?: (signal: AbortSignal, origin?: JobOrigin, session?: SessionKey) => Promise<Proposal>;

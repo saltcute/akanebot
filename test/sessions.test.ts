@@ -2,15 +2,18 @@ import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { ManualClock } from "../src/lib/clock.ts";
 import { DecisionTrace } from "../src/lib/trace.ts";
 import { checkIn, checkInServer } from "../src/llm/check-in.ts";
 import { Catalog } from "../src/skills/catalog.ts";
 import { Conversations } from "../src/skills/conversations.ts";
-import { researchTopic, serveLearning } from "../src/skills/practice.ts";
-import { type LiveJob, origin, publicSession } from "../src/skills/sessions.ts";
+import { learnSkill, serveLearning } from "../src/skills/practice.ts";
+import { type LiveJob, origin, publicSession, sessionTask } from "../src/skills/sessions.ts";
 import { reportFixture } from "./fixtures.ts";
+
+const task = { task: "Search public artworks by keyword." };
 
 it("keeps focus per account and chat across reopen, invalidating withdrawn, expired or superseded references", async () => {
     const dir = mkdtempSync(join(tmpdir(), "focus-"));
@@ -19,7 +22,8 @@ it("keeps focus per account and chat across reopen, invalidating withdrawn, expi
     const ref = origin("group", "cli:admin", "status");
     let catalog = new Catalog(path, clock);
     try {
-        const s = catalog.sessions.create(origin("group", "cli:admin", "original"), "public_lookup", "artwork search", "Findings");
+        const s = catalog.sessions.create(origin("group", "cli:admin", "original"), "program", "artwork search", task);
+        catalog.sessions.finish(s, "completed", "Findings");
         catalog.sessions.focus(ref, s);
         catalog.close();
         catalog = new Catalog(path, clock);
@@ -46,7 +50,8 @@ it("carries remembered findings into a later job only in the original scope", ()
     const clock = new ManualClock();
     const catalog = new Catalog(":memory:", clock);
     const coordinator = new Conversations({ operators: ["cli:admin"], catalog, review: { install: true } }, new DecisionTrace(clock), () => {});
-    const s = catalog.sessions.create(origin("group", "cli:admin", "original"), "public_lookup", "artwork search", "Known technique");
+    const s = catalog.sessions.create(origin("group", "cli:admin", "original"), "program", "artwork search", task);
+    catalog.sessions.finish(s, "completed", "Known technique");
     expect(coordinator.control(s, "remember", "")).toBeTruthy();
     const fresh = catalog.sessions.create(origin("group", "cli:admin", "later"), s.skill, s.topic);
     expect(catalog.sessions.connect(fresh).context).toContain("Known technique");
@@ -68,7 +73,7 @@ it("routes a late correction to a continuation before publishing the result", as
             catalog,
             review: {
                 install: true,
-                research: async (_, __, ___, key) => {
+                build: async (_, __, ___, key) => {
                     if (!key) throw Error("Missing key");
                     const live = catalog.sessions.connect(key);
                     inputs.push(live.context);
@@ -83,31 +88,53 @@ it("routes a late correction to a continuation before publishing the result", as
         new DecisionTrace(clock),
         () => {},
     );
-    await coordinator.start("public_lookup", "artwork search", scope, "operator", new AbortController().signal, () => true);
+    await coordinator.start("program", "artwork search", scope, "operator", new AbortController().signal, () => true, "", task);
     expect(inputs).toHaveLength(2);
     expect(inputs[1]).toContain("Check duplicate tags");
     expect(inputs[1]).toContain("Pass 1");
-    expect(catalog.researchReports()[0]?.evidence).toBe("Pass 2");
+    expect(catalog.skills().map((skill) => skill.evidence)).toEqual(["Pass 2"]);
     expect(catalog.sessions.list()[0]).toMatchObject({ run: 2, state: "completed" });
     catalog.close();
 });
 
-it("binds prior reports to verified references only, without sharing the draft across operators or rooms", () => {
+it("feeds a new run only its own session's last version, never another operator's or room's", () => {
     const catalog = new Catalog(":memory:", new ManualClock());
     const scope = origin("room", "cli:admin", "m1");
-    catalog.stageResearch("artwork search", reportFixture, "room", "m1", "cli:admin");
-    catalog.importResearchSessions((owner, source) => (owner === scope.owner && source === scope.source ? scope.room : undefined));
-    catalog.importResearchSessions();
-    expect(catalog.sessions.list(scope)).toHaveLength(1);
-    expect(catalog.sessions.list(origin("room", "cli:other", "other"))).toHaveLength(0);
-    const first = catalog.sessions.list(scope)[0];
-    if (!first) throw Error();
+    const first = catalog.sessions.create(scope, "program", "artwork search", task);
+    catalog.storeSkill(first, { ...reportFixture, evidence: "Draft from the first run" });
+    catalog.sessions.finish(first, "completed", "Findings");
     const run = catalog.sessions.add(first, "resume", "New method");
     if (!run) throw Error();
-    expect(catalog.sessions.connect(run).context).toContain(reportFixture.mockTests);
-    const next = catalog.sessions.create(origin("room", "cli:second", "m2"), "public_lookup", "artwork search");
-    expect(catalog.sessions.connect(next).context).not.toContain(reportFixture.evidence);
+    const context = catalog.sessions.connect(run).context;
+    expect(context).toContain("Draft from the first run");
+    expect(catalog.sessions.get(run.id)?.task).toBe(task.task);
+    const next = catalog.sessions.create(origin("room", "cli:second", "m2"), "program", "artwork search", task);
+    catalog.sessions.finish(next, "completed", "Other findings");
+    const other = catalog.sessions.add(next, "resume", "");
+    if (!other) throw Error();
+    expect(catalog.sessions.connect(other).context).not.toContain("Draft from the first run");
     catalog.close();
+});
+
+it("reads a session from before skills were programs as a program session", () => {
+    const dir = mkdtempSync(join(tmpdir(), "legacy-"));
+    const path = join(dir, "skills.db");
+    try {
+        let catalog = new Catalog(path, new ManualClock());
+        const s = catalog.sessions.create(origin("room", "cli:admin", "m1"), "program", "artwork search", task);
+        catalog.close();
+        const db = new DatabaseSync(path);
+        db.prepare("UPDATE learningSessions SET body=json_remove(json_set(body,'$.skill','public_lookup'),'$.task') WHERE id=?").run(s.id);
+        db.close();
+        catalog = new Catalog(path, new ManualClock());
+        const legacy = catalog.sessions.get(s.id);
+        expect(legacy?.skill).toBe("program");
+        // Without a stored task it's rebuilt from the label, the same way on both sides of the socket.
+        expect(legacy && sessionTask(legacy)).toEqual({ task: "Build a reusable ability for: artwork search." });
+        catalog.close();
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 it("shares live guidance and typed progress across processes and resumes from durable findings", async () => {
@@ -138,9 +165,9 @@ it("shares live guidance and typed progress across processes and resumes from du
     await once(server, "listening");
     try {
         const scope = origin("qq:group", "qq:op", "first");
-        const s = bot.sessions.create(scope, "public_lookup", "artwork search");
+        const s = bot.sessions.create(scope, "program", "artwork search", task);
         const control = new AbortController();
-        const work = researchTopic(s.topic, control.signal, socket, "operator", s);
+        const work = learnSkill(task, control.signal, socket, "operator", s);
         const live = await started.promise;
         expect(bot.sessions.get(s.id)?.state).toBe("running");
         bot.sessions.add(s, "remember", "Try a browser");
@@ -167,7 +194,7 @@ it("shares live guidance and typed progress across processes and resumes from du
         expect(bot.sessions.list(origin("qq:elsewhere", "qq:op", "a"))).toEqual([]);
         bot.sessions.recover();
         expect(bot.sessions.get(s.id)?.state).toBe("interrupted");
-        const fresh = bot.sessions.create(scope, s.skill, s.topic);
+        const fresh = bot.sessions.create(scope, s.skill, s.topic, task);
         expect(fresh.entries.map((e) => e.text)).toContain("Try a browser");
         bot.forgetResearchAccount("qq:op");
         expect(bot.sessions.list()).toEqual([]);

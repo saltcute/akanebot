@@ -335,7 +335,7 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
         },
         {
             method: "POST",
-            path: /^\/api\/learning\/lookups$/,
+            path: /^\/api\/learning\/skills$/,
             handle: ({ body }) => {
                 const { id, revision, action } = z
                     .strictObject({
@@ -344,17 +344,7 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
                         action: z.enum(["approve", "reject", "revoke"]),
                     })
                     .parse(body);
-                if (!runtime.decideLookup(id, revision, action)) throw new HttpError(409, "Lookup changed or unavailable. Refresh the Learning tab.");
-            },
-        },
-        {
-            method: "POST",
-            path: /^\/api\/learning\/research\/retry$/,
-            handle: async ({ body }) => {
-                const { id, created } = z.strictObject({ id: z.number().int().positive(), created: z.number().int().nonnegative() }).parse(body);
-                const result = await runtime.retryResearch(id, created);
-                if (result === "unavailable") throw new HttpError(409, "This report cannot be retried right now. Refresh the Learning tab.");
-                if (result === "failed") throw new HttpError(503, "Research failed. Check the learning worker. The previous report was kept.");
+                if (!runtime.decideSkill(id, revision, action)) throw new HttpError(409, "Skill changed or unavailable. Refresh the Learning tab.");
             },
         },
         {

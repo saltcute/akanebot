@@ -8,16 +8,25 @@ import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { appConfigSchema } from "../src/config.ts";
 import { ManualClock } from "../src/lib/clock.ts";
-import { testProgram, workerArgs, workspaceArgs } from "../src/llm/learning.ts";
+import { testSkill, workerArgs, workspaceArgs } from "../src/llm/learning.ts";
 import { publicDestination } from "../src/llm/workspace.ts";
 import { Catalog, evaluate } from "../src/skills/catalog.ts";
-import { acceptsInput, checkLookup, createPublicLookup } from "../src/skills/lookup.ts";
-import { discover, invokeProgram, practice, researchTopic, serveLearning, workerStatus } from "../src/skills/practice.ts";
+import { discover, learnSkill, practice, runSkill, serveLearning, workerStatus } from "../src/skills/practice.ts";
 import { createUpload, credentialName, possibleTitle, validateDiscovery } from "../src/skills/provider.ts";
 import { improvementPrompt, type Proposal } from "../src/skills/recipe.ts";
-import { reportSchema, researchPrompt } from "../src/skills/research.ts";
+import {
+    acceptsInput,
+    inputPattern,
+    meetsExpectations,
+    plainResult,
+    reportSchema,
+    type SkillTask,
+    skillPrompt,
+    verified,
+} from "../src/skills/research.ts";
 import { blackBorders, sceneMatches, traceMoe } from "../src/skills/scene.ts";
-import { lookupFixture, programFixture, providerFixture, reportFixture } from "./fixtures.ts";
+import { origin } from "../src/skills/sessions.ts";
+import { blockedFixture, providerFixture, reportFixture, skillFixture } from "./fixtures.ts";
 
 const proposal: Proposal = {
     recipe: { tool: "scene_match", crop: "black_borders", minimum: 90, margin: 4 },
@@ -25,32 +34,51 @@ const proposal: Proposal = {
 };
 
 describe("learning jobs", () => {
-    it("only accepts a tested program when the actual isolated output matches its example", async () => {
-        const draft = { ...reportFixture, program: programFixture.program };
-        expect(checkLookup(draft)).toBeUndefined();
+    it("only verifies a skill when every example's fresh run contains what it promised", async () => {
         const signal = new AbortController().signal;
-        const valid = await testProgram(draft, signal, async (_, input) => input);
-        expect(valid.programTest).toBe("passed");
-        expect(checkLookup(valid)?.ready).toBe(true);
-        for (const result of [
-            await testProgram(draft, signal, async () => "different"),
-            await testProgram(draft, signal, async () => {
-                throw new Error("broken");
-            }),
-        ]) {
-            expect(result.programTest).toBe("failed");
-            expect(checkLookup(result)).toBeUndefined();
-        }
-        expect(checkLookup({ ...valid, lookup: lookupFixture.lookup })).toBeUndefined();
-        expect(checkLookup({ ...valid, decision: "unresolved" })).toBeUndefined();
+        const draft = {
+            ...reportFixture,
+            checks: undefined,
+            skill: { ...skillFixture, examples: [...skillFixture.examples, { input: "BV1yy411c7mD", expect: ["Second"] }] },
+        };
+        const output = (text: string) => ({ text, images: [] });
+        const passing = await testSkill(draft, signal, async (_, input) =>
+            output(input === "BV1xx411c7mD" ? "Example Title, by someone" : "second video"),
+        );
+        expect(passing.checks.map((c) => c.passed)).toEqual([true, true]);
+        expect(verified(passing)).toBe(true);
+        const partly = await testSkill(draft, signal, async (_, input) => output(input === "BV1xx411c7mD" ? "Example title" : "unrelated"));
+        expect(verified(partly)).toBe(false);
+        const broken = await testSkill(draft, signal, async () => {
+            throw new Error("private failure");
+        });
+        expect(broken.checks.every((c) => !c.passed)).toBe(true);
+        expect(JSON.stringify(broken)).not.toContain("private failure");
+        expect(verified({ ...passing, decision: "blocked" })).toBe(false);
+        expect(verified({ ...passing, checks: passing.checks.slice(1) })).toBe(false);
+        expect(verified({ ...passing, skill: { ...draft.skill, name: "<script>" } })).toBe(false);
+        expect(verified({ ...passing, skill: { ...draft.skill, input: { ...draft.skill.input, pattern: "(a)\\1" } } })).toBe(false);
+        // A blocked report is never run.
+        let ran = false;
+        const blocked = await testSkill({ ...blockedFixture }, signal, async () => {
+            ran = true;
+            return output("");
+        });
+        expect(ran).toBe(false);
+        expect(blocked.checks).toEqual([]);
+        expect(meetsExpectations({ text: "", images: [{ data: "AAAA", mediaType: "image/png" }] }, [])).toBe(true);
+        expect(meetsExpectations({ text: "", images: [] }, [])).toBe(false);
     });
-    it("fetches executable code only by the active ID and drops results revoked while running", async () => {
+    it("runs only an active skill, only on input in its format, and drops a result revoked while running", async () => {
         const root = mkdtempSync(join(tmpdir(), "akane-run-"));
         const path = join(root, "test.sock");
         const clock = new ManualClock();
         const catalog = new Catalog(":memory:", clock);
-        const draft = catalog.stageResearch("text conversion", programFixture, "chat", "m1", "operator");
-        const revision = () => catalog.researchReports()[0]?.revision ?? "";
+        const session = catalog.sessions.create({ room: "room", owner: "owner", source: "source" }, "program", "video info", {
+            task: "Read a video's title",
+        });
+        const id = catalog.storeSkill(session, reportFixture);
+        const revision = () => catalog.skillRecord(id)?.revision ?? "";
         const calls: string[] = [];
         const server = serveLearning(
             path,
@@ -59,24 +87,25 @@ describe("learning jobs", () => {
             async () => proposal,
             undefined,
             undefined,
-            async (_, __, program, input) => {
-                expect(program).toEqual(programFixture.program);
+            async (_, __, script, input) => {
+                expect(script).toBe(skillFixture.script);
                 calls.push(input);
-                if (input === "revoke") catalog.decideLookup(draft, revision(), "revoke");
-                return input;
+                if (input === "BV9revoke000") catalog.decideSkill(id, revision(), "revoke");
+                return { text: `ran ${input}`, images: [] };
             },
         );
         await once(server, "listening");
-        const invoke = (input: string) => invokeProgram(1, input, new AbortController().signal, path);
+        const invoke = (input: string) => runSkill(id, input, new AbortController().signal, path);
         try {
-            await expect(invoke("before")).rejects.toThrow();
-            expect(catalog.decideLookup(draft, revision(), "approve")).toBe(true);
-            await expect(invoke("not a command; echo test")).rejects.toThrow();
-            expect(await invoke("hello world")).toBe("hello world");
-            expect((await workerStatus(clock, path))?.last?.kind).toBe("program");
-            await expect(invoke("revoke")).rejects.toThrow();
-            await expect(invoke("after")).rejects.toThrow();
-            expect(calls).toEqual(["hello world", "revoke"]);
+            await expect(invoke("BV1before000")).rejects.toThrow();
+            expect(catalog.decideSkill(id, revision(), "approve")).toBe(true);
+            await expect(invoke("BV1x; rm -rf")).rejects.toThrow();
+            await expect(invoke("not a video")).rejects.toThrow();
+            expect(await invoke("BV1hello0000")).toEqual({ text: "ran BV1hello0000", images: [] });
+            expect((await workerStatus(clock, path))?.last?.kind).toBe("skill");
+            await expect(invoke("BV9revoke000")).rejects.toThrow();
+            await expect(invoke("BV1after0000")).rejects.toThrow();
+            expect(calls).toEqual(["BV1hello0000", "BV9revoke000"]);
             expect(catalog.practiceAvailable()).toBe(true);
         } finally {
             server.close();
@@ -100,123 +129,102 @@ describe("learning jobs", () => {
             await expect(publicDestination("mixed.example", async () => [external, { address }])).rejects.toThrow("Nonpublic");
         }
     });
-    it("validates the endpoint, evidence example, input grammar and review status", () => {
-        const spec = lookupFixture.lookup;
-        expect(checkLookup(lookupFixture)?.exampleUrl).toBe("https://api.example.com/repos/test/project");
-        expect(checkLookup({ ...lookupFixture, decision: "unresolved" })).toBeUndefined();
-        expect(checkLookup({ ...lookupFixture, sources: [] })).toBeUndefined();
-        for (const input of ["../owner", "evil?key=secret", "name%2fuser", "a/b/c", "a//b", "@bob", "1234567890/test", "user name/test"]) {
-            expect(acceptsInput(spec, input)).toBe(false);
+    it("takes only input that matches a skill's whole format, and plain patterns", () => {
+        expect(acceptsInput(skillFixture, "BV1xx411c7mD")).toBe(true);
+        for (const input of ["BV1xx411c7mD extra", " BV1xx411c7mD", "BV1xx411c7m", "bv1xx411c7mD", "BV1xx411c7mD\nrm", ""]) {
+            expect(acceptsInput(skillFixture, input)).toBe(false);
         }
-        for (const endpoint of [
-            "http://api.example.com/{input}",
-            "https://{input}.example.com/data",
-            "https://127.0.0.1/{input}",
-            "https://api.example.com/delete/{input}",
-            "https://api.example.com/{input}?key=test",
-            "https://api.example.com/{input}/../foo",
-            "https://api.example.com/{input}#fragment",
-        ]) {
-            expect(checkLookup({ ...lookupFixture, lookup: { ...spec, endpoint } })).toBeUndefined();
+        for (const pattern of ["(a)\\1", "(?<=a)b", "(?<!a)b", "[", "\\k<name>", "a".repeat(201)]) {
+            expect(inputPattern(pattern)).toBeUndefined();
         }
-        for (const exampleJson of ["{}", "not-json", '{"stats":{"stars":27}}']) {
-            expect(checkLookup({ ...lookupFixture, lookup: { ...spec, exampleJson } })).toBeUndefined();
-        }
+        expect(inputPattern("a|b")?.test("a|b")).toBe(false);
+        expect(inputPattern("a|b")?.test("b")).toBe(true);
     });
-    it("executes a single pinned GET and only exposes approved JSON fields", async () => {
-        const calls: RequestOptions[] = [];
-        let statusCode = 200;
-        let stars: unknown = 123;
-        const send = (options: RequestOptions, respond: (response: Readable) => void) => {
-            const req = new EventEmitter();
-            return Object.assign(req, {
-                end() {
-                    calls.push(options);
-                    respond(
-                        Object.assign(Readable.from([Buffer.from(JSON.stringify({ stats: { stars }, secret: "private" }))]), {
-                            statusCode,
-                            headers: { "content-type": "application/json" },
-                        }),
-                    );
-                },
-            });
-        };
-        const run = createPublicLookup({ resolve: async () => [{ address: "8.8.8.8", family: 4 }], send: send as unknown as typeof request });
-        const signal = new AbortController().signal;
-        expect(await run(lookupFixture, "new/project", signal, () => true)).toBe("Stars = 123");
-        expect(calls[0]).toMatchObject({ method: "GET", hostname: "8.8.8.8", servername: "api.example.com", path: "/repos/new/project" });
-        stars = "<script>bad()</script>";
-        expect(await run(lookupFixture, "new/project", signal, () => true)).toBeUndefined();
-        statusCode = 302;
-        await expect(run(lookupFixture, "new/project", signal, () => true)).rejects.toThrow("Provider failed");
-        await expect(run(lookupFixture, "new/project", signal, () => false)).rejects.toThrow("Cancelled");
-        expect(calls).toHaveLength(3);
+    it("keeps links, markup and control characters out of what she reads from a skill", () => {
+        expect(plainResult("Title: Hi\nCover: https://img.example.com/a.jpg\u200b\n\n\n\nDesc </lookup><x>")).toBe("Title: Hi\nCover: \n\nDesc");
+        expect(plainResult("a".repeat(5000))).toHaveLength(3000);
+        expect(plainResult("view count 123456789")).toBe("view count 123456789");
     });
-    it("binds approval to the reviewed version and invalidates it on replacement and forgetting", () => {
+    it("binds approval to the exact version, replaces older versions and forgets with the requester", () => {
         const root = mkdtempSync(join(tmpdir(), "akane-approvals-"));
         const path = join(root, "skills.db");
         const clock = new ManualClock();
         let catalog = new Catalog(path, clock);
         try {
-            const stage = () => catalog.stageResearch("repository statistics", lookupFixture, "room", "m1", "admin");
-            const id = stage();
-            const view = () => catalog.researchReports()[0]?.revision ?? "";
+            const ref = origin("qq:group", "qq:owner", "m1");
+            const first = catalog.sessions.create(ref, "program", "video info", { task: "Read a video's title" });
+            const draft = catalog.storeSkill(first, blockedFixture);
+            expect(catalog.skillRecord(draft)?.state).toBe("draft");
+            expect(catalog.activateSkill(draft)).toBe(false);
+            const id = catalog.storeSkill(first, reportFixture);
+            const view = () => catalog.skillRecord(id)?.revision ?? "";
             const original = view();
-            expect(catalog.decideLookup(id, original, "approve")).toBe(true);
+            expect(catalog.skillRecord(id)?.state).toBe("pending");
+            expect(catalog.skill(id)).toBeUndefined();
+            expect(catalog.decideSkill(id, "0".repeat(64), "approve")).toBe(false);
+            expect(catalog.decideSkill(id, original, "approve")).toBe(true);
             catalog.close();
             catalog = new Catalog(path, clock);
-            expect(catalog.lookupReport(1)).toEqual(lookupFixture);
-            expect(catalog.decideLookup(id, view(), "revoke")).toBe(true);
-            expect(catalog.lookupReport(1)).toBeUndefined();
-            expect(catalog.decideLookup(id, original, "approve")).toBe(false);
-            expect(catalog.decideLookup(id, view(), "approve")).toBe(true);
-            expect(catalog.lookupReport(1)).toBeUndefined();
-            catalog.stageResearch("repository statistics", { ...lookupFixture, service: "replacement" }, "room", "m2", "admin");
-            expect(catalog.activeLookups()).toEqual([]);
-            expect(catalog.decideLookup(id, original, "approve")).toBe(false);
-            expect(catalog.decideLookup(id, view(), "approve")).toBe(true);
-            catalog.forgetResearchAccount("admin");
-            expect(catalog.activeLookups()).toEqual([]);
+            expect(catalog.skill(id)).toEqual(skillFixture);
+            expect(catalog.activeSkills()).toEqual([
+                { id, name: skillFixture.name, summary: skillFixture.summary, whenToUse: skillFixture.whenToUse, input: skillFixture.input },
+            ]);
+            expect(catalog.hasActiveSkill("video info")).toBe(true);
+            expect(catalog.decideSkill(id, original, "revoke")).toBe(false);
+            expect(catalog.decideSkill(id, view(), "revoke")).toBe(true);
+            expect(catalog.skill(id)).toBeUndefined();
+            expect(catalog.activateSkill(id)).toBe(true);
+            // A newer version of the same session, or another skill with the same name, takes over.
+            const newer = catalog.storeSkill(first, reportFixture);
+            expect(catalog.activateSkill(newer)).toBe(true);
+            expect(catalog.skillRecord(id)?.state).toBe("superseded");
+            const other = catalog.sessions.create(origin("qq:group", "qq:owner", "m2"), "program", "other videos", {
+                task: "Read a video's title",
+            });
+            const rival = catalog.storeSkill(other, { ...reportFixture, skill: { ...skillFixture, name: "VIDEO INFO" } });
+            expect(catalog.activateSkill(rival)).toBe(true);
+            expect(catalog.activeSkills().map((skill) => skill.id)).toEqual([rival]);
+            catalog.forgetResearchAccount("qq:owner");
+            expect(catalog.activeSkills()).toEqual([]);
+            expect(catalog.skills()).toEqual([]);
         } finally {
             catalog.close();
             rmSync(root, { recursive: true });
         }
     });
-    it("sends a bounded public subject through the socket and shares the daily allowance with scene jobs", async () => {
+    it("sends only a bounded task through the socket and shares the daily allowance with scene jobs", async () => {
         const root = mkdtempSync(join(tmpdir(), "akane-research-"));
         const path = join(root, "worker.sock");
         const clock = new ManualClock();
         const catalog = new Catalog(":memory:", clock);
-        const briefs: string[] = [];
+        const tasks: SkillTask[] = [];
         const server = serveLearning(
             path,
             catalog,
             clock,
             async () => proposal,
             undefined,
-            async (_clock, _signal, brief) => {
-                briefs.push(brief);
+            async (_clock, _signal, task) => {
+                tasks.push(task);
                 return reportFixture;
             },
         );
         await once(server, "listening");
         try {
             const signal = new AbortController().signal;
-            for (const topic of [
-                "my private email",
-                "track people",
-                "steam price\nsecret",
-                "@Bob price",
-                "secret key",
-                "123456",
-                "https://example.com/",
+            for (const task of [
+                { task: "two\nlines" },
+                { task: "tiny" },
+                { task: "a".repeat(601) },
+                { task: "Read a video", example: "x".repeat(201) },
+                { task: "Read a video", example: "bad\u0000input" },
             ]) {
-                expect(() => researchTopic(topic, signal, path)).toThrow();
+                expect(() => learnSkill(task, signal, path)).toThrow();
             }
             expect(catalog.practiceAvailable()).toBe(true);
-            expect(await researchTopic("Steam game prices", signal, path)).toEqual(reportFixture);
-            expect(briefs).toHaveLength(1);
-            expect(briefs[0]).toContain("steam game prices");
+            const task = { task: "Given a Bilibili video ID, return its description and cover.", example: "BV1xx411c7mD" };
+            expect(await learnSkill(task, signal, path)).toEqual(reportFixture);
+            expect(tasks).toEqual([task]);
             expect((await workerStatus(clock, path))?.last).toMatchObject({ kind: "research", result: "completed" });
             await expect(practice(signal, path)).rejects.toThrow();
         } finally {
@@ -451,21 +459,15 @@ describe("learning jobs", () => {
         expect(workerArgs("research")).toContain("--interactive");
         expect(workerArgs("verify")).toContain("--network=none");
         expect(workerArgs("verify").join(" ")).not.toContain("/account");
-        expect(() => researchPrompt("multiple\nlines")).toThrow();
-        expect(() => researchPrompt("a".repeat(401))).toThrow();
-        expect(researchPrompt("find an illustration")).toContain("find an illustration");
-        const report = reportSchema.parse({
-            service: "example",
-            decision: "unresolved",
-            sources: [],
-            evidence: "no public docs",
-            requiredAccess: "",
-            dataSent: "",
-            costAndRetention: "",
-            unresolved: "no contract",
-            connector: "",
-            mockTests: "",
-        });
+        expect(() => skillPrompt({ task: "multiple\nlines" })).toThrow();
+        expect(() => skillPrompt({ task: "a".repeat(601) })).toThrow();
+        const prompt = skillPrompt({ task: "Read a video's cover", example: "BV1xx411c7mD" });
+        expect(prompt).toContain("Read a video's cover");
+        expect(prompt).toContain('"BV1xx411c7mD"');
+        // Terms are the operator's call. Public reading is fine, getting past access controls isn't.
+        expect(prompt).toContain("Terms of service are the operator's call");
+        expect(prompt).toContain("Don't log in");
+        const report = reportSchema.parse({ ...blockedFixture });
         const catalog = new Catalog(":memory:", new ManualClock());
         expect(() => catalog.stage(report)).toThrow();
         expect(catalog.active()).toBeUndefined();
@@ -581,7 +583,7 @@ describe("learning jobs", () => {
             const cancelled = new AbortController();
             const skipped = practice(cancelled.signal, path, "operator");
             const second = discover(signal, path, "operator");
-            const third = researchTopic("steam prices", signal, path, "operator");
+            const third = learnSkill({ task: "Check Steam game prices." }, signal, path, "operator");
             await expect.poll(async () => (await workerStatus(clock, path))?.queued).toBe(3);
             expect(calls).toEqual(["training"]);
             cancelled.abort();

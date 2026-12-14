@@ -1,36 +1,30 @@
 import type { GateFeatures } from "../src/gate/features.ts";
 import type { Persona } from "../src/persona/schema.ts";
 import type { Report } from "../src/skills/research.ts";
+export const skillFixture = {
+    name: "Video info",
+    summary: "Reads a public video's title and description from its ID.",
+    whenToUse: "Someone asks about a video by its ID.",
+    input: { description: "A video ID", pattern: "BV[0-9A-Za-z]{10}" },
+    examples: [{ input: "BV1xx411c7mD", expect: ["Example title"] }],
+    script: "read -r id\nprintf 'Example title for %s' \"$id\"",
+};
 export const reportFixture: Report = {
-    service: "Public index",
-    decision: "candidate",
+    decision: "ready",
+    skill: skillFixture,
+    evidence: "Ran it on two public videos.",
+    blocker: "",
+    network: "api.example.com receives the ID",
+    terms: "None noted",
     sources: ["https://example.com/docs"],
-    evidence: "Generic result",
-    requiredAccess: "none",
-    dataSent: "query",
-    costAndRetention: "unknown",
-    unresolved: "quota",
-    connector: "example",
-    mockTests: "test",
+    checks: [{ input: "BV1xx411c7mD", passed: true, detail: "Example title for BV1xx411c7mD" }],
 };
-
-export const programFixture = {
+export const blockedFixture: Report = {
     ...reportFixture,
-    program: { script: "read -r value\nprintf '%s' \"$value\"", exampleInput: "public example", exampleOutput: "public example" },
-    programTest: "passed" as const,
-};
-export const lookupFixture = {
-    ...reportFixture,
-    decision: "candidate" as const,
-    sources: ["https://docs.example.com/guide"],
-    lookup: {
-        endpoint: "https://api.example.com/repos/{input}",
-        input: "repository" as const,
-        auth: "none" as const,
-        fields: [{ label: "Stars", path: "stats.stars", expected: "42" }],
-        exampleInput: "test/project",
-        exampleJson: JSON.stringify({ stats: { stars: 42 } }),
-    },
+    decision: "blocked",
+    skill: null,
+    blocker: "Needs an API key.",
+    checks: [],
 };
 export const providerFixture = {
     service: "Test index",
@@ -92,6 +86,8 @@ export function features(overrides: Partial<GateFeatures> = {}): GateFeatures {
         asksForPicture: false,
         asksToSearch: false,
         isExplicit: false,
+        useSkill: "",
+        skillInput: "",
         ...overrides,
     };
 }

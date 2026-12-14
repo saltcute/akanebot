@@ -1,11 +1,10 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Clock } from "../lib/clock.ts";
 import type { Discovery } from "./discovery.ts";
-import { checkLookup } from "./lookup.ts";
 import { credentialName, validateDiscovery } from "./provider.ts";
 import { type Correction, cropFor, type Proposal, proposalSchema, type Recipe, selectScene } from "./recipe.ts";
-import { publicTopicSchema, type Report, reportSchema } from "./research.ts";
-import { type Origin, reference, SessionStore } from "./sessions.ts";
+import { type Report, reportSchema, type SkillSpec, verified } from "./research.ts";
+import { reference, type Session, SessionStore } from "./sessions.ts";
 
 // These fixtures stay with the evaluator. Scores measure policy behaviour on synthetic examples only.
 const cases = [
@@ -32,7 +31,13 @@ export function evaluate(recipe: Recipe) {
 
 export const SKILL_PATH = "data/skills.db";
 export type ProviderAction = "install" | "allow" | "revoke" | "dismiss";
-export type LookupAction = "approve" | "reject" | "revoke";
+export type SkillAction = "approve" | "reject" | "revoke";
+/**
+ * draft: blocked, or failed its fresh-workspace run. pending: verified, waiting for approval. active: in use.
+ * superseded: a newer version of the same skill took over. Only active skills ever run.
+ */
+export type SkillState = "draft" | "pending" | "active" | "rejected" | "revoked" | "superseded";
+export type ActiveSkill = Pick<SkillSpec, "name" | "summary" | "whenToUse" | "input"> & { id: number };
 export type Provider = Discovery & {
     id: number;
     state: "pending" | "installed" | "active" | "dismissed" | "unsupported";
@@ -58,17 +63,12 @@ export class Catalog {
             CREATE UNIQUE INDEX IF NOT EXISTS one_active ON versions(active) WHERE active=1;
             CREATE TABLE IF NOT EXISTS activations (at INTEGER NOT NULL, version INTEGER);
             CREATE TABLE IF NOT EXISTS practice (day INTEGER PRIMARY KEY);
-            CREATE TABLE IF NOT EXISTS research (
-                id INTEGER PRIMARY KEY, topic TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, report TEXT NOT NULL,
-                source TEXT NOT NULL, requester TEXT NOT NULL
+            CREATE TABLE IF NOT EXISTS skills (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, session INTEGER NOT NULL, created INTEGER NOT NULL, report TEXT NOT NULL,
+                state TEXT NOT NULL, source TEXT NOT NULL, requester TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS lookupReviews (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, draft INTEGER NOT NULL UNIQUE, decision TEXT NOT NULL
-            );
-            CREATE TRIGGER IF NOT EXISTS invalidateLookup AFTER UPDATE ON research
-                BEGIN DELETE FROM lookupReviews WHERE draft=OLD.id; END;
-            CREATE TRIGGER IF NOT EXISTS forgetLookup AFTER DELETE ON research
-                BEGIN DELETE FROM lookupReviews WHERE draft=OLD.id; END;
+            CREATE INDEX IF NOT EXISTS skillSession ON skills(session);
+            CREATE UNIQUE INDEX IF NOT EXISTS oneActiveSkill ON skills(session) WHERE state='active';
             CREATE TABLE IF NOT EXISTS providers (
                 id INTEGER PRIMARY KEY, proposal TEXT UNIQUE NOT NULL, state TEXT NOT NULL
             );
@@ -77,105 +77,106 @@ export class Catalog {
         this.sessions = new SessionStore(this.#db, clock);
     }
 
-    importResearchSessions(resolveRoom?: (owner: string, source: string) => string | undefined) {
-        for (const row of this.#db.prepare("SELECT topic,source,requester,report FROM research").all()) {
-            if (this.#db.prepare("SELECT 1 FROM learningSessions WHERE topic=? AND instr(body,?)>0").get(String(row.topic), String(row.source)))
-                continue;
-            const report = reportSchema.parse(JSON.parse(String(row.report)));
-            // A missing source leaves a pre-session report available only from the console.
-            this.sessions.create(
-                { room: resolveRoom?.(String(row.requester), String(row.source)) ?? "", owner: String(row.requester), source: String(row.source) },
-                "public_lookup",
-                String(row.topic),
-                [report.service, report.decision, report.evidence, report.unresolved].filter(Boolean).join(" · ").slice(0, 1800),
-            );
-        }
-    }
-    hasResearch(topic: string) {
-        return !!this.#db.prepare("SELECT 1 FROM research WHERE topic=?").get(publicTopicSchema.parse(topic));
-    }
-    stageResearch(topic: string, report: Report, channel: string, messageId: string, account: string) {
-        return this.storeResearch(topic, report, { source: reference(channel, messageId), owner: reference(account) });
-    }
-    storeResearch(topic: string, report: Report, ref: Pick<Origin, "source" | "owner">) {
-        const subject = publicTopicSchema.parse(topic);
-        this.#db
-            .prepare(`INSERT INTO research(topic,created,report,source,requester) VALUES(?,?,?,?,?)
-                ON CONFLICT(topic) DO UPDATE SET created=excluded.created, report=excluded.report, source=excluded.source, requester=excluded.requester`)
-            .run(subject, this.#clock.now(), JSON.stringify(reportSchema.parse(report)), ref.source, ref.owner);
-        return Number(this.#db.prepare("SELECT id FROM research WHERE topic=?").get(subject)?.id);
-    }
-    // The browser can select an existing report, but cannot choose the worker's input.
-    // Keep its original deletion links and refuse a stale result, even if SQLite reused the row ID.
-    researchRetry(id: number, created: number) {
-        const row = this.#db.prepare("SELECT topic,report,source,requester FROM research WHERE id=? AND created=?").get(id, created);
-        if (!row) return;
-        const existing = reportSchema.parse(JSON.parse(String(row.report)));
-        if (existing.decision !== "unresolved" && !(existing.decision === "candidate" && !checkLookup(existing))) return;
-        const topic = publicTopicSchema.parse(row.topic);
-        const args = [id, created, topic, String(row.source), String(row.requester), String(row.report)];
-        const where = "id=? AND created=? AND topic=? AND source=? AND requester=? AND report=?";
-        return {
-            topic,
-            source: String(row.source),
-            current: () => !!this.#db.prepare(`SELECT 1 FROM research WHERE ${where}`).get(...args),
-            save: (report: Report) =>
-                this.#db
-                    .prepare(`UPDATE research SET created=?, report=? WHERE ${where}`)
-                    .run(Math.max(created + 1, this.#clock.now()), JSON.stringify(reportSchema.parse(report)), ...args).changes === 1,
-        };
-    }
-    researchReports() {
-        return this.#db
-            .prepare(`SELECT r.*, l.id AS toolId,l.decision AS state FROM research r LEFT JOIN lookupReviews l ON l.draft=r.id
-                 WHERE l.decision='active' OR r.id IN (SELECT id FROM research ORDER BY created DESC,id DESC LIMIT 20)
-                 ORDER BY r.created DESC, r.id DESC`)
-            .all()
-            .map((row) => this.#researchView(row));
+    /** Saves what a run produced as a new version. A verified one waits for approval, anything else stays a draft. */
+    storeSkill(session: Pick<Session, "id" | "source" | "owner">, report: Report) {
+        const parsed = reportSchema.parse(report);
+        const state: SkillState = verified(parsed) ? "pending" : "draft";
+        const result = this.#db
+            .prepare("INSERT INTO skills(session,created,report,state,source,requester) VALUES(?,?,?,?,?,?)")
+            .run(session.id, this.#clock.now(), JSON.stringify(parsed), state, session.source, session.owner);
+        return Number(result.lastInsertRowid);
     }
 
-    #researchView(row: Record<string, unknown>) {
+    #skillView(row: Record<string, unknown>) {
         const report = reportSchema.parse(JSON.parse(String(row.report)));
-        const toolId = row.toolId == null ? null : Number(row.toolId);
+        const created = Number(row.created);
         return {
             id: Number(row.id),
-            topic: String(row.topic),
-            created: Number(row.created),
+            session: Number(row.session),
+            created,
+            state: String(row.state) as SkillState,
+            verified: verified(report),
+            revision: reference(String(row.id), String(created), String(row.report), String(row.state)),
             ...report,
-            revision: reference(
-                String(row.topic),
-                String(row.created),
-                String(row.report),
-                String(row.source),
-                String(row.requester),
-                String(toolId),
-            ),
-            validation: checkLookup(report) ?? null,
-            toolId,
-            state: (row.state ?? "pending") as "active" | "rejected" | "pending" | "revoked",
         };
     }
 
-    decideLookup(id: number, revision: string, action: LookupAction) {
+    skillRecord(id: number) {
+        const row = this.#db.prepare("SELECT * FROM skills WHERE id=?").get(id);
+        return row && this.#skillView(row);
+    }
+
+    latestSkill(session: number) {
+        const row = this.#db.prepare("SELECT * FROM skills WHERE session=? ORDER BY id DESC LIMIT 1").get(session);
+        return row && this.#skillView(row);
+    }
+
+    /** For the console: everything in use, and the latest versions. */
+    skills() {
+        return this.#db
+            .prepare(`SELECT * FROM skills WHERE state='active' OR id IN (SELECT id FROM skills ORDER BY id DESC LIMIT 20) ORDER BY id DESC`)
+            .all()
+            .map((row) => this.#skillView(row));
+    }
+
+    activeSkills(): ActiveSkill[] {
+        return this.#db
+            .prepare("SELECT * FROM skills WHERE state='active' ORDER BY id")
+            .all()
+            .flatMap((row) => {
+                const { id, skill } = this.#skillView(row);
+                return skill ? [{ id, name: skill.name, summary: skill.summary, whenToUse: skill.whenToUse, input: skill.input }] : [];
+            });
+    }
+
+    /** The exact version to run, only while it's active. */
+    skill(id: number): SkillSpec | undefined {
+        const row = this.#db.prepare("SELECT * FROM skills WHERE id=? AND state='active'").get(id);
+        const view = row && this.#skillView(row);
+        return view?.verified ? (view.skill ?? undefined) : undefined;
+    }
+
+    hasActiveSkill(topic: string) {
+        return !!this.#db.prepare("SELECT 1 FROM skills s JOIN learningSessions l ON l.id=s.session WHERE s.state='active' AND l.topic=?").get(topic);
+    }
+
+    /**
+     * Puts a verified version in use. It replaces the session's earlier version and any other skill with the same name,
+     * so the name stays a unique way to pick one.
+     */
+    activateSkill(id: number) {
+        return this.#decide(id, (view) => view.verified && (view.state === "pending" || view.state === "revoked"), "active");
+    }
+
+    decideSkill(id: number, revision: string, action: SkillAction) {
+        if (action === "approve")
+            return this.#decide(
+                id,
+                (view) => view.revision === revision && view.verified && (view.state === "pending" || view.state === "revoked"),
+                "active",
+            );
+        if (action === "reject")
+            return this.#decide(id, (view) => view.revision === revision && (view.state === "pending" || view.state === "draft"), "rejected");
+        return this.#decide(id, (view) => view.revision === revision && view.state === "active", "revoked");
+    }
+
+    #decide(id: number, allowed: (view: NonNullable<ReturnType<Catalog["skillRecord"]>>) => boolean, state: SkillState) {
         this.#db.exec("BEGIN IMMEDIATE");
         try {
-            const row = this.#db
-                .prepare("SELECT r.*,l.id AS toolId,l.decision AS state FROM research r LEFT JOIN lookupReviews l ON l.draft=r.id WHERE r.id=?")
-                .get(id);
-            const view = row && this.#researchView(row);
-            if (
-                !view ||
-                view.revision !== revision ||
-                view.decision !== "candidate" ||
-                (action === "revoke" ? view.state !== "active" : view.state !== "pending" && view.state !== "revoked") ||
-                (action === "approve" && !view.validation?.ready)
-            ) {
+            const view = this.skillRecord(id);
+            if (!view || !allowed(view)) {
                 this.#db.exec("ROLLBACK");
                 return false;
             }
-            this.#db
-                .prepare("INSERT OR REPLACE INTO lookupReviews(draft,decision) VALUES(?,?)")
-                .run(id, action === "approve" ? "active" : action === "revoke" ? "revoked" : "rejected");
+            if (state === "active") {
+                const name = view.skill?.name.toLowerCase();
+                for (const other of this.#db.prepare("SELECT * FROM skills WHERE state='active' AND id<>?").all(id)) {
+                    const item = this.#skillView(other);
+                    if (item.session === view.session || item.skill?.name.toLowerCase() === name)
+                        this.#db.prepare("UPDATE skills SET state='superseded' WHERE id=?").run(item.id);
+                }
+            }
+            this.#db.prepare("UPDATE skills SET state=? WHERE id=?").run(state, id);
             this.#db.exec("COMMIT");
             return true;
         } catch (error) {
@@ -184,25 +185,13 @@ export class Catalog {
         }
     }
 
-    activeLookups() {
-        return this.#db
-            .prepare("SELECT l.id, r.topic FROM lookupReviews l JOIN research r ON r.id=l.draft WHERE l.decision='active'")
-            .all()
-            .map((row) => ({ id: Number(row.id), topic: String(row.topic) }));
-    }
-    lookupReport(toolId: number) {
-        const row = this.#db
-            .prepare("SELECT r.report FROM lookupReviews l JOIN research r ON r.id=l.draft WHERE l.id=? AND l.decision='active'")
-            .get(toolId);
-        return row && reportSchema.parse(JSON.parse(String(row.report)));
-    }
     forgetResearchSource(channel: string, id: string) {
         this.sessions.forget(reference(channel, id));
-        this.#db.prepare("DELETE FROM research WHERE source=?").run(reference(channel, id));
+        this.#db.prepare("DELETE FROM skills WHERE source=?").run(reference(channel, id));
     }
     forgetResearchAccount(account: string) {
         this.sessions.forgetOwner(reference(account));
-        this.#db.prepare("DELETE FROM research WHERE requester=?").run(reference(account));
+        this.#db.prepare("DELETE FROM skills WHERE requester=?").run(reference(account));
     }
 
     enableProviderReview() {

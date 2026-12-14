@@ -15,7 +15,9 @@ const learningAccount = z.string().regex(/^(discord|qq):[0-9]+$/);
 const learningSwitches = { practice: z.boolean().default(false), traceMoe: z.boolean().default(false) };
 const automatic = z.enum(["automatic", "disabled"]).default("automatic");
 const approval = z.enum(["approval", "disabled"]).default("approval");
-const learningPermissions = z.strictObject({ research: automatic, createSkills: automatic, installTools: approval, externalUploads: approval });
+// automatic: a skill she wrote goes into use as soon as it passes its fresh-workspace run. approval: the operator approves it first.
+const installation = z.enum(["approval", "automatic", "disabled"]).default("approval");
+const learningPermissions = z.strictObject({ research: automatic, createSkills: automatic, installTools: installation, externalUploads: approval });
 
 export const appConfigSchema = z.strictObject({
     ...llmConfigSchema.shape,

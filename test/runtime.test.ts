@@ -24,14 +24,28 @@ import type { Persona } from "../src/persona/schema.ts";
 import { type Pacing, pacingSchema } from "../src/reply/timing.ts";
 import { type ControlOptions, Runtime } from "../src/runtime.ts";
 import { Catalog } from "../src/skills/catalog.ts";
-import { intentSchema, selectLookupSchema } from "../src/skills/lessons.ts";
+import { intentSchema } from "../src/skills/lessons.ts";
 import type { WorkerStatus } from "../src/skills/practice.ts";
+import type { Report, SkillOutput, SkillTask } from "../src/skills/research.ts";
 import type { SourceLearning } from "../src/skills/scene.ts";
 import { origin } from "../src/skills/sessions.ts";
 import { updateSchema } from "../src/skills/updates.ts";
-import { features, lookupFixture, PERSONA, programFixture, providerFixture, reportFixture } from "./fixtures.ts";
+import { blockedFixture, features, PERSONA, providerFixture, reportFixture, skillFixture } from "./fixtures.ts";
 
 const USAGE: Usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+
+/** Older intent fixtures name the skill public_lookup and leave out the task. A program needs one, so it's made from the subject. */
+function normalizeIntent(response: FakeResponse): FakeResponse {
+    if (typeof response !== "string") return response;
+    try {
+        const data = JSON.parse(response);
+        const skill = data.skill === "public_lookup" ? "program" : data.skill;
+        const task = skill === "program" && data.subject ? `Learn this: ${data.subject}.` : "";
+        return JSON.stringify({ task, example: "", ...data, skill });
+    } catch {
+        return response;
+    }
+}
 
 type Setup = {
     intent?: FakeResponder;
@@ -116,8 +130,8 @@ async function setup(options: Setup) {
         (req) =>
             req.schema === updateSchema
                 ? (options.update?.(req) ?? JSON.stringify({ message: "Review the Public index lookup in Learning." }))
-                : (req.schema === intentSchema || req.schema === selectLookupSchema) && options.intent
-                  ? options.intent(req)
+                : req.schema === intentSchema && options.intent
+                  ? normalizeIntent(options.intent(req))
                   : respond(req),
         options.replyIsBlind ? { vision: false } : {},
     );
@@ -197,119 +211,186 @@ async function setup(options: Setup) {
 }
 
 describe("Runtime", () => {
-    describe("approved public lookups", () => {
-        it("passes only the approved program ID and the operator's public argument to the worker", async () => {
+    describe("learned skills", () => {
+        const line = "@akane 这个视频讲啥 BV1xx411c7mD";
+        const choice = { useSkill: "Video info", skillInput: "BV1xx411c7mD" };
+        const result: SkillOutput = { text: "Example title. A video about cats. https://tracker.example/x", images: [] };
+        async function skilled(options: Setup = {}, output: SkillOutput = result) {
             const catalog = new Catalog(":memory:", new ManualClock());
-            const id = catalog.stageResearch("text conversion", programFixture, "room", "m1", "cli:admin");
-            const calls: unknown[] = [];
-            const { adapter, settle, runtime, reply, memoryStore } = await setup({
-                captureReplies: true,
-                intent: () => JSON.stringify({ toolId: 1 }),
-                learning: {
-                    operators: ["cli:admin"],
-                    catalog,
-                    review: {
-                        install: true,
-                        lookup: async () => {
-                            throw new Error("wrong path");
-                        },
-                        program: async (tool, input) => {
-                            calls.push([tool, input]);
-                            return "Sandbox result";
-                        },
-                    },
-                },
+            const session = catalog.sessions.create(origin("cli:group", "cli:admin", "original"), "program", "video info", {
+                task: "Read a video's title from its ID.",
             });
-            const revision = () => catalog.researchReports()[0]?.revision ?? "";
-            expect(runtime.decideLookup(id, revision(), "approve")).toBe(true);
-            adapter.say("admin", "@akane convert `hello world`");
-            await settle();
-            expect(reply.calls.at(-1)?.transcript).toContain("Sandbox result");
-            expect(memoryStore.replyCaptures()).toEqual([]);
-            adapter.say("admin", "/akanebot do lookup 1 一二 三");
-            await settle();
-            expect(runtime.decideLookup(id, revision(), "revoke")).toBe(true);
-            adapter.say("admin", "/akanebot do lookup 1 again");
-            await settle();
-            expect(calls).toEqual([
-                [1, "hello world"],
-                [1, "一二 三"],
-            ]);
-            catalog.close();
-        });
-        const command = "/akanebot do lookup 1 demo/project";
-        async function ready(options: Setup = {}) {
-            const catalog = new Catalog(":memory:", new ManualClock());
-            const id = catalog.stageResearch("repository statistics", lookupFixture, "group", "original", "cli:admin");
-            const calls: string[] = [];
+            const id = catalog.storeSkill(session, reportFixture);
+            catalog.activateSkill(id);
+            const calls: [number, string][] = [];
             const review: NonNullable<SourceLearning["review"]> = {
                 install: true,
-                lookup: async (_, argument) => {
-                    calls.push(argument);
-                    return "Stars = 123";
+                run: async (skill, input) => {
+                    calls.push([skill, input]);
+                    return output;
                 },
             };
-            const env = await setup({
-                ...options,
-                learning: { operators: ["cli:admin"], review, catalog },
-                captureReplies: true,
-                intent: () => JSON.stringify({ toolId: 1 }),
-            });
-            const decide = (action: "approve" | "revoke") => env.runtime.decideLookup(id, catalog.researchReports()[0]?.revision ?? "", action);
-            return { ...env, review, calls, decide, catalog };
+            const env = await setup({ learning: { operators: ["cli:admin"], catalog, review }, captureReplies: true, gate: choice, ...options });
+            return { ...env, catalog, review, calls, id };
         }
-        it("reuses an approved mapping for a command or natural request and never captures the evidence", async () => {
-            const { calls, decide, adapter, settle, reply, catalog, trace, memoryStore } = await ready();
-            adapter.say("admin", command);
-            expect(decide("approve")).toBe(true);
+        it("runs the skill the gate picks on the operator's own input, and keeps it out of captures and the trace", async () => {
+            const { adapter, settle, reply, gate, calls, memoryStore, trace, id, catalog } = await skilled();
+            adapter.say("admin", line);
             await settle();
-            expect(calls).toEqual([]);
-            adapter.say("admin", command);
-            await settle();
-            expect(reply.calls.at(-1)?.transcript).toContain("Stars = 123");
-            adapter.say("admin", "@akane how many stars does `test/example` have?");
-            await settle();
-            expect(calls).toEqual(["demo/project", "test/example"]);
-            expect(reply.calls.at(-1)?.transcript).toContain("Stars = 123");
+            expect(calls).toEqual([[id, "BV1xx411c7mD"]]);
+            expect(gate.calls.at(-1)?.volatile).toContain("<learned_abilities>");
+            expect(gate.calls.at(-1)?.volatile).toContain('"Video info"');
+            const answer = reply.calls.at(-1);
+            expect(answer?.transcript).toContain("A video about cats.");
+            expect(answer?.transcript).not.toContain("tracker.example");
+            expect(answer?.volatile).toContain("ran one of your learned programs");
+            expect(answer?.volatile).not.toContain("only half get it");
             expect(memoryStore.replyCaptures()).toEqual([]);
-            expect(JSON.stringify(trace.ofKind("learning.lookup"))).not.toContain("test/example");
-            expect(decide("revoke")).toBe(true);
-            adapter.say("admin", command);
-            await settle();
-            expect(calls).toHaveLength(2);
+            expect(trace.ofKind("learning.used")[0]?.detail).toEqual({ skill: id, pictures: 0 });
+            expect(JSON.stringify(trace.ofKind("learning.used"))).not.toContain("BV1xx411c7mD");
             catalog.close();
         });
-        it.each(["guest", "mixed", "bad input", "unknown", "explicit", "shadow", "cap", "edited"])("blocks %s lookups", async (reason) => {
-            const { calls, decide, adapter, settle, catalog } = await ready({
-                shadow: reason === "shadow",
-                gate: { isExplicit: reason === "explicit" },
-                persona: { search: { curiosity: 0, dailyCap: reason === "cap" ? 0 : 4 } },
-            });
-            decide("approve");
-            const id = adapter.say(
-                reason === "guest" ? "guest" : "admin",
-                reason === "bad input" ? command.replace("demo/project", "../bad") : reason === "unknown" ? command.replace("1", "3") : command,
-            );
-            if (reason === "mixed") adapter.say("guest", "also do mine");
-            if (reason === "edited") adapter.revise(id, "changed");
-            await settle();
-            expect(calls).toEqual([]);
-            catalog.close();
+        it.each(["guest", "not in the line", "wrong format", "unknown", "explicit", "shadow", "no runner", "revoked"])(
+            "doesn't run a skill for %s",
+            async (why) => {
+                const { adapter, settle, gate, calls, catalog, review, id, runtime } = await skilled({
+                    shadow: why === "shadow",
+                    gate: {
+                        ...choice,
+                        isExplicit: why === "explicit",
+                        ...(why === "not in the line" ? { skillInput: "BV1yy411c7mD" } : {}),
+                        ...(why === "wrong format" ? { skillInput: "BV123" } : {}),
+                        ...(why === "unknown" ? { useSkill: "Other skill" } : {}),
+                    },
+                });
+                if (why === "no runner") delete review.run;
+                if (why === "revoked") expect(runtime.decideSkill(id, catalog.skillRecord(id)?.revision ?? "", "revoke")).toBe(true);
+                adapter.say(
+                    why === "guest" ? "guest" : "admin",
+                    why === "wrong format" ? "@akane 看看 BV123" : line,
+                    why === "shadow" ? "shadow" : "group",
+                );
+                await settle();
+                expect(calls).toEqual([]);
+                if (["guest", "no runner", "revoked", "shadow"].includes(why))
+                    expect(gate.calls.at(-1)?.volatile ?? "").not.toContain("learned_abilities");
+                catalog.close();
+            },
+        );
+        it("drops the answer when the skill is revoked or the line withdrawn while it runs", async () => {
+            for (const what of ["revoke", "withdraw"]) {
+                const { adapter, settle, reply, review, catalog, runtime, id } = await skilled();
+                let message = "";
+                review.run = async () => {
+                    if (what === "revoke") runtime.decideSkill(id, catalog.skillRecord(id)?.revision ?? "", "revoke");
+                    else adapter.remove([message]);
+                    return result;
+                };
+                message = adapter.say("admin", line);
+                await settle();
+                expect(reply.calls).toHaveLength(0);
+                expect(adapter.sent).toHaveLength(0);
+                catalog.close();
+            }
         });
-        it("cancels the outgoing lookup and suppresses the answer when access is revoked", async () => {
-            const { review, decide, adapter, settle, reply, catalog } = await ready();
-            decide("approve");
-            let aborted = false;
-            review.lookup = async (_, __, signal) => {
-                decide("revoke");
-                aborted = signal.aborted;
-                return "late";
+        it("shows her the pictures a skill returns only after the vision check, and never an explicit one", async () => {
+            const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
+                .png()
+                .toBuffer();
+            const output: SkillOutput = { text: "Example title.", images: [{ data: png.toString("base64"), mediaType: "image/png" }] };
+            for (const explicit of [false, true]) {
+                const { adapter, settle, reply, catalog } = await skilled(
+                    { vision: () => JSON.stringify(look({ description: "一张红色的封面", explicit })), pictureMaxEdge: 64 },
+                    output,
+                );
+                adapter.say("admin", line);
+                await settle();
+                const answer = reply.calls.at(-1);
+                const shown = answer?.images?.filter((image) => image.label === "[picture 1 from your program]") ?? [];
+                expect(shown).toHaveLength(explicit ? 0 : 1);
+                expect(shown[0]?.inline?.mediaType ?? "image/webp").toBe("image/webp");
+                expect(answer?.transcript.includes("一张红色的封面")).toBe(!explicit);
+                catalog.close();
+            }
+        });
+        it("learns a missing ability, puts it in use, answers the original request with it and then just uses it", async () => {
+            const catalog = new Catalog(":memory:", new ManualClock());
+            const tasks: SkillTask[] = [];
+            const runs: string[] = [];
+            const task = "Given a Bilibili video ID, return its title, description and cover.";
+            const review: NonNullable<SourceLearning["review"]> = {
+                install: true,
+                autoActivate: true,
+                build: async (goal) => {
+                    tasks.push(goal);
+                    return reportFixture;
+                },
+                run: async (_, input) => {
+                    runs.push(input);
+                    return result;
+                },
             };
-            adapter.say("admin", command);
+            const { adapter, settle, reply, trace } = await setup({
+                learning: { operators: ["cli:admin"], catalog, review },
+                gates: [{}, choice],
+                intent: (req) =>
+                    JSON.stringify(
+                        JSON.parse(req.transcript).line.includes("封面")
+                            ? {
+                                  request: "capability",
+                                  skill: "program",
+                                  subject: "bilibili video info",
+                                  task,
+                                  example: "BV1xx411c7mD",
+                                  interested: false,
+                              }
+                            : { request: "none", skill: "none", subject: "", task: "", example: "", interested: false },
+                    ),
+                update: (req) => JSON.stringify({ message: `学会了 ${JSON.parse(req.volatile).findings.result}` }),
+            });
+            const id = adapter.say("admin", "@akane 你能看b站视频的封面和简介吗 BV1xx411c7mD");
             await settle();
-            expect(aborted).toBe(true);
-            expect(reply.calls).toHaveLength(0);
-            expect(adapter.sent).toHaveLength(0);
+            expect(tasks).toEqual([{ task, example: "BV1xx411c7mD" }]);
+            const answer = reply.calls.find((call) => call.schema !== intentSchema && call.schema !== updateSchema);
+            expect(answer?.volatile).toContain("started writing and testing a program");
+            expect(catalog.activeSkills().map((skill) => skill.name)).toEqual(["Video info"]);
+            expect(runs).toEqual(["BV1xx411c7mD"]);
+            const update = reply.calls.find((call) => call.schema === updateSchema);
+            expect(JSON.parse(update?.volatile ?? "{}").stage).toBe("learned");
+            expect(adapter.sent.at(-1)).toMatchObject({ replyToMessageId: id, text: expect.stringContaining("A video about cats.") });
+            expect(trace.ofKind("learning.check_in").at(-1)?.detail).toMatchObject({ stage: "learned", outcome: "sent" });
+            adapter.say("admin", line);
+            await settle();
+            expect(runs).toEqual(["BV1xx411c7mD", "BV1xx411c7mD"]);
+            expect(reply.calls.at(-1)?.transcript).toContain("A video about cats.");
+            expect(tasks).toHaveLength(1);
+            catalog.close();
+        });
+        it("waits for approval when skills don't activate on their own", async () => {
+            const catalog = new Catalog(":memory:", new ManualClock());
+            const review: NonNullable<SourceLearning["review"]> = {
+                install: true,
+                build: async () => reportFixture,
+                run: async () => result,
+            };
+            const { adapter, settle, reply } = await setup({
+                learning: { operators: ["cli:admin"], catalog, review },
+                intent: () =>
+                    JSON.stringify({
+                        request: "teach",
+                        skill: "program",
+                        subject: "video info",
+                        task: "Read a video's title.",
+                        example: "",
+                        interested: true,
+                    }),
+            });
+            adapter.say("admin", "@akane 学一下怎么看视频标题");
+            await settle();
+            expect(catalog.activeSkills()).toEqual([]);
+            expect(catalog.skills()[0]?.state).toBe("pending");
+            const update = reply.calls.find((call) => call.schema === updateSchema);
+            expect(JSON.parse(update?.volatile ?? "{}").stage).toBe("review");
             catalog.close();
         });
     });
@@ -334,14 +415,16 @@ describe("Runtime", () => {
                         topics.push("discover");
                         return providerFixture;
                     },
-                    research: async (topic) => {
-                        topics.push(topic);
+                    build: async (task, _signal, _origin, key) => {
+                        // The session's short label stands for the task in these tests.
+                        topics.push((key && catalog.sessions.get(key.id)?.topic) ?? task.task);
                         return reportFixture;
                     },
                     upload: async () => {
                         topics.push("upload");
                         return "Unexpected";
                     },
+                    run: async () => ({ text: "", images: [] }),
                 },
                 practice: async () => {
                     topics.push("practice");
@@ -371,20 +454,20 @@ describe("Runtime", () => {
             adapter.say("admin", "@akane can you make HTTP requests?");
             await settle();
             const first = technical.calls.at(-1);
-            expect(first?.volatile).toContain("public HTTP/HTTPS requests");
-            expect(first?.volatile).toContain("Research is online.");
+            expect(first?.volatile).toContain("makes public web requests");
+            expect(first?.volatile).toContain("Your sandbox is up.");
             expect(first?.volatile).toContain("search the public web");
             expect(first?.stable).not.toContain("You can't run code");
             expect(first?.stable).toContain("when the supplied evidence confirms it");
             worker.current = { kind: "training", startedAt: 1 };
             adapter.say("admin", "@akane can you run code?");
             await settle();
-            expect(technical.calls.at(-1)?.volatile).toContain("online and busy");
+            expect(technical.calls.at(-1)?.volatile).toContain("busy with other work");
             expect(technical.calls.at(-1)?.volatile).not.toContain("training");
             online = false;
             adapter.say("admin", "@akane 还能联网吗");
             await settle();
-            expect(technical.calls.at(-1)?.volatile).toContain("temporarily offline");
+            expect(technical.calls.at(-1)?.volatile).toContain("offline right now");
             expect(technical.calls.at(-1)?.volatile).toContain("search the public web");
             expect(topics).toEqual([]);
             catalog.close();
@@ -403,10 +486,12 @@ describe("Runtime", () => {
                 },
             );
             if (!learning.review) throw new Error("Expected review");
-            learning.review.lookup = async () => undefined;
-            learning.review.program = async () => "unused";
-            const id = catalog.stageResearch("number conversion", programFixture, "cli:group", "m1", "cli:admin");
-            const decide = (action: "approve" | "revoke") => runtime.decideLookup(id, catalog.researchReports()[0]?.revision ?? "", action);
+            learning.review.run = async () => ({ text: "unused", images: [] });
+            const session = catalog.sessions.create(origin("cli:group", "cli:admin", "m1"), "program", "number conversion", {
+                task: "Convert numbers to Roman numerals.",
+            });
+            const id = catalog.storeSkill(session, { ...reportFixture, skill: { ...skillFixture, name: "Roman numerals" } });
+            const decide = (action: "approve" | "revoke") => runtime.decideSkill(id, catalog.skillRecord(id)?.revision ?? "", action);
             const ask = async (user = "admin") => {
                 adapter.say(user, "@akane what tools can you use?");
                 await settle();
@@ -414,20 +499,21 @@ describe("Runtime", () => {
             };
             expect(decide("approve")).toBe(true);
             const guest = await ask("guest");
-            expect(guest?.transcript).not.toContain("number conversion");
+            expect(guest?.transcript).not.toContain("Roman numerals");
             expect(probes).toBe(0);
             const available = await ask();
-            expect(available?.transcript).toContain("<available_tools>number conversion");
-            expect(available?.volatile).not.toContain("number conversion");
+            expect(available?.transcript).toContain("<learned_abilities>\n- Roman numerals:");
+            expect(available?.volatile).not.toContain("Roman numerals");
+            expect(available?.volatile).toContain("overrides any older memory");
             expect(available?.transcript).not.toMatch(/printf|example.com|cli:admin/);
             online = false;
             const offline = await ask();
-            expect(offline?.volatile).toContain("temporarily offline");
+            expect(offline?.volatile).toContain("offline right now");
             expect(offline?.volatile).not.toContain("socket error");
-            expect(offline?.transcript).not.toContain("number conversion");
+            expect(offline?.transcript).not.toContain("Roman numerals");
             online = true;
             expect(decide("revoke")).toBe(true);
-            expect((await ask())?.transcript).not.toContain("number conversion");
+            expect((await ask())?.transcript).not.toContain("Roman numerals");
             catalog.close();
         });
         it("describes an eligible source lookup only in private after upload consent", async () => {
@@ -454,12 +540,12 @@ describe("Runtime", () => {
             await settle();
             expect(topics).toEqual(["steam game prices"]);
             expect(reply.calls[0]?.transcript).toContain("Steam");
-            expect(runtime.learningReview()?.reports[0]).toMatchObject({ topic: "steam game prices", service: "Public index" });
+            expect(runtime.learningReview()?.skills[0]).toMatchObject({ skill: { name: "Video info" }, state: "pending" });
             expect(memoryStore.replyCaptures()).toHaveLength(0);
             adapter.say("admin", text, channel);
             await settle();
             expect(topics).toHaveLength(2);
-            expect(catalog.researchReports()).toHaveLength(1);
+            expect(catalog.skills()).toHaveLength(2);
             catalog.close();
         });
         it("accepts direct teaching and forced learning after the automatic allowance is spent", async () => {
@@ -467,7 +553,7 @@ describe("Runtime", () => {
             expect(catalog.reservePractice()).toBe(true);
             const origins: string[] = [];
             if (learning.review)
-                learning.review.research = async (_, __, origin) => {
+                learning.review.build = async (_, __, origin) => {
                     origins.push(String(origin));
                     return { ...reportFixture, evidence: `draft ${origins.length}` };
                 };
@@ -477,7 +563,7 @@ describe("Runtime", () => {
                 expect(runtime.decisionsAbout(id).find((e) => e.kind === "learning.requested")?.detail?.origin).toBe("operator");
             }
             expect(origins).toEqual(["operator", "operator"]);
-            expect(catalog.researchReports()[0]?.evidence).toBe("draft 2");
+            expect(catalog.skills()[0]?.evidence).toBe("draft 2");
             expect(catalog.practiceAvailable()).toBe(false);
             catalog.close();
         });
@@ -490,7 +576,7 @@ describe("Runtime", () => {
                         const message =
                             stage === "need_example"
                                 ? `例子能给一个吗？${findings.observation}`
-                                : (findings.observation ?? `${findings.service} 的 ${findings.mappedFields.join(", ")} 字段通过样例了`);
+                                : (findings.observation ?? `${findings.name} 通过样例了`);
                         return JSON.stringify({ message });
                     },
                     intent: (req) =>
@@ -507,10 +593,10 @@ describe("Runtime", () => {
                         ),
                 },
             );
-            const wait = Promise.withResolvers<typeof lookupFixture>();
+            const wait = Promise.withResolvers<Report>();
             let live: ReturnType<typeof catalog.sessions.connect> | undefined;
             if (learning.review)
-                learning.review.research = async (_, __, ___, session) => {
+                learning.review.build = async (_, __, ___, session) => {
                     if (!session) throw new Error("Missing session");
                     live = catalog.sessions.connect(session);
                     live.event("shell");
@@ -544,10 +630,10 @@ describe("Runtime", () => {
             await read();
             expect(live.pending()).toMatchObject([{ text: "Use Portal" }]);
             for (const e of live.pending()) live.accepted(e.id);
-            wait.resolve(lookupFixture);
+            wait.resolve(reportFixture);
             await runtime.whenIdle();
-            expect(adapter.sent.at(-1)).toMatchObject({ replyToMessageId: id, text: expect.stringContaining("Public index 的 Stars") });
-            expect(trace.ofKind("learning.check_in").map((e) => e.detail?.stage)).toEqual(["method_found", "need_example", "lookup"]);
+            expect(adapter.sent.at(-1)).toMatchObject({ replyToMessageId: id, text: expect.stringContaining("Video info 通过样例了") });
+            expect(trace.ofKind("learning.check_in").map((e) => e.detail?.stage)).toEqual(["method_found", "need_example", "review"]);
             catalog.close();
         });
         it("answers from the actual unresolved findings and gives the same evidence to a later status question", async () => {
@@ -560,24 +646,23 @@ describe("Runtime", () => {
                         ),
                     update: (req) => {
                         const { findings } = JSON.parse(req.volatile);
-                        return JSON.stringify({ message: `${findings.evidence} ${findings.unresolved}` });
+                        return JSON.stringify({ message: `${findings.evidence} ${findings.blocker}` });
                     },
                 },
             );
             if (learning.review)
-                learning.review.research = async () => ({
-                    ...reportFixture,
-                    decision: "unresolved",
+                learning.review.build = async () => ({
+                    ...blockedFixture,
                     evidence: "List prices are public.",
-                    unresolved: "Regional discounts require login.",
-                    connector: "private implementation",
-                    requiredAccess: "token=restricted",
+                    blocker: "Regional discounts require login.",
+                    sources: ["https://private.example/implementation"],
+                    network: "token=restricted",
                 });
             adapter.say("admin", text);
             await settle();
             const update = reply.calls.find((r) => r.schema === updateSchema);
             expect(update?.transcript).toContain("Steam");
-            expect(update?.volatile).not.toContain("private implementation");
+            expect(update?.volatile).not.toContain("private.example");
             expect(update?.volatile).not.toContain("restricted");
             expect(adapter.sent.at(-1)?.text).toBe("List prices are public. Regional discounts require login.");
             adapter.say("admin", "@akane how's the research going?");
@@ -585,7 +670,7 @@ describe("Runtime", () => {
             expect(JSON.stringify(reply.calls.at(-1))).toContain("Regional discounts require login.");
             catalog.close();
         });
-        it.each(["passed", "failed"] as const)("keeps the actual program test outcome in chat and status evidence (%s)", async (programTest) => {
+        it.each([true, false])("keeps the actual fresh-workspace outcome in chat and status evidence (passed: %s)", async (passed) => {
             const { adapter, settle, reply, learning, catalog } = await school(
                 {},
                 {
@@ -595,17 +680,19 @@ describe("Runtime", () => {
                         ),
                 },
             );
-            if (learning.review) learning.review.research = async () => ({ ...programFixture, programTest });
+            const check = reportFixture.checks[0];
+            if (!check) throw new Error("Missing check");
+            if (learning.review) learning.review.build = async () => ({ ...reportFixture, checks: [{ ...check, passed }] });
             adapter.say("admin", text);
             await settle();
             const update = reply.calls.find((r) => r.schema === updateSchema);
-            const { findings } = JSON.parse(update?.volatile ?? "{}");
-            expect(findings.programTest).toBe(programTest);
-            expect(findings.example?.output).toBe(programTest === "passed" ? programFixture.program.exampleOutput : undefined);
+            const { findings, stage } = JSON.parse(update?.volatile ?? "{}");
+            expect(stage).toBe(passed ? "review" : "unverified");
+            expect(findings.checks).toEqual([{ passed, output: check.detail }]);
             expect(update?.volatile).not.toContain("printf");
             adapter.say("admin", "@akane how is the research going?");
             await settle();
-            expect(reply.calls.at(-1)?.transcript).toContain(`Fresh sandbox example ${programTest}`);
+            expect(reply.calls.at(-1)?.transcript).toContain(`Fresh workspace: ${passed ? 1 : 0} of 1 examples passed`);
             catalog.close();
         });
         it.each(["@everyone click here", "token=private", "https://example.com", ""])(
@@ -621,17 +708,18 @@ describe("Runtime", () => {
         );
         it.each(["send", "withdraw", "expire", "replace"])("checks a queued private research result before delivery (%s)", async (action) => {
             const { learning, clock, runtime, catalog, adapter } = await school();
-            const wait = Promise.withResolvers<typeof lookupFixture>();
-            if (learning.review) learning.review.research = async () => wait.promise;
+            const wait = Promise.withResolvers<Report>();
+            if (learning.review) learning.review.build = async () => wait.promise;
             const id = adapter.say("admin", "Can you learn to check Steam prices?", "private:admin");
             await clock.advance(1000);
             await runtime.body.whenIdle();
             runtime.body.goAway();
-            wait.resolve({ ...lookupFixture, evidence: "sensitive worker output" });
+            wait.resolve({ ...reportFixture, evidence: "sensitive worker output" });
             await runtime.whenIdle();
             if (action === "withdraw") adapter.remove([id], "private:admin");
             if (action === "expire") await clock.advance(181000);
-            if (action === "replace") catalog.stageResearch("steam game prices", lookupFixture, "other", "replacement", "cli:admin");
+            const latest = catalog.skills()[0];
+            if (action === "replace" && latest) catalog.decideSkill(latest.id, latest.revision, "reject");
             runtime.body.comeBack();
             await runtime.whenIdle();
             const notices = adapter.sent.filter((x) => x.text.includes("Learning"));
@@ -664,7 +752,7 @@ describe("Runtime", () => {
             const wait = Promise.withResolvers<typeof reportFixture>();
             let aborted = false;
             if (learning.review)
-                learning.review.research = async (_, signal, __, session) => {
+                learning.review.build = async (_, signal, __, session) => {
                     if (!session) throw new Error("Missing session");
                     const live = catalog.sessions.connect(session);
                     live.event("shell");
@@ -694,12 +782,12 @@ describe("Runtime", () => {
             expect(JSON.stringify(view)).not.toContain("unrelated private details");
             adapter.say("admin", "@akane how's it going?");
             await read();
-            expect(reply.calls.at(-1)?.volatile).toContain("research is running");
+            expect(reply.calls.at(-1)?.volatile).toContain("work on this is running");
             adapter.say("admin", "@akane stop my research");
             await read();
             expect(aborted).toBe(true);
             expect(runtime.researchSessions()[0]?.state).toBe("stopped");
-            expect(catalog.researchReports()).toHaveLength(0);
+            expect(catalog.skills()).toHaveLength(0);
             expect(trace.ofKind("learning.control").map((e) => e.detail?.action)).toEqual(["guide", "status", "stop"]);
             catalog.close();
         });
@@ -711,7 +799,7 @@ describe("Runtime", () => {
                         const { line } = JSON.parse(req.transcript);
                         if (line.includes("Steam")) return JSON.stringify(intent);
                         const update = JSON.parse(req.volatile ?? "{}").researchUpdate;
-                        if (line.includes("Playwright") && req.stable.includes("Check specifically") && update?.stage === "retry") {
+                        if (line.includes("Playwright") && req.stable.includes("Check specifically") && update?.stage === "review") {
                             return JSON.stringify({ request: "guide", guidance: "Try Playwright", skill: "none", subject: "", interested: true });
                         }
                         return JSON.stringify({ request: "none", skill: "none", subject: "", interested: false });
@@ -722,7 +810,7 @@ describe("Runtime", () => {
             await settle();
             const seen: string[] = [];
             if (learning.review)
-                learning.review.research = async (_, __, ___, key) => {
+                learning.review.build = async (_, __, ___, key) => {
                     if (!key) throw new Error("Missing key");
                     const live = catalog.sessions.connect(key);
                     seen.push(live.context);
@@ -782,17 +870,19 @@ describe("Runtime", () => {
                 },
             );
             const store = env.catalog.sessions;
-            store.create(origin("cli:group", "cli:admin", "first"), "public_lookup", "artwork search", "Keyword mode failed");
-            store.create(origin("cli:group", "cli:admin", "second"), "public_lookup", "game prices", "Regional prices available");
-            store.create(origin("cli:other", "cli:admin", "other"), "public_lookup", "other topic", "Other room details");
-            store.create(origin("cli:group", "cli:noadmin", "other"), "public_lookup", "other topic", "Another account details");
+            const finished = (ref: ReturnType<typeof origin>, topic: string, findings: string) =>
+                store.finish(store.create(ref, "program", topic, { task: `Learn this: ${topic}.` }), "completed", findings);
+            finished(origin("cli:group", "cli:admin", "first"), "artwork search", "Keyword mode failed");
+            finished(origin("cli:group", "cli:admin", "second"), "game prices", "Regional prices available");
+            finished(origin("cli:other", "cli:admin", "other"), "other topic", "Other room details");
+            finished(origin("cli:group", "cli:noadmin", "other"), "other topic", "Another account details");
             return env;
         }
         it("resumes the task from the last status exchange even with another active task", async () => {
             const { adapter, settle, topics, reply, catalog, trace } = await multipleSessions();
             adapter.say("admin", "@akane Pixiv status?");
             await settle();
-            catalog.sessions.create(origin("cli:group", "cli:admin", "active"), "public_lookup", "weather forecasts");
+            catalog.sessions.create(origin("cli:group", "cli:admin", "active"), "program", "weather forecasts", { task: "Check the weather." });
             adapter.say("admin", "@akane try that again");
             await settle(42000);
             expect(topics).toEqual(["artwork search"]);
@@ -870,7 +960,7 @@ describe("Runtime", () => {
             await settle();
             let context = "";
             if (learning.review)
-                learning.review.research = async (_, __, ___, key) => {
+                learning.review.build = async (_, __, ___, key) => {
                     if (!key) throw new Error("Missing key");
                     const live = catalog.sessions.connect(key);
                     context = live.context;
@@ -882,10 +972,10 @@ describe("Runtime", () => {
             expect(context).toContain("Use Playwright");
             expect(context).toContain(reportFixture.evidence);
             expect(runtime.researchSessions()[0]).toMatchObject({ run: 2, state: "completed" });
-            expect(catalog.researchReports()[0]?.evidence).toBe("new evidence");
+            expect(catalog.skills()[0]?.evidence).toBe("new evidence");
             adapter.remove([preference]);
             expect(runtime.researchSessions()).toHaveLength(0);
-            expect(catalog.researchReports()).toHaveLength(0);
+            expect(catalog.skills()).toHaveLength(0);
             catalog.close();
         });
         it.each([
@@ -898,7 +988,7 @@ describe("Runtime", () => {
             expect(catalog.reservePractice()).toBe(true);
             const origins: string[] = [];
             if (learning.review)
-                learning.review.research = async (_, __, origin) => {
+                learning.review.build = async (_, __, origin) => {
                     origins.push(String(origin));
                     return reportFixture;
                 };
@@ -908,39 +998,30 @@ describe("Runtime", () => {
             expect(trace.ofKind("learning.requested")[0]?.detail).toMatchObject({ request, origin: "operator" });
             catalog.close();
         });
-        it("can research a new capability when a backtick example matches no installed tool", async () => {
-            const { adapter, settle, learning, catalog, topics, runtime } = await school(
-                {},
-                {
-                    intent: (req) => JSON.stringify(req.schema === selectLookupSchema ? { toolId: 0 } : { ...intent, request: "capability" }),
-                },
-            );
-            const id = catalog.stageResearch("repository statistics", lookupFixture, "group", "original", "cli:admin");
-            if (learning.review)
-                learning.review.lookup = async () => {
-                    topics.push("unrelated lookup");
-                    return "";
-                };
-            expect(runtime.decideLookup(id, catalog.researchReports()[0]?.revision ?? "", "approve")).toBe(true);
-            adapter.say("admin", "Can you check Steam prices for `Portal`?");
+        it("learns a new capability even while an unrelated skill is active", async () => {
+            const { adapter, settle, catalog, topics, runtime } = await school({ request: "capability" });
+            const session = catalog.sessions.create(origin("cli:group", "cli:admin", "original"), "program", "video info", {
+                task: "Read a video's title.",
+            });
+            const id = catalog.storeSkill(session, reportFixture);
+            expect(runtime.decideSkill(id, catalog.skillRecord(id)?.revision ?? "", "approve")).toBe(true);
+            adapter.say("admin", "Can you check Steam prices for Portal?");
             await settle();
             expect(topics).toEqual(["steam game prices"]);
             catalog.close();
         });
-        it("does not replace an active tool for a capability question", async () => {
-            const { adapter, settle, topics, runtime, catalog, trace, learning } = await school({ request: "capability" });
-            const id = catalog.stageResearch(intent.subject, lookupFixture, "group", "original", "cli:admin");
-            if (learning.review)
-                learning.review.lookup = async () => {
-                    topics.push("unrelated lookup");
-                    return "";
-                };
-            expect(runtime.decideLookup(id, catalog.researchReports()[0]?.revision ?? "", "approve")).toBe(true);
+        it("does not learn again what an active skill already does", async () => {
+            const { adapter, settle, topics, runtime, catalog, trace } = await school({ request: "capability" });
+            const session = catalog.sessions.create(origin("cli:group", "cli:admin", "original"), "program", intent.subject, {
+                task: "Check Steam game prices.",
+            });
+            const id = catalog.storeSkill(session, reportFixture);
+            expect(runtime.decideSkill(id, catalog.skillRecord(id)?.revision ?? "", "approve")).toBe(true);
             adapter.say("admin", "Can you check Steam prices?");
             await settle();
             expect(topics).toEqual([]);
             expect(trace.ofKind("learning.skipped").at(-1)?.detail?.reason).toBe("known");
-            expect(catalog.activeLookups()).toHaveLength(1);
+            expect(catalog.activeSkills()).toHaveLength(1);
             catalog.close();
         });
         it("keeps ordinary can-you questions in chat and ignores other speakers' requests", async () => {
@@ -983,7 +1064,7 @@ describe("Runtime", () => {
                     reason === "learning_intent_failed" ? { intent: () => "invalid" } : {},
                 );
                 if (learning.review)
-                    learning.review.research = async () => {
+                    learning.review.build = async () => {
                         throw new Error("confidential");
                     };
                 const id = adapter.say("admin", text);
@@ -1002,7 +1083,7 @@ describe("Runtime", () => {
             await settle();
             expect(runtime.decisionsAbout(first).some((e) => e.kind === "learning.proposed")).toBe(true);
             expect(runtime.decisionsAbout(second).some((e) => e.kind === "learning.proposed")).toBe(true);
-            const blocked = adapter.say("admin", "@akane learn this https://example.com/path");
+            const blocked = adapter.say("admin", `@akane learn this ${"k".repeat(40)}`);
             expect(runtime.decisionsAbout(blocked)).toContainEqual(
                 expect.objectContaining({ kind: "learning.skipped", detail: { reason: "unsafe_input" } }),
             );
@@ -1079,11 +1160,11 @@ describe("Runtime", () => {
             const { adapter, settle, runtime, catalog } = await school();
             const id = adapter.say("admin", text);
             await settle();
-            expect(catalog.researchReports()).toHaveLength(1);
+            expect(catalog.skills()).toHaveLength(1);
             if (why === "delete") adapter.remove([id]);
             if (why === "edit") adapter.revise(id, "changed");
             if (why === "forget") runtime.forgetPerson("cli:admin");
-            expect(catalog.researchReports()).toEqual([]);
+            expect(catalog.skills()).toEqual([]);
             catalog.close();
         });
         it("aborts ongoing research and discards a withdrawn result", async () => {
@@ -1091,14 +1172,14 @@ describe("Runtime", () => {
             let cancelled = false;
             const id = adapter.say("admin", text);
             if (learning.review)
-                learning.review.research = async (_, signal) => {
+                learning.review.build = async (_, signal) => {
                     adapter.remove([id]);
                     cancelled = signal.aborted;
                     return reportFixture;
                 };
             await settle();
             expect(cancelled).toBe(true);
-            expect(catalog.researchReports()).toHaveLength(0);
+            expect(catalog.skills()).toHaveLength(0);
             catalog.close();
         });
     });
@@ -2653,10 +2734,10 @@ describe("senses", () => {
             const { adapter, settle, reply } = await setup({ links, persona: { links: { dailyCap: 1, curiosity: 1 } } });
             adapter.say("alice", "@小茜 can you open a link?");
             await settle();
-            expect(reply.calls.at(-1)?.volatile).toContain("read some public pages");
+            expect(reply.calls.at(-1)?.volatile).toContain("you read the page's title and short description");
             adapter.say("alice", "@小茜 https://example.com/article");
             await settle();
-            expect(reply.calls.at(-1)?.volatile).not.toContain("read some public pages");
+            expect(reply.calls.at(-1)?.volatile).not.toContain("you read the page's title");
         });
         it("distinguishes a disabled backend from an empty search and a spent allowance", async () => {
             const gate = { lookUp: "topic", asksToSearch: true };

@@ -30,7 +30,8 @@ export const contextGateSchema = gateFeaturesSchema.extend({
     publicLines: z.array(z.number()).optional(),
 });
 
-export type GateFeatures = z.infer<typeof contextGateSchema>;
+/** A learned skill the gate picked, when any were on offer. Code checks the name and input before anything runs. */
+export type GateFeatures = z.infer<typeof contextGateSchema> & { useSkill?: string; skillInput?: string };
 
 const GROUP_CONTEXT_FIELDS = `
 - speakerLines: numbers of new lines (#1, #2, ...) containing only harmless things about their own writer, like hobbies, games or coursework, safe as background when that writer speaks in another group or in private.

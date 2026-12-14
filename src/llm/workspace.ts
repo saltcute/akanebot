@@ -78,6 +78,28 @@ export async function startGateway() {
     };
 }
 
+/** One file a program saved in /work/out, by its plain name. Missing, oversized or unusual files read as undefined. */
+export async function readOutFile(name: string, maxBytes: number) {
+    const response = await fetch("http://workspace:8080/file", {
+        method: "POST",
+        redirect: "error",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name }),
+    });
+    if (!response.ok || !response.body) {
+        await response.body?.cancel();
+        return;
+    }
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for await (const bytes of response.body) {
+        size += bytes.length;
+        if (size > maxBytes) return;
+        chunks.push(bytes);
+    }
+    return Buffer.concat(chunks);
+}
+
 const resultSchema = z.strictObject({ exitCode: z.number().int(), output: z.string().max(65536), truncated: z.boolean() });
 export async function shell(script: string, stdin = "", seconds = 90) {
     const response = await fetch("http://workspace:8080/run", {

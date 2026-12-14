@@ -1,7 +1,7 @@
 import type { DecisionTrace } from "../lib/trace.ts";
 import { finding } from "./checkpoints.ts";
 import type { JobOrigin } from "./practice.ts";
-import type { Report } from "./research.ts";
+import { type Report, type SkillOutput, type SkillTask, verified } from "./research.ts";
 import type { SourceLearning } from "./scene.ts";
 import {
     activePhase,
@@ -15,19 +15,19 @@ import {
     type Session,
     type SessionKey,
     type SkillKind,
+    sessionTask,
 } from "./sessions.ts";
 import { type Updates, watchUpdates } from "./updates.ts";
 
-const titleFor = (skill: SkillKind) =>
-    skill === "image_source" ? "illustration source search" : skill === "anime_scene" ? "anime scene matching" : "public lookup";
+const titleFor = (skill: SkillKind) => (skill === "image_source" ? "illustration source search" : "anime scene matching");
 const resultSummary = (report: Report) =>
     [
-        finding(report.service),
+        report.skill ? finding(report.skill.name) : "",
         report.decision,
-        report.programTest && `Fresh sandbox example ${report.programTest}`,
+        report.checks.length ? `Fresh workspace: ${report.checks.filter((c) => c.passed).length} of ${report.checks.length} examples passed` : "",
         finding(report.evidence, 900),
-        finding(report.unresolved, 500),
-        finding(report.requiredAccess, 180),
+        finding(report.blocker, 500),
+        ...report.checks.filter((c) => !c.passed).map((c) => `Failed check: ${finding(c.detail, 160)}`),
     ]
         .filter(Boolean)
         .join(" · ")
@@ -74,7 +74,7 @@ export class Conversations {
         if (action === "status") {
             const recent = s.entries.findLast((e) => e.run === s.run && progressSchema.safeParse(e.kind).success);
             const count = s.entries.filter((e) => e.run === s.run && (e.kind === "ran" || e.kind === "searched")).length;
-            return `The research is ${s.state}. ${count} tool operations have finished.${recent && activePhase(s.state) ? ` Latest activity: ${recent.kind}` : ""} Report only supported progress. Never claim installation.`;
+            return `The work on this is ${s.state}. ${count} tool operations have finished.${recent && activePhase(s.state) ? ` Latest activity: ${recent.kind}` : ""} That's all you can see. Report only this, and never say you ran, sent or queued anything yourself or how close it is.`;
         }
         if (action === "stop") {
             if (!activePhase(s.state)) return trigger ? "The research has already ended." : undefined;
@@ -94,7 +94,7 @@ export class Conversations {
             if (!catalog.sessions.add(s, action === "resume" ? "guide" : action, guidance, ref?.source)) return;
             return action === "remember"
                 ? "You saved the preference for this skill and passed it on."
-                : "You passed this guidance to the ongoing research.";
+                : "You passed this direction on to the ongoing work. There's no new result yet.";
         }
         if (action === "remember") {
             if (!catalog.sessions.add(s, action, guidance, ref?.source)) return;
@@ -108,37 +108,41 @@ export class Conversations {
                 .then(() => {})
                 .catch(() => this.#trace.record("alert", { detail: { reason: "learning_failed", session: s.id } })),
         );
-        return "You resumed the research with the previous findings and guidance. The result isn't ready yet.";
+        return "You started another attempt with the previous findings and this direction. There's no result yet, and you'll follow up when there is. Don't claim you've run anything.";
     }
     #enabled(skill: SkillKind) {
         const { practice, review } = this.#learning;
         if (skill === "anime_scene") return !!practice;
         if (skill === "image_source") return !!review?.discover && review.install;
-        return !!review?.research;
+        return !!review?.build;
     }
 
-    async start(skill: SkillKind, topic: string | undefined, ref: Origin, mode: JobOrigin, signal: AbortSignal, valid: () => boolean, initial = "") {
+    async start(
+        skill: SkillKind,
+        topic: string | undefined,
+        ref: Origin,
+        mode: JobOrigin,
+        signal: AbortSignal,
+        valid: () => boolean,
+        initial = "",
+        goal?: SkillTask,
+    ) {
         const { sessions } = this.#learning.catalog;
-        const s = sessions.create(ref, skill, skill === "public_lookup" && topic ? topic : titleFor(skill));
+        const s = sessions.create(ref, skill, skill === "program" && topic ? topic : titleFor(skill), skill === "program" ? goal : undefined);
         if (initial) sessions.add(s, "guide", initial);
         if (mode === "operator") sessions.focus(ref, s);
         return this.#run(s, mode, ref, signal, valid);
     }
 
-    async retry(
-        id: number,
-        draft: { source: string; topic: string; current: () => boolean; save: (report: Report) => boolean },
-        signal: AbortSignal,
-    ) {
-        const { catalog } = this.#learning;
-        catalog.importResearchSessions();
-        const s = catalog.sessions.forSource(draft.source, draft.topic);
-        if (!s || activePhase(s.state) || this.#running.has(s.id)) return false;
-        const next = catalog.sessions.add(s, "resume", "");
-        return (
-            !!next &&
-            (await this.#run(next, "operator", undefined, signal, draft.current, (report) => (draft.save(report) ? id : undefined))) !== undefined
-        );
+    async #tryOut(id: number, input: string, signal: AbortSignal): Promise<SkillOutput | undefined> {
+        const run = this.#learning.review?.run;
+        if (!run || !this.#learning.catalog.skill(id)) return;
+        try {
+            return await run(id, input, signal);
+        } catch {
+            this.#trace.record("alert", { detail: { reason: "skill_failed", skill: id } });
+            return;
+        }
     }
 
     async #run(
@@ -147,7 +151,6 @@ export class Conversations {
         target: Origin | undefined,
         outer?: AbortSignal,
         valid: () => boolean = () => true,
-        saveDraft?: (report: Report) => number | undefined,
     ): Promise<number | undefined> {
         const { catalog, review, practice } = this.#learning;
         const { sessions } = catalog;
@@ -168,11 +171,17 @@ export class Conversations {
             }
             let save: () => number | undefined;
             let summary: string;
+            let program: Report | undefined;
             const key = { id: session.id, run: session.run };
-            if (session.skill === "public_lookup" && review?.research) {
-                const report = await review.research(session.topic, signal, mode, key);
+            if (session.skill === "program" && review?.build) {
+                const report = await review.build(sessionTask(session), signal, mode, key);
+                program = report;
                 summary = resultSummary(report);
-                save = () => (saveDraft ? saveDraft(report) : catalog.storeResearch(session.topic, report, session));
+                save = () => {
+                    const id = catalog.storeSkill(session, report);
+                    if (review.autoActivate && verified(report)) catalog.activateSkill(id);
+                    return id;
+                };
             } else if (session.skill === "image_source" && review?.discover && review.install) {
                 const provider = await review.discover(signal, mode, key);
                 summary = `${provider.service} · ${provider.terms}`;
@@ -194,7 +203,7 @@ export class Conversations {
             ) {
                 sessions.finish(session, "completed", summary);
                 const next = sessions.add(session, "resume", "");
-                if (next) return await this.#run(next, "operator", target, outer, valid, saveDraft);
+                if (next) return await this.#run(next, "operator", target, outer, valid);
                 return;
             }
             const id = save();
@@ -203,7 +212,9 @@ export class Conversations {
                 return;
             }
             sessions.finish(session, "completed", summary);
-            updates?.finished(id);
+            // Having learned it, she does what she was asked in the first place, and says how it went.
+            const output = program && session.example ? await this.#tryOut(id, session.example, signal) : undefined;
+            updates?.finished(id, output);
             return id;
         } catch (error) {
             if (!current()) {

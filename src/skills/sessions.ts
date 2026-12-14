@@ -3,11 +3,12 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { Clock } from "../lib/clock.ts";
 import { checkpoints, finding } from "./checkpoints.ts";
-import { publicTopicSchema } from "./research.ts";
+import { type SkillTask, taskSchema, topicSchema } from "./research.ts";
 
 export function reference(...ids: string[]) {
     return createHash("sha256").update(JSON.stringify(ids)).digest("hex");
 }
+// Guidance goes to the worker as the operator wrote it, links included. Only things that look like secrets are refused.
 export const guidanceSchema = z
     .string()
     .trim()
@@ -15,9 +16,11 @@ export const guidanceSchema = z
     .max(500)
     .refine(
         (text) =>
-            !/[\p{Cc}\p{Cf}]|https?:|www\.|@|\d{6}|[a-z\d_-]{32}|\b(?:token|password|secret|api[ _-]?key|credential|bearer|cookie)s?\b/iu.test(text),
+            !/[\p{Cc}\p{Cf}]|[\w.+-]+@[\w-]+\.[\w.]+|[A-Za-z\d_-]{32,}|\b(?:token|password|secret|api[ _-]?key|credential|bearer|cookie)s?\b/iu.test(
+                text,
+            ),
     );
-export const skillKinds = z.enum(["public_lookup", "image_source", "anime_scene"]);
+export const skillKinds = z.enum(["program", "image_source", "anime_scene"]);
 export type SkillKind = z.infer<typeof skillKinds>;
 export const controlSchema = z.enum(["guide", "remember", "resume", "stop", "status"]);
 export const rememberApproach = "Prefer the approach from the previous findings when it still applies.";
@@ -41,7 +44,28 @@ type Entry = {
     delivered?: boolean;
 };
 export type Session = SessionKey &
-    Origin & { topic: string; skill: SkillKind; state: Phase; updated: number; entries: Entry[]; checkpoint: string; inheritedFrom?: string };
+    Origin & {
+        topic: string;
+        skill: SkillKind;
+        /** For a program: what the operator asked for and the input from their line to test on. */
+        task?: string;
+        example?: string;
+        state: Phase;
+        updated: number;
+        entries: Entry[];
+        checkpoint: string;
+        inheritedFrom?: string;
+    };
+/** What the worker builds for a session. One from before tasks were stored goes by its label. */
+export function sessionTask(s: Pick<Session, "task" | "example" | "topic">): SkillTask {
+    return { task: s.task ?? `Build a reusable ability for: ${s.topic}.`, ...(s.example ? { example: s.example } : {}) };
+}
+
+// Sessions from before skills were programs researched a "public lookup".
+function decode(body: unknown): Session {
+    const s = JSON.parse(String(body)) as Omit<Session, "skill"> & { skill: string };
+    return { ...s, skill: s.skill === "public_lookup" ? "program" : (s.skill as Session["skill"]) };
+}
 export type LiveJob = {
     context: string;
     pending: () => { id: number; text: string }[];
@@ -80,20 +104,20 @@ export class SessionStore {
             ON s.id=f.session AND s.room=f.room AND s.owner=f.owner AND json_extract(s.body,'$.run')=f.run
             WHERE f.room=? AND f.owner=? AND f.at>?`)
             .get(ref.room, ref.owner, this.#clock.now() - 30 * 60_000);
-        return row ? JSON.parse(String(row.body)) : undefined;
+        return row ? decode(row.body) : undefined;
     }
     clearFocus(channel: string) {
         this.#db.prepare("DELETE FROM learningFocus WHERE room=?").run(reference(channel));
     }
     get(id: number): Session | undefined {
         const row = this.#db.prepare("SELECT body FROM learningSessions WHERE id=?").get(id);
-        return row ? JSON.parse(String(row.body)) : undefined;
+        return row ? decode(row.body) : undefined;
     }
     forSource(source: string, topic: string): Session | undefined {
         const row = this.#db
             .prepare("SELECT body FROM learningSessions WHERE topic=? AND json_extract(body,'$.source')=? ORDER BY id DESC LIMIT 1")
             .get(topic, source);
-        return row ? JSON.parse(String(row.body)) : undefined;
+        return row ? decode(row.body) : undefined;
     }
     list(scope?: Pick<Origin, "room" | "owner">): Session[] {
         const rows = scope
@@ -101,7 +125,7 @@ export class SessionStore {
                   .prepare("SELECT body FROM learningSessions WHERE room=? AND owner=? ORDER BY updated DESC,id DESC LIMIT 12")
                   .all(scope.room, scope.owner)
             : this.#db.prepare("SELECT body FROM learningSessions ORDER BY updated DESC,id DESC LIMIT 40").all();
-        return rows.map((row) => JSON.parse(String(row.body)));
+        return rows.map((row) => decode(row.body));
     }
     // The worker and bot can both append events. Serialize the short read/modify/write transaction.
     #edit(key: SessionKey, change: (s: Session) => void) {
@@ -131,17 +155,19 @@ export class SessionStore {
             if (index >= 0) s.entries.splice(index, 1);
         }
     }
-    create(ref: Origin, skill: SkillKind, topic: string, checkpoint = "") {
+    create(ref: Origin, skill: SkillKind, topic: string, goal?: SkillTask) {
+        const task = goal && taskSchema.parse(goal);
         const s: Session = {
             ...ref,
             skill,
-            topic: publicTopicSchema.parse(topic),
-            state: checkpoint ? "completed" : "queued",
+            topic: topicSchema.parse(topic),
+            ...(task ? { task: task.task, ...(task.example ? { example: task.example } : {}) } : {}),
+            state: "queued",
             run: 1,
             id: 0,
             updated: this.#clock.now(),
             entries: [],
-            checkpoint,
+            checkpoint: "",
         };
         const previous = this.#db
             .prepare(
@@ -149,9 +175,9 @@ export class SessionStore {
             )
             .get(ref.room, ref.owner, topic, skill);
         const saved = previous ? this.get(Number(previous.id)) : undefined;
-        this.#append(s, s.state, checkpoint);
+        this.#append(s, s.state);
         for (const e of saved?.entries.filter((item) => item.kind === "remember").slice(-10) ?? []) this.#append(s, "remember", e.text, e.source);
-        if (!checkpoint && saved?.checkpoint && s.entries.some((e) => e.kind === "remember" && e.text === rememberApproach)) {
+        if (saved?.checkpoint && s.entries.some((e) => e.kind === "remember" && e.text === rememberApproach)) {
             // Findings remain untrusted evidence. They are never promoted into operator instructions.
             s.checkpoint = saved.checkpoint;
             s.inheritedFrom = saved.inheritedFrom ?? saved.source;
@@ -199,10 +225,10 @@ export class SessionStore {
     forget(source: string) {
         this.#db.prepare("DELETE FROM learningFocus WHERE source=?").run(source);
         for (const row of this.#db.prepare("SELECT id,body FROM learningSessions WHERE instr(body,?)>0").all(source)) {
-            const s: Session = JSON.parse(String(row.body));
+            const s = decode(row.body);
             if (s.source === source || s.inheritedFrom === source || s.entries.some((e) => e.source === source)) {
                 this.#db.prepare("DELETE FROM learningSessions WHERE id=?").run(s.id);
-                this.#db.prepare("DELETE FROM research WHERE source=?").run(s.source);
+                this.#db.prepare("DELETE FROM skills WHERE session=?").run(s.id);
             }
         }
     }
@@ -220,10 +246,10 @@ export class SessionStore {
             this.#append(row, "running");
         });
         if (!s) throw new Error("Missing session");
-        // Reuse only the same session's public draft, never another room's work on a topic with the same name.
+        // Reuse only this session's own last version, never another room's work on a topic with the same name.
         const prior =
-            s.run > 1 && s.skill === "public_lookup"
-                ? this.#db.prepare("SELECT report FROM research WHERE topic=? AND requester=? AND source=?").get(s.topic, s.owner, s.source)
+            s.run > 1 && s.skill === "program"
+                ? this.#db.prepare("SELECT report FROM skills WHERE session=? ORDER BY id DESC LIMIT 1").get(s.id)
                 : undefined;
         const context = JSON.stringify({
             previousFindings: s.checkpoint,

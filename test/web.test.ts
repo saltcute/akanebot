@@ -22,9 +22,10 @@ import { type MemoryDraft, MemoryStore, type RelationshipRow, type SavedImageDra
 import { Runtime } from "../src/runtime.ts";
 import { Catalog } from "../src/skills/catalog.ts";
 import type { SourceLearning } from "../src/skills/scene.ts";
+import { origin } from "../src/skills/sessions.ts";
 import { createConfigView } from "../src/web/config-view.ts";
 import { isLoopback, resolveWebToken, WebServer } from "../src/web/server.ts";
-import { lookupFixture, PERSONA, providerFixture, reportFixture } from "./fixtures.ts";
+import { PERSONA, providerFixture, reportFixture } from "./fixtures.ts";
 
 const TOKEN = "correct-horse-battery-staple";
 const CHANNEL = "cli:group";
@@ -138,7 +139,10 @@ async function setup(options: { people?: People; configView?: () => unknown; lea
 describe("web console access", () => {
     it("offers authenticated research conversations and audits only the session and run IDs", async () => {
         const catalog = new Catalog(":memory:", new ManualClock(100));
-        catalog.stageResearch("artwork search", { ...reportFixture, decision: "unresolved" }, CHANNEL, "input", "cli:alice");
+        const first = catalog.sessions.create(origin(CHANNEL, "cli:alice", "input"), "program", "artwork search", {
+            task: "Search public artworks by keyword.",
+        });
+        catalog.sessions.finish(first, "completed", "Findings");
         const started = Promise.withResolvers<void>();
         const done = Promise.withResolvers<typeof reportFixture>();
         const learning: SourceLearning = {
@@ -146,7 +150,7 @@ describe("web console access", () => {
             catalog,
             review: {
                 install: true,
-                research: async (_, signal, __, key) => {
+                build: async (_, signal, __, key) => {
                     if (!key) throw new Error("Missing session");
                     catalog.sessions.connect(key).event("search");
                     signal.addEventListener("abort", () => done.resolve(reportFixture));
@@ -179,101 +183,42 @@ describe("web console access", () => {
         expect(trace.ofKind("control.web")).toHaveLength(3);
         catalog.close();
     });
-    it("approves only reviewed public lookups, checks the revision and audits each operator decision", async () => {
+    it("approves only verified skill versions, checks the revision and audits each operator decision", async () => {
         const catalog = new Catalog(":memory:", new ManualClock());
-        const id = catalog.stageResearch("repository statistics", lookupFixture, CHANNEL, "m1", "cli:alice");
-        const review: NonNullable<SourceLearning["review"]> = { install: true, lookup: async () => undefined };
+        const session = catalog.sessions.create(origin(CHANNEL, "cli:alice", "m1"), "program", "video info", { task: "Read a video's title." });
+        const id = catalog.storeSkill(session, reportFixture);
+        const failed = catalog.storeSkill(session, {
+            ...reportFixture,
+            checks: [{ ...reportFixture.checks[0], passed: false }] as typeof reportFixture.checks,
+        });
+        const review: NonNullable<SourceLearning["review"]> = { install: true, run: async () => ({ text: "", images: [] }) };
         const { call, trace, json } = await setup({ learning: { catalog, review, operators: ["cli:alice"] } });
-        const path = "/api/learning/lookups";
-        const report = async () => (await json("/api/learning")).review.reports[0];
-        const { revision } = await report();
+        const path = "/api/learning/skills";
+        const skill = async (wanted = id) => (await json("/api/learning")).review.skills.find((item: { id: number }) => item.id === wanted);
+        const { revision } = await skill();
         const send = (action: string, version: string, extra = {}) =>
             call(path, { method: "POST", body: JSON.stringify({ action, revision: version, id, ...extra }) });
         expect((await call(path, { method: "POST" }, null)).status).toBe(401);
-        expect((await send("approve", revision, { url: "https://a.example.org/" })).status).toBe(400);
+        expect((await send("approve", revision, { script: "echo hi" })).status).toBe(400);
         review.install = false;
         expect((await send("approve", revision)).status).toBe(409);
         review.install = true;
         expect((await send("approve", revision)).status).toBe(200);
-        expect(await report()).toMatchObject({ state: "active", toolId: 1 });
-        expect((await send("approve", revision)).status).toBe(409);
-        expect((await send("revoke", (await report()).revision)).status).toBe(200);
-        expect((await send("reject", (await report()).revision)).status).toBe(200);
-        expect(catalog.activeLookups()).toEqual([]);
+        expect(await skill()).toMatchObject({ state: "active", verified: true });
+        expect(JSON.stringify(await skill())).not.toMatch(/cli:alice|requester|"source"/);
+        expect((await send("approve", (await skill()).revision)).status).toBe(409);
+        expect((await send("revoke", (await skill()).revision)).status).toBe(200);
+        expect(catalog.activeSkills()).toEqual([]);
+        expect((await send("approve", (await skill()).revision)).status).toBe(200);
+        const unverified = await skill(failed);
+        const approveFailed = await call(path, {
+            method: "POST",
+            body: JSON.stringify({ action: "approve", revision: unverified.revision, id: failed }),
+        });
+        expect(approveFailed.status).toBe(409);
         expect(trace.ofKind("control.web").map((e) => e.detail)).toEqual(
-            ["approve", "revoke", "reject"].map((action) => ({ action: `lookup_${action}`, id })),
+            ["approve", "revoke", "approve"].map((action) => ({ action: `skill_${action}`, id })),
         );
-        catalog.close();
-    });
-    it("retries only a saved unresolved subject, keeps its provenance and refuses parallel and stale retries", async () => {
-        const catalog = new Catalog(":memory:", new ManualClock(120));
-        const id = catalog.stageResearch("pixiv artwork search", { ...reportFixture, decision: "unresolved" }, CHANNEL, "m1", "cli:alice");
-        const started = Promise.withResolvers<void>();
-        const done = Promise.withResolvers<typeof reportFixture>();
-        const inputs: unknown[] = [];
-        const learning: SourceLearning = {
-            operators: ["cli:alice"],
-            catalog,
-            review: {
-                install: true,
-                research: async (topic, signal, origin) => {
-                    inputs.push({ topic, aborted: signal.aborted, origin });
-                    started.resolve();
-                    return done.promise;
-                },
-            },
-        };
-        const { call, json, trace } = await setup({ learning });
-        const path = "/api/learning/research/retry";
-        const body = { id, created: 120 };
-        const send = (extra = {}) => call(path, { method: "POST", body: JSON.stringify({ ...body, ...extra }) });
-        expect((await call(path, { method: "POST", body: JSON.stringify(body) }, null)).status).toBe(401);
-        expect((await send({ topic: "arbitrary topic" })).status).toBe(400);
-        expect((await send({ created: 121 })).status).toBe(409);
-        const pending = send();
-        await started.promise;
-        expect((await json("/api/learning")).review.reports[0].retrying).toBe(true);
-        expect((await send()).status).toBe(409);
-        done.resolve({ ...reportFixture, decision: "manual" });
-        expect((await pending).status).toBe(200);
-        expect(inputs).toEqual([{ topic: "pixiv artwork search", aborted: false, origin: "operator" }]);
-        expect(trace.ofKind("control.web").map((e) => e.detail)).toEqual([{ action: "learning_retry", id }]);
-        expect(catalog.researchReports()[0]).toMatchObject({ id, created: 121, decision: "manual" });
-        expect((await send({ created: 121 })).status).toBe(409);
-        catalog.forgetResearchSource(CHANNEL, "m1");
-        expect(catalog.researchReports()).toEqual([]);
-        catalog.close();
-    });
-    it("keeps drafts on failure and discards late retry results on removal or replacement", async () => {
-        const catalog = new Catalog(":memory:", new ManualClock(200));
-        const draft = { ...reportFixture, decision: "unresolved" as const };
-        const id = catalog.stageResearch("game prices", draft, CHANNEL, "m1", "cli:alice");
-        const review: NonNullable<SourceLearning["review"]> = {
-            install: true,
-            research: async () => {
-                throw new Error("private worker error");
-            },
-        };
-        const { runtime, call } = await setup({ learning: { operators: ["cli:alice"], catalog, review } });
-        const retry = () => runtime.retryResearch(id, 200);
-        const response = await call("/api/learning/research/retry", { method: "POST", body: JSON.stringify({ id, created: 200 }) });
-        expect(response.status).toBe(503);
-        expect(await response.text()).not.toContain("private worker error");
-        expect(catalog.researchReports()[0]?.decision).toBe("unresolved");
-        review.research = async () => {
-            catalog.stageResearch("game prices", draft, CHANNEL, "m2", "cli:alice");
-            return reportFixture;
-        };
-        expect(await retry()).toBe("unavailable");
-        let aborted = false;
-        review.research = async (_, signal) => {
-            runtime.forgetPerson("cli:alice");
-            aborted = signal.aborted;
-            return reportFixture;
-        };
-        expect(await retry()).toBe("unavailable");
-        expect(aborted).toBe(true);
-        expect(catalog.researchReports()).toEqual([]);
         catalog.close();
     });
     it("shows the latest learning decision per message with only safe fields and keeps the full timeline in Why", async () => {
@@ -284,11 +229,11 @@ describe("web console access", () => {
         trace.record("learning.checking", fields);
         trace.record("learning.intent", { ...fields, detail: { request: "none", skill: "none", subject: "hidden topic" } });
         trace.record("learning.skipped", { ...fields, detail: { reason: "not_recognized", text: "private line" } });
-        trace.record("learning.requested", { channel: CHANNEL, messageId: "m2", detail: { skill: "public_lookup", subject: "hidden topic" } });
+        trace.record("learning.requested", { channel: CHANNEL, messageId: "m2", detail: { skill: "program", subject: "hidden topic" } });
         trace.record("body.back");
         const { events } = await json(path);
         expect(events).toMatchObject([
-            { kind: "learning.requested", messageId: "m2", detail: { skill: "public_lookup" } },
+            { kind: "learning.requested", messageId: "m2", detail: { skill: "program" } },
             { kind: "learning.skipped", messageId: "m1", detail: { reason: "not_recognized" } },
         ]);
         expect(JSON.stringify(events)).not.toMatch(/private line|hidden topic/);

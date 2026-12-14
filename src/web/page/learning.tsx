@@ -134,8 +134,8 @@ function Worker({ refreshId }: { refreshId: number }) {
     }, [poll, refreshId]);
 
     const status = worker && worker !== "error" && worker.state === "online" ? worker.status : null;
-    const jobName = (kind: "discovery" | "training" | "research" | "program") =>
-        ({ discovery: "Provider discovery", training: "Scene training", research: "Capability research", program: "Sandboxed program" })[kind];
+    const jobName = (kind: "discovery" | "training" | "research" | "skill") =>
+        ({ discovery: "Provider discovery", training: "Scene training", research: "Learning a skill", skill: "Running a skill" })[kind];
     return (
         <section class="card card-border bg-base-100" aria-label="Learning worker">
             <div class="card-body gap-3">
@@ -181,7 +181,7 @@ function Worker({ refreshId }: { refreshId: number }) {
                         ]}
                     />
                 ) : worker && worker !== "error" && worker.state === "offline" ? (
-                    <p>The worker did not respond. Check the service logs. Approved lookups can still run.</p>
+                    <p>The worker did not respond. Check the service logs. Learned skills can't run until it's back.</p>
                 ) : null}
             </div>
         </section>
@@ -227,133 +227,131 @@ function RecentLearning({ refreshId }: { refreshId: number }) {
     );
 }
 
-function LookupReview({ report, allowed, refresh }: { report: Review["reports"][number]; allowed: boolean; refresh: () => Promise<void> }) {
-    const { lookup, program, validation, state, toolId, revision, id } = report;
-    const active = state === "active";
+type Skill = Review["skills"][number];
+
+function SkillCard({ item, review, refresh }: { item: Skill; review: Review; refresh: () => Promise<void> }) {
+    const { id, revision, state, skill, checks } = item;
     const [busy, setBusy] = useState(false);
-    if (report.decision !== "candidate") return null;
-    if (state === "rejected") return <p>This version was rejected. A new research request can propose a replacement.</p>;
-    const spec = program ?? lookup;
-    if (!spec || !validation)
-        return (
-            <p>
-                {program ? "The program did not pass its clean workspace test." : "No supported tool passed validation."} Retry research to request a
-                new version.
-            </p>
-        );
-    const noun = program ? "program" : "lookup";
     const decide = async (action: "approve" | "reject" | "revoke") => {
-        const title = { approve: `Approve ${noun}`, reject: "Reject draft", revoke: `Revoke ${noun}` }[action];
+        const title = { approve: "Approve skill", reject: "Reject version", revoke: "Revoke skill" }[action];
         const message = {
-            approve: lookup
-                ? `Allow all configured learning operators to send one public ${lookup.input} identifier to ${lookup.endpoint} on request in any live chat. Results may appear in that chat. Approval covers this version only.`
-                : "Allow all configured learning operators to run this exact program in a fresh container. It can install packages, contact public sites and send them its input. Its output may appear in chat. Review the entire script first.",
-            reject: "This version will remain inactive. No network request will be made.",
-            revoke: "Stop pending requests and remove permission for future lookups. Data already sent cannot be recalled.",
+            approve:
+                "Let Akane run this exact script in a fresh container when a configured operator asks for it in any live chat. It can install packages, contact public sites and send them its input. Its result may appear in that chat. Review the whole script first.",
+            reject: "This version stays unused.",
+            revoke: "Stop using this skill. A run already in flight has its result discarded. Data already sent cannot be recalled.",
         }[action];
-        if (!(await confirm({ title: `${title}?`, action: title, message, danger: action !== "approve" || !!program }))) return;
+        if (!(await confirm({ title: `${title}?`, action: title, message, danger: action !== "approve" }))) return;
         setBusy(true);
-        await act(() => api("/learning/lookups", { method: "POST", body: { id, revision, action } }), "Tool updated");
+        await act(() => api("/learning/skills", { method: "POST", body: { id, revision, action } }), "Skill updated");
         await act(refresh);
         setBusy(false);
     };
+    const tone = state === "active" ? "ok" : state === "pending" ? "accent" : "";
     return (
-        <section class="rounded-box bg-base-200 p-4 grid gap-3">
-            <div class="flex flex-wrap gap-2 items-center">
-                <h4 class="font-semibold">{program ? "Sandboxed program" : "Public lookup"}</h4>
-                <Pill tone={active ? "ok" : ""}>{state}</Pill>
-            </div>
-            {program && (
-                <>
-                    <p>Passed one example in a fresh workspace. Check the full script and its network use before approval.</p>
-                    <Facts
-                        rows={[
-                            ["Example input", program.exampleInput],
-                            ["Verified output", program.exampleOutput],
-                            ["Access", "Bash, temporary files, packages and public HTTP(S)"],
-                        ]}
-                    />
-                    <pre class="overflow-auto max-h-96 min-w-0 bg-base-100 rounded p-3 text-xs">{program.script}</pre>
-                </>
-            )}
-            {lookup && (
-                <>
-                    <code class="text-xs break-all">GET {lookup.endpoint}</code>
-                    <Facts
-                        rows={[
-                            ["Input", lookup.input],
-                            ["Example request", <code class="text-xs break-all">{validation.exampleUrl}</code>],
-                            [
-                                "Response fields",
-                                <div>
-                                    {lookup.fields.map((field) => (
-                                        <div key={field.path}>
-                                            <code>{field.path}</code> → {field.label} = {field.expected}
-                                        </div>
-                                    ))}
-                                </div>,
-                            ],
-                            [
-                                "Authentication",
-                                validation.credential ? (
-                                    validation.ready ? (
-                                        "Bearer key configured"
-                                    ) : (
-                                        <span>
-                                            Set <code class="break-all">{validation.credential}</code> in .env and restart.
-                                        </span>
-                                    )
-                                ) : (
-                                    "No key"
-                                ),
-                            ],
-                        ]}
-                    />
+        <article class="card card-border bg-base-100">
+            <div class="card-body gap-3 min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                    <h3 class="card-title break-words">
+                        <bdi>{skill?.name ?? "No skill"}</bdi>
+                    </h3>
+                    <Pill tone={tone}>{state}</Pill>
+                    <span class="text-xs text-base-content/60">
+                        Version #{id} · research #{item.session} · <Time at={item.created} />
+                    </span>
+                </div>
+                {skill && (
+                    <p class="break-words">
+                        <bdi>{skill.summary}</bdi>
+                    </p>
+                )}
+                {item.decision === "blocked" && (
+                    <p class="alert alert-warning break-words">
+                        <bdi>{item.blocker || "Blocked without a reason."}</bdi>
+                    </p>
+                )}
+                <Facts
+                    rows={[
+                        !!skill && ["Use when", <bdi>{skill.whenToUse}</bdi>],
+                        !!skill && [
+                            "Input",
+                            <span>
+                                <bdi>{skill.input.description}</bdi> · <code class="break-all">{skill.input.pattern}</code>
+                            </span>,
+                        ],
+                        [
+                            "Fresh workspace",
+                            checks.length ? `${checks.filter((c) => c.passed).length} of ${checks.length} examples passed` : "Not run",
+                        ],
+                        ["Network", <bdi>{item.network || "None stated"}</bdi>],
+                        ["Terms", <bdi>{item.terms || "None noted"}</bdi>],
+                        [
+                            "Sources",
+                            <div class="break-all">
+                                {item.sources.map((source) => (
+                                    <div key={source}>{source}</div>
+                                ))}
+                            </div>,
+                        ],
+                    ]}
+                />
+                {checks.length > 0 && (
                     <details>
-                        <summary class="cursor-pointer">Synthetic response test passed</summary>
-                        <pre class="text-xs whitespace-pre-wrap break-all">{lookup.exampleJson}</pre>
+                        <summary class="cursor-pointer text-sm">Example runs</summary>
+                        <div class="grid gap-2 mt-2">
+                            {checks.map((check) => (
+                                <div key={check.input} class="rounded bg-base-200 p-2">
+                                    <div class="flex gap-2 items-center">
+                                        <Pill tone={check.passed ? "ok" : "danger"}>{check.passed ? "passed" : "failed"}</Pill>
+                                        <code class="break-all">{check.input}</code>
+                                    </div>
+                                    <pre class="whitespace-pre-wrap break-words text-xs mt-1">{check.detail}</pre>
+                                </div>
+                            ))}
+                        </div>
                     </details>
-                </>
-            )}
-            {active && (
-                <p>
-                    Ask Akane about <code>{`\`${spec.exampleInput}\``}</code> or use{" "}
-                    <code>
-                        /akanebot do lookup {toolId} {spec.exampleInput}
-                    </code>
-                    . Replace the example with public input.
-                </p>
-            )}
-            {!allowed && <p>Tool execution is disabled in configuration.</p>}
-            <div class="flex flex-wrap gap-2">
-                {active ? (
-                    <button type="button" class="btn btn-error btn-outline btn-sm" disabled={busy} onClick={() => decide("revoke")}>
-                        Revoke {noun}
-                    </button>
-                ) : (
-                    <>
+                )}
+                <details>
+                    <summary class="cursor-pointer text-sm">What the worker found</summary>
+                    <p class="whitespace-pre-wrap break-words mt-2">
+                        <bdi>{item.evidence}</bdi>
+                    </p>
+                </details>
+                {skill && (
+                    <details>
+                        <summary class="cursor-pointer text-sm">Script</summary>
+                        <pre class="overflow-auto max-h-96 min-w-0 bg-base-200 rounded p-3 text-xs mt-2">{skill.script}</pre>
+                    </details>
+                )}
+                <div class="flex flex-wrap gap-2">
+                    {state === "active" && (
+                        <button type="button" class="btn btn-error btn-outline btn-sm" disabled={busy} onClick={() => decide("revoke")}>
+                            Revoke skill
+                        </button>
+                    )}
+                    {(state === "pending" || state === "revoked") && (
                         <button
                             type="button"
                             class="btn btn-primary btn-sm"
-                            disabled={busy || !allowed || !validation.ready}
+                            disabled={busy || !review.canApprove || !item.verified}
                             onClick={() => decide("approve")}
                         >
-                            Approve {noun}
+                            Approve skill
                         </button>
+                    )}
+                    {(state === "pending" || state === "draft") && (
                         <button type="button" class="btn btn-ghost btn-sm" disabled={busy} onClick={() => decide("reject")}>
-                            Reject draft
+                            Reject version
                         </button>
-                    </>
-                )}
+                    )}
+                </div>
             </div>
-        </section>
+        </article>
     );
 }
 
 function View() {
     const [review, setReview] = useState<LearningReview | undefined>(undefined);
     const [refreshId, setRefreshId] = useState(0);
-    const [retryId, setRetryId] = useState<number | null>(null);
     const refresh = async () => setReview((await api<{ review: LearningReview }>("/learning")).review);
     useEffect(() => {
         void act(refresh);
@@ -362,25 +360,6 @@ function View() {
         if (!(await confirm({ title: `${label}?`, action: label, message, danger: action === "allow" || action === "revoke" }))) return;
         await act(() => api("/learning", { method: "POST", body: { id, action } }), "Learning updated");
         await act(refresh);
-    };
-    const retry = async (report: Review["reports"][number]) => {
-        if (
-            !(await confirm({
-                title: "Retry research?",
-                message: `Send the saved public topic “${report.topic}” to Codex again using your ChatGPT subscription. This replaces the draft when a result comes back. Nothing will be installed.`,
-                action: "Retry research",
-                danger: false,
-            }))
-        )
-            return;
-        setRetryId(report.id);
-        await act(
-            () => api("/learning/research/retry", { method: "POST", body: { id: report.id, created: report.created } }),
-            "Research report updated",
-        );
-        await act(refresh);
-        setRetryId(null);
-        setRefreshId((value) => value + 1);
     };
     return (
         <main class="scroll bg-base-200">
@@ -407,71 +386,17 @@ function View() {
                     <p>Set learning.enabled and learning.operators in config.yaml to review providers here. Restart the bot after changing config.</p>
                 ) : (
                     <>
-                        <h2 class="text-lg font-semibold">Capability research</h2>
-                        {review.reports.length === 0 && (
-                            <p>No research drafts yet. Ask Akane to learn a public lookup, then refresh after the job finishes.</p>
-                        )}
-                        {review.reports.map((report) => (
-                            <article key={report.id} class="card card-border bg-base-100">
-                                <div class="card-body gap-3">
-                                    <h3 class="card-title break-words">
-                                        {report.topic} <Pill>{report.decision}</Pill>
-                                    </h3>
-                                    <p>
-                                        <Time at={report.created} /> ·{" "}
-                                        {report.decision === "unresolved"
-                                            ? "No verified integration to approve."
-                                            : report.decision === "manual"
-                                              ? "Manual workflow only. No installation available."
-                                              : "Check the proposed tool and its access before approving."}
-                                    </p>
-                                    <p class="whitespace-pre-wrap break-words">
-                                        <bdi>{report.evidence}</bdi>
-                                    </p>
-                                    <Facts
-                                        rows={[
-                                            ["Service", report.service],
-                                            ["Access", report.requiredAccess],
-                                            ["Data sent", report.dataSent],
-                                            ["Cost and retention", report.costAndRetention],
-                                            ["Unresolved", report.unresolved],
-                                            [
-                                                "Sources",
-                                                <div class="break-all">
-                                                    {report.sources.map((source) => (
-                                                        <div key={source}>{source}</div>
-                                                    ))}
-                                                </div>,
-                                            ],
-                                        ]}
-                                    />
-                                    {(report.connector || report.mockTests) && (
-                                        <details>
-                                            <summary class="cursor-pointer">Review untrusted connector and mock tests</summary>
-                                            <pre class="max-h-96 overflow-auto bg-base-200 p-3 text-xs">
-                                                {report.connector}
-                                                {"\n\n"}
-                                                {report.mockTests}
-                                            </pre>
-                                        </details>
-                                    )}
-                                    <LookupReview report={report} allowed={review.canApproveLookup} refresh={refresh} />
-                                    {(report.decision === "unresolved" ||
-                                        (report.decision === "candidate" && !report.validation && report.state !== "rejected")) && (
-                                        <div class="card-actions items-center">
-                                            <button
-                                                class="btn btn-sm btn-primary"
-                                                type="button"
-                                                disabled={!review.canRetry || retryId !== null || report.retrying}
-                                                onClick={() => retry(report)}
-                                            >
-                                                {retryId === report.id || report.retrying ? "Researching…" : "Retry research"}
-                                            </button>
-                                            {!review.canRetry && <span>Enable research and resume Akane to retry.</span>}
-                                        </div>
-                                    )}
-                                </div>
-                            </article>
+                        <h2 class="text-lg font-semibold">Learned skills</h2>
+                        <p class="text-sm">
+                            Programs Akane wrote when an operator asked for something she couldn't do. Every example runs again in a fresh workspace
+                            before a version can be used.{" "}
+                            {review.autoActivate
+                                ? "A version that passes goes into use straight away, because installTools is automatic."
+                                : "Approve a version that passes to put it in use."}
+                        </p>
+                        {review.skills.length === 0 && <p>No skills yet. Ask Akane in chat to do something she can't do yet.</p>}
+                        {review.skills.map((item) => (
+                            <SkillCard key={item.id} item={item} review={review} refresh={refresh} />
                         ))}
                         <h2 class="text-lg font-semibold">Image source tools</h2>
                         <p>

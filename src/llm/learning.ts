@@ -8,7 +8,19 @@ import { promisify } from "node:util";
 import type { Clock } from "../lib/clock.ts";
 import { validateDiscovery } from "../skills/provider.ts";
 import { type Correction, type Proposal, proposalSchema } from "../skills/recipe.ts";
-import { briefSchema, type Program, programInput, programOutput, type Report, reportSchema, workerReportSchema } from "../skills/research.ts";
+import {
+    meetsExpectations,
+    type Report,
+    reportSchema,
+    type SkillOutput,
+    type SkillSpec,
+    type SkillTask,
+    skillInput,
+    skillOutputSchema,
+    taskSchema,
+    type WorkerReport,
+    workerReportSchema,
+} from "../skills/research.ts";
 import type { LiveJob } from "../skills/sessions.ts";
 
 const image = "akanebot-learning:1";
@@ -106,31 +118,40 @@ export async function runWorker(clock: Clock, signal: AbortSignal, correction?: 
     return proposalSchema.parse(await runJob(clock, signal, correction ? "improve" : "scene", correction && JSON.stringify(correction), live));
 }
 
-export async function research(clock: Clock, signal: AbortSignal, brief: string, live?: LiveJob) {
-    const draft = workerReportSchema.parse(await runJob(clock, signal, "research", briefSchema.parse(brief), live));
-    if (draft.program) live?.event("testing", draft.evidence);
-    return testProgram(draft, signal, (program, input) => executeProgram(clock, signal, program, input));
+/** Codex builds and tests the skill. Then every example it gave runs again in a fresh workspace, which is all that counts. */
+export async function buildSkill(clock: Clock, signal: AbortSignal, task: SkillTask, live?: LiveJob): Promise<Report> {
+    const draft = workerReportSchema.parse(await runJob(clock, signal, "research", JSON.stringify(taskSchema.parse(task)), live));
+    if (draft.skill) live?.event("testing", `Running ${draft.skill.examples.length} example(s) again in a fresh workspace.`);
+    return testSkill(draft, signal, (skill, input) => executeSkill(clock, signal, skill.script, input));
 }
 
-export async function testProgram(
-    draft: Report,
+export async function testSkill(
+    draft: WorkerReport,
     signal: AbortSignal,
-    execute: (program: Program, input: string) => Promise<string>,
+    execute: (skill: SkillSpec, input: string) => Promise<SkillOutput>,
 ): Promise<Report> {
-    if (!draft.program || draft.lookup || draft.decision !== "candidate") return reportSchema.parse(draft);
-    let passed = false;
-    try {
-        const actual = await execute(draft.program, programInput.parse(draft.program.exampleInput));
-        passed = actual === programOutput.parse(draft.program.exampleOutput);
-    } catch {
-        // A failed trial is visible for review, never executable.
+    const checks: Report["checks"] = [];
+    const { skill } = draft;
+    if (draft.decision === "ready" && skill) {
+        for (const example of skill.examples) {
+            signal.throwIfAborted();
+            try {
+                const output = await execute(skill, example.input);
+                const passed = meetsExpectations(output, example.expect);
+                const pictures = output.images.length ? ` · ${output.images.length} picture(s)` : "";
+                checks.push({ input: example.input, passed, detail: `${output.text.slice(0, 560)}${pictures}`.slice(0, 600) });
+            } catch {
+                // A failed run is visible for review, never usable.
+                checks.push({ input: example.input, passed: false, detail: "The program failed or timed out." });
+            }
+        }
     }
     signal.throwIfAborted();
-    return { ...draft, programTest: passed ? "passed" : "failed" };
+    return reportSchema.parse({ ...draft, checks });
 }
 
-export async function executeProgram(clock: Clock, signal: AbortSignal, program: Program, input: string) {
-    return programOutput.parse(await runJob(clock, signal, "execute", JSON.stringify({ program, input: programInput.parse(input) })));
+export async function executeSkill(clock: Clock, signal: AbortSignal, script: string, input: string): Promise<SkillOutput> {
+    return skillOutputSchema.parse(await runJob(clock, signal, "execute", JSON.stringify({ script, input: skillInput.parse(input) })));
 }
 
 export async function discoverWorker(clock: Clock, signal: AbortSignal, live?: LiveJob) {
@@ -212,7 +233,8 @@ async function runJob(clock: Clock, signal: AbortSignal, action: Task, brief?: s
                 if (!args.includes("--interactive")) args.splice(1, 0, "--interactive");
                 args.push("live");
             }
-            const job = docker("docker", args, { signal: combined, maxBuffer: 256_000 });
+            // A skill's result can carry two pictures. Everything else is small.
+            const job = docker("docker", args, { signal: combined, maxBuffer: action === "execute" ? 16_000_000 : 256_000 });
             if (live) {
                 const { stdin, stdout: stream } = job.child;
                 if (!stream || !stdin) throw new Error("Missing worker streams");

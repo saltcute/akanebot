@@ -6,9 +6,19 @@ import { Codex } from "@openai/codex-sdk";
 import { z } from "zod";
 import { discoveryPrompt, discoverySchema } from "../skills/discovery.ts";
 import { improvementPrompt, prompt, proposalSchema } from "../skills/recipe.ts";
-import { programInput, programOutput, programSchema, researchPrompt, workerReportSchema } from "../skills/research.ts";
+import {
+    MAX_SKILL_IMAGE_BYTES,
+    MAX_SKILL_IMAGES,
+    MAX_SKILL_TEXT,
+    type SkillOutput,
+    skillInput,
+    skillOutputSchema,
+    skillPrompt,
+    taskSchema,
+    workerReportSchema,
+} from "../skills/research.ts";
 import { liveInput, liveTurn } from "./live-codex.ts";
-import { shell, startGateway } from "./workspace.ts";
+import { readOutFile, shell, startGateway } from "./workspace.ts";
 
 // Codex refuses to create its helper aliases under the system temporary directory.
 const home = "/home/node/.codex";
@@ -16,6 +26,15 @@ const account = "/account/auth.json";
 const auth = `${home}/auth.json`;
 const env = { HOME: "/home/node", CODEX_HOME: home, PATH: "/usr/local/bin:/usr/bin:/bin", SSL_CERT_FILE: "/app/roots.pem" };
 const binary = "/usr/local/bin/codex";
+
+/** Goes by the file's first bytes. The bot decodes it again before anyone looks. */
+function pictureType(bytes: Buffer): SkillOutput["images"][number]["mediaType"] | undefined {
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+    if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+    if (bytes.subarray(0, 4).toString("latin1") === "GIF8") return "image/gif";
+    if (bytes.subarray(0, 4).toString("latin1") === "RIFF" && bytes.subarray(8, 12).toString("latin1") === "WEBP") return "image/webp";
+    return undefined;
+}
 
 function loggedIn(): boolean {
     const check = spawnSync(binary, ["login", "status"], { env, encoding: "utf8" });
@@ -72,12 +91,22 @@ git --version && npm --version`);
         if (existsSync("/account/auth.json") || existsSync(auth)) throw new Error("Execution must be credential-free");
         const close = await startGateway();
         try {
-            const task = z.strictObject({ program: programSchema, input: programInput }).parse(JSON.parse(readFileSync(0, "utf8")));
-            const setup = await shell("python3 -m venv /work/venv");
-            if (setup.exitCode !== 0) throw new Error("Workspace setup failed");
-            const response = await shell(task.program.script, `${task.input}\n`, 60);
-            if (response.exitCode !== 0 || response.truncated) throw new Error("Program failed");
-            console.log(JSON.stringify(programOutput.parse(response.output)));
+            const task = z.strictObject({ script: z.string().min(1).max(20000), input: skillInput }).parse(JSON.parse(readFileSync(0, "utf8")));
+            const setup = await shell("python3 -m venv /work/venv && mkdir -p /work/out");
+            const saved = await shell("cat > /work/skill.sh", task.script);
+            if (setup.exitCode !== 0 || saved.exitCode !== 0) throw new Error("Workspace setup failed");
+            // Standard error is the script's own diagnostics. Only standard output is the result.
+            const response = await shell("bash /work/skill.sh 2>/dev/null", `${task.input}\n`, 60);
+            if (response.exitCode !== 0) throw new Error("Program failed");
+            const listing = await shell("find /work/out -maxdepth 1 -type f -printf '%f\\n' | sort | head -n 8");
+            const images: SkillOutput["images"] = [];
+            for (const name of listing.output.split("\n").filter((n) => /^\w[\w.-]{0,63}$/.test(n))) {
+                if (images.length >= MAX_SKILL_IMAGES) break;
+                const bytes = await readOutFile(name, MAX_SKILL_IMAGE_BYTES);
+                const mediaType = bytes && pictureType(bytes);
+                if (bytes && mediaType) images.push({ data: bytes.toString("base64"), mediaType });
+            }
+            console.log(JSON.stringify(skillOutputSchema.parse({ text: response.output.trim().slice(0, MAX_SKILL_TEXT), images })));
         } finally {
             close();
         }
@@ -147,7 +176,7 @@ git --version && npm --version`);
             action === "discover"
                 ? discoveryPrompt
                 : research
-                  ? researchPrompt(packet?.brief ?? readFileSync(0, "utf8"))
+                  ? skillPrompt(taskSchema.parse(JSON.parse(packet?.brief ?? readFileSync(0, "utf8"))))
                   : action === "improve"
                     ? improvementPrompt(JSON.parse(readFileSync(0, "utf8")))
                     : prompt;

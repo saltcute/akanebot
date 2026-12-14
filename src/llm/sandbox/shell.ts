@@ -1,8 +1,12 @@
 // This file runs only in the uncredentialed disposable container.
 import { spawn } from "node:child_process";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import { createServer } from "node:http";
 
 const maxOutput = 64 * 1024;
+// Pictures a skill saved for the bot. Only plain files directly in this directory can be read back.
+const outDir = "/work/out";
+const maxFile = 4 * 1024 * 1024;
 
 function run(script: string, stdin: string, seconds: number) {
     return new Promise<{ exitCode: number; output: string; truncated: boolean }>((resolve, reject) => {
@@ -22,9 +26,22 @@ function run(script: string, stdin: string, seconds: number) {
     });
 }
 
+async function outFile(name: unknown) {
+    if (typeof name !== "string" || !/^[\w.-]{1,64}$/.test(name) || name.startsWith(".")) throw new Error("Invalid file");
+    const path = `${outDir}/${name}`;
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.size > maxFile || (await realpath(path)) !== path) throw new Error("Invalid file");
+    return readFile(path);
+}
+
 // Only reachable on this job's internal Docker network. No host port is published.
 createServer(async (req, res) => {
-    if (req.headers.origin || req.method !== "POST" || req.url !== "/run" || req.headers["content-type"] !== "application/json") {
+    if (
+        req.headers.origin ||
+        req.method !== "POST" ||
+        (req.url !== "/run" && req.url !== "/file") ||
+        req.headers["content-type"] !== "application/json"
+    ) {
         res.writeHead(404).end();
         return;
     }
@@ -35,7 +52,13 @@ createServer(async (req, res) => {
             text += chunk;
             if (text.length > 100000) throw new Error("Invalid job");
         }
-        const { script, stdin = "", seconds = 90 } = JSON.parse(text);
+        const body = JSON.parse(text);
+        if (req.url === "/file") {
+            const bytes = await outFile(body.name);
+            res.writeHead(200, { "content-type": "application/octet-stream" }).end(bytes);
+            return;
+        }
+        const { script, stdin = "", seconds = 90 } = body;
         if (typeof script !== "string" || typeof stdin !== "string" || !Number.isInteger(seconds) || seconds < 1 || seconds > 180)
             throw new Error("Invalid job");
         const result = await run(script, stdin, seconds);

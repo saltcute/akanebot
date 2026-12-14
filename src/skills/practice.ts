@@ -4,17 +4,24 @@ import { z } from "zod";
 import type { Clock } from "../lib/clock.ts";
 import type { Catalog } from "./catalog.ts";
 import type { Discovery } from "./discovery.ts";
-import { checkLookup } from "./lookup.ts";
 import { validateDiscovery } from "./provider.ts";
 import { type Proposal, proposalSchema } from "./recipe.ts";
-import { type Program, programInput, programOutput, publicTopicSchema, type Report, reportSchema } from "./research.ts";
-import type { LiveJob, SessionKey } from "./sessions.ts";
+import {
+    acceptsInput,
+    invocationSchema,
+    type Report,
+    reportSchema,
+    type SkillOutput,
+    type SkillTask,
+    skillOutputSchema,
+    taskSchema,
+} from "./research.ts";
+import { type LiveJob, type SessionKey, sessionTask } from "./sessions.ts";
 
 export type Train = (clock: Clock, signal: AbortSignal, live?: LiveJob) => Promise<Proposal>;
 export type JobOrigin = "operator" | "automatic";
 export const LEARNING_SOCKET = "data/learn.sock";
-const jobInfo = z.strictObject({ kind: z.enum(["discovery", "training", "research", "program"]), startedAt: z.number().int() });
-const invocation = z.strictObject({ id: z.number().int().positive(), input: programInput });
+const jobInfo = z.strictObject({ kind: z.enum(["discovery", "training", "research", "skill"]), startedAt: z.number().int() });
 const statusSchema = z.strictObject({
     startedAt: z.number().int(),
     available: z.boolean(),
@@ -37,20 +44,21 @@ export async function workerStatus(clock: Clock, socketPath = LEARNING_SOCKET): 
     }
 }
 
-// The worker accepts fixed jobs and short public subjects. It never accepts a transcript, file or shell command.
-export async function invokeProgram(id: number, input: string, signal: AbortSignal, socketPath = LEARNING_SOCKET) {
-    const payload = invocation.parse({ id, input });
-    return programOutput.parse(await callWorker("/program", signal, socketPath, "operator", JSON.stringify(payload)));
+// The worker accepts fixed jobs, an operator's task and a skill ID with one input. Never a transcript, file or shell command.
+export async function runSkill(id: number, input: string, signal: AbortSignal, socketPath = LEARNING_SOCKET): Promise<SkillOutput> {
+    const payload = invocationSchema.parse({ id, input });
+    return skillOutputSchema.parse(await callWorker("/skill", signal, socketPath, "operator", JSON.stringify(payload)));
 }
 
-export function researchTopic(
-    topic: string,
+export function learnSkill(
+    task: SkillTask,
     signal: AbortSignal,
     socketPath = LEARNING_SOCKET,
     origin: JobOrigin = "automatic",
     session?: SessionKey,
 ) {
-    return callWorker("/research", signal, socketPath, origin, publicTopicSchema.parse(topic), session).then((value) => reportSchema.parse(value));
+    const body = JSON.stringify(taskSchema.parse(task));
+    return callWorker("/research", signal, socketPath, origin, body, session).then((value) => reportSchema.parse(value));
 }
 export function practice(signal: AbortSignal, socketPath = LEARNING_SOCKET, origin: JobOrigin = "automatic", session?: SessionKey) {
     return callWorker("/scene", signal, socketPath, origin, undefined, session).then((value) => proposalSchema.parse(value));
@@ -58,12 +66,13 @@ export function practice(signal: AbortSignal, socketPath = LEARNING_SOCKET, orig
 export function discover(signal: AbortSignal, socketPath = LEARNING_SOCKET, origin: JobOrigin = "automatic", session?: SessionKey) {
     return callWorker("/discover", signal, socketPath, origin, undefined, session).then(validateDiscovery);
 }
+const RESPONSE_LIMIT = { "/status": 16000, "/scene": 16000, "/discover": 16000, "/research": 80000, "/skill": 16_000_000 } as const;
 function callWorker(
-    path: "/status" | "/scene" | "/discover" | "/research" | "/program",
+    path: keyof typeof RESPONSE_LIMIT,
     signal: AbortSignal,
     socketPath: string,
     origin: JobOrigin = "automatic",
-    topic?: string,
+    body?: string,
     session?: SessionKey,
 ) {
     return new Promise<unknown>((resolve, reject) => {
@@ -80,7 +89,7 @@ function callWorker(
                 response.setEncoding("utf8");
                 response.on("data", (chunk) => {
                     data += chunk;
-                    if (data.length > (path === "/research" ? 80000 : 16000)) response.destroy(new Error("Invalid learning report"));
+                    if (data.length > RESPONSE_LIMIT[path]) response.destroy(new Error("Invalid learning report"));
                 });
                 response.on("error", reject);
                 response.on("end", () => {
@@ -94,7 +103,7 @@ function callWorker(
             },
         );
         req.on("error", reject);
-        req.end(topic);
+        req.end(body);
     });
 }
 
@@ -104,8 +113,8 @@ export function serveLearning(
     clock: Clock,
     train: Train,
     discoverJob?: (clock: Clock, signal: AbortSignal, live?: LiveJob) => Promise<Discovery>,
-    researchJob?: (clock: Clock, signal: AbortSignal, brief: string, live?: LiveJob) => Promise<Report>,
-    execute?: (clock: Clock, signal: AbortSignal, program: Program, input: string) => Promise<string>,
+    researchJob?: (clock: Clock, signal: AbortSignal, task: SkillTask, live?: LiveJob) => Promise<Report>,
+    execute?: (clock: Clock, signal: AbortSignal, script: string, input: string) => Promise<SkillOutput>,
 ) {
     const startedAt = clock.now();
     let current: WorkerStatus["current"] = null;
@@ -128,22 +137,23 @@ export function serveLearning(
             (req.url !== "/scene" &&
                 !(req.url === "/discover" && discoverJob) &&
                 !(req.url === "/research" && researchJob) &&
-                !(req.url === "/program" && execute))
+                !(req.url === "/skill" && execute))
         ) {
             res.writeHead(404).end();
             return;
         }
-        let topic = "";
-        let task: z.infer<typeof invocation> | undefined;
-        if (req.url === "/research" || req.url === "/program") {
+        let goal: SkillTask | undefined;
+        let task: z.infer<typeof invocationSchema> | undefined;
+        if (req.url === "/research" || req.url === "/skill") {
             try {
+                let body = "";
                 req.setEncoding("utf8");
                 for await (const part of req) {
-                    topic += part;
-                    if (topic.length > 140) throw new Error("Invalid subject");
+                    body += part;
+                    if (body.length > 2000) throw new Error("Invalid request");
                 }
-                if (req.url === "/program") task = invocation.parse(JSON.parse(topic));
-                else topic = publicTopicSchema.parse(topic);
+                if (req.url === "/skill") task = invocationSchema.parse(JSON.parse(body));
+                else goal = taskSchema.parse(JSON.parse(body));
             } catch {
                 res.writeHead(400).end();
                 return;
@@ -170,15 +180,15 @@ export function serveLearning(
             if (job.signal.aborted || res.destroyed) return;
             if (task && execute) {
                 // Resolve the immutable ID only after waiting for the queue. No script comes from the socket.
-                const report = catalog.lookupReport(task.id);
-                if (!report?.program || !checkLookup(report)) {
+                const skill = catalog.skill(task.id);
+                if (!skill || !acceptsInput(skill, task.input)) {
                     res.writeHead(409).end();
                     return;
                 }
-                current = { kind: "program", startedAt: clock.now() };
-                const output = programOutput.parse(await execute(clock, job.signal, report.program, task.input));
+                current = { kind: "skill", startedAt: clock.now() };
+                const output = skillOutputSchema.parse(await execute(clock, job.signal, skill.script, task.input));
                 job.signal.throwIfAborted();
-                if (!catalog.lookupReport(task.id)) throw new Error("Revoked");
+                if (catalog.skill(task.id)?.script !== skill.script) throw new Error("Revoked");
                 last = { ...current, finishedAt: clock.now(), result: "completed" };
                 res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(output));
                 return;
@@ -192,8 +202,8 @@ export function serveLearning(
                 const session = catalog.sessions.queued(ref);
                 if (
                     !session ||
-                    session.skill !== (topic ? "public_lookup" : req.url === "/discover" ? "image_source" : "anime_scene") ||
-                    (topic && session.topic !== topic)
+                    session.skill !== (goal ? "program" : req.url === "/discover" ? "image_source" : "anime_scene") ||
+                    (goal && sessionTask(session).task !== goal.task)
                 )
                     throw new Error("Stale session");
                 live = catalog.sessions.connect(ref);
@@ -202,17 +212,10 @@ export function serveLearning(
                 res.writeHead(429).end();
                 return;
             }
-            current = { kind: topic ? "research" : req.url === "/discover" ? "discovery" : "training", startedAt: clock.now() };
+            current = { kind: goal ? "research" : req.url === "/discover" ? "discovery" : "training", startedAt: clock.now() };
             const proposal =
-                topic && researchJob
-                    ? reportSchema.parse(
-                          await researchJob(
-                              clock,
-                              job.signal,
-                              `Learn the reusable skill: ${topic}. Build and test a local program or a public information lookup. Do not look up specific people or perform external actions on anyone's behalf.`,
-                              live,
-                          ),
-                      )
+                goal && researchJob
+                    ? reportSchema.parse(await researchJob(clock, job.signal, goal, live))
                     : req.url === "/discover" && discoverJob
                       ? validateDiscovery(await discoverJob(clock, job.signal, live))
                       : proposalSchema.parse(await train(clock, job.signal, live));

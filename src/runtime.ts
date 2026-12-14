@@ -73,7 +73,7 @@ import {
 import { type Persona, reactionChoicesIn } from "./persona/schema.ts";
 import { explainAliases, explainClocks, timeThere } from "./reply/aliases.ts";
 import { exceedsCodeLimit, toBursts } from "./reply/bursts.ts";
-import { capabilities } from "./reply/capabilities.ts";
+import { capabilities, linkAbility } from "./reply/capabilities.ts";
 import { type GuardLimits, SendGuard } from "./reply/guards.ts";
 import { answeredMessage, mentionablePeople, numberNewMessages, resolveMentions } from "./reply/mentions.ts";
 import { choosePictures, pictureLabel, type ShownPicture } from "./reply/pictures.ts";
@@ -87,19 +87,22 @@ import {
     renderReplyInstructions,
     renderReplyState,
     renderSavedImages,
+    renderSkillResult,
     renderTranscript,
     replySchema,
     timezoneNote,
 } from "./reply/prompt.ts";
 import { type ContextGroup, copiesExcerpt, RecentConversations } from "./reply/recent-context.ts";
 import { type Pacing, readingDelay, thinkingDelay, typingDelay } from "./reply/timing.ts";
-import { evaluate, type LookupAction, type ProviderAction } from "./skills/catalog.ts";
+import { type ActiveSkill, evaluate, type ProviderAction, type SkillAction } from "./skills/catalog.ts";
 import { Lessons } from "./skills/lessons.ts";
 import type { WorkerStatus } from "./skills/practice.ts";
 import { cropFor, selectScene } from "./skills/recipe.ts";
+import { plainResult, type SkillOutput } from "./skills/research.ts";
 import { blackBorders, type SourceLearning } from "./skills/scene.ts";
-import { type Control, publicSession, reference, type SessionKey, origin as sessionOrigin } from "./skills/sessions.ts";
-import { type CheckIn, composeUpdate, type ResearchUpdate } from "./skills/updates.ts";
+import { activePhase, type Control, publicSession, reference, type Session, type SessionKey, origin as sessionOrigin } from "./skills/sessions.ts";
+import { type CheckIn, composeUpdate, type ResearchUpdate, type SkillPicture } from "./skills/updates.ts";
+import { chooseSkill, renderSkillChoices, skillChoiceSchema } from "./skills/use.ts";
 
 export type ControlOptions = {
     commandPrefix: string;
@@ -250,6 +253,8 @@ export type BodySnapshot = {
 
 const KILL_REASON = "kill";
 const DEFAULT_SHEET_EDGE = 1024;
+/** How long a reply waits for one of her programs, queue included. */
+const SKILL_TIMEOUT_MS = 90_000;
 const ROUTINE_REASON = "routine";
 
 /** `names` is what each person here was last called, by user key. */
@@ -313,7 +318,6 @@ const LINK_SHARE_PER_PERSON = 0.4;
 /** Wires adapters to perception, the body, the gate and the send guards. */
 export class Runtime {
     #lessons?: Lessons;
-    #researchRetries = new Map<number, { controller: AbortController; current: () => boolean }>();
     #sourceGrants = new Map<string, { id: string; controller: AbortController; spent: boolean }>();
     readonly body: BodyActor;
     readonly guard: SendGuard;
@@ -346,20 +350,6 @@ export class Runtime {
     constructor(options: RuntimeOptions) {
         this.#options = options;
         if (options.learning?.review) {
-            const rooms = new Map<string, Map<string, string>>();
-            const learning = options.learning;
-            learning.catalog.importResearchSessions((owner, source) => {
-                const account = learning.operators.find((id) => reference(id) === owner && options.control.admins.includes(id));
-                if (!account) return;
-                if (!rooms.has(owner))
-                    rooms.set(
-                        owner,
-                        new Map(
-                            options.memoryStore.attendedReferences(account).map((m) => [reference(m.channel, m.messageId), reference(m.channel)]),
-                        ),
-                    );
-                return rooms.get(owner)?.get(source);
-            });
             this.#lessons = new Lessons({
                 learning: options.learning,
                 llm: options.llm,
@@ -466,7 +456,6 @@ export class Runtime {
 
     async stop(): Promise<void> {
         this.#invalidateUpdates();
-        this.#cancelRetries();
         this.#lessons?.cancel();
         this.#cancelSources();
         this.memory.stop();
@@ -490,12 +479,11 @@ export class Runtime {
             prefix: control.commandPrefix,
             admins: control.admins,
             state: this.#state,
-            learningOperators: this.#options.learning?.review?.research ? this.#options.learning.operators : undefined,
+            learningOperators: this.#options.learning?.review?.build ? this.#options.learning.operators : undefined,
         });
         if (command.handled) {
             if (this.#state.killed) {
                 this.#invalidateUpdates();
-                this.#cancelRetries();
                 this.#cancelSources();
                 this.#lessons?.cancel();
             } else if (this.#state.isMuted(key)) {
@@ -588,7 +576,7 @@ export class Runtime {
         for (const account of this.#people.accountsOf(user)) {
             this.#lessons?.cancel(undefined, undefined, account);
             this.#options.learning?.catalog.forgetResearchAccount(account);
-            this.#cancelRetries(true);
+            this.#lessons?.conversations.prune();
             for (const [key, grant] of this.#sourceGrants) {
                 if (privatePartnerKey(key) === account) grant.controller.abort();
             }
@@ -850,7 +838,6 @@ export class Runtime {
 
     kill(): void {
         this.#invalidateUpdates();
-        this.#cancelRetries();
         this.#lessons?.cancel();
         this.#cancelSources();
         this.#state.setKilled(true);
@@ -883,19 +870,12 @@ export class Runtime {
             install: review.install,
             uploads: Boolean(review.upload),
             automatic: Boolean(review.discover),
-            canRetry: Boolean(review.research) && !this.#state.killed,
-            canApproveLookup: review.install && Boolean(review.lookup),
-            reports: catalog.researchReports().map((row) => ({ ...row, retrying: this.#researchRetries.has(row.id) })),
+            canApprove: review.install && Boolean(review.run),
+            autoActivate: Boolean(review.autoActivate),
+            skills: catalog.skills(),
             providers: catalog.providers(),
             recipes: catalog.list().map((row) => ({ ...row, ...evaluate(row.recipe) })),
         };
-    }
-
-    #cancelRetries(onlyStale = false) {
-        if (onlyStale) this.#lessons?.conversations.prune();
-        for (const job of this.#researchRetries.values()) {
-            if (!onlyStale || !job.current()) job.controller.abort();
-        }
     }
 
     researchSessions() {
@@ -905,39 +885,20 @@ export class Runtime {
     }
 
     steerResearch(key: SessionKey, action: Control, text: string) {
-        if (this.#state.killed || !this.#options.learning?.review?.research) return false;
+        if (this.#state.killed || !this.#options.learning?.review?.build) return false;
         const accepted = this.#lessons?.conversations.control(key, action, text);
         if (!accepted) return false;
         this.noteOperatorAction(`research_${action}`, { id: key.id, run: key.run });
         return true;
     }
 
-    async retryResearch(id: number, created: number) {
+    /** Approving needs the skill to have passed its fresh-workspace run. Revoking stops it running, including any run in flight. */
+    decideSkill(id: number, revision: string, action: SkillAction) {
         const learning = this.#options.learning;
-        const research = learning?.review?.research;
-        if (!learning || !research || this.#state.killed || this.#researchRetries.has(id)) return "unavailable";
-        const draft = learning.catalog.researchRetry(id, created);
-        if (!draft) return "unavailable";
-        const controller = new AbortController();
-        this.#researchRetries.set(id, { controller, current: draft.current });
-        this.noteOperatorAction("learning_retry", { id });
-        try {
-            if (!(await this.#lessons?.conversations.retry(id, draft, controller.signal))) return "unavailable";
-            return "updated";
-        } catch {
-            return controller.signal.aborted ? "unavailable" : "failed";
-        } finally {
-            this.#researchRetries.delete(id);
-        }
-    }
-
-    decideLookup(id: number, revision: string, action: LookupAction) {
-        const learning = this.#options.learning;
-        if (!learning?.review || this.#researchRetries.has(id)) return false;
-        if (action === "approve" && (!learning.review.install || !learning.review.lookup)) return false;
-        if (!learning.catalog.decideLookup(id, revision, action)) return false;
-        this.#lessons?.cancelRevoked();
-        this.noteOperatorAction(`lookup_${action}`, { id });
+        if (!learning?.review) return false;
+        if (action === "approve" && (!learning.review.install || !learning.review.run)) return false;
+        if (!learning.catalog.decideSkill(id, revision, action)) return false;
+        this.noteOperatorAction(`skill_${action}`, { id });
         return true;
     }
 
@@ -1010,7 +971,7 @@ export class Runtime {
     #unsee(channel: string, messageId: string): void {
         this.#lessons?.cancel(channel, messageId);
         this.#options.learning?.catalog.forgetResearchSource(channel, messageId);
-        this.#cancelRetries(true);
+        this.#lessons?.conversations.prune();
         const grant = this.#sourceGrants.get(channel);
         if (grant?.id === messageId) grant.controller.abort();
         const perception = this.#channels.get(channel)?.perception;
@@ -1122,6 +1083,13 @@ export class Runtime {
                 const notice = m.isSelf && channel.checkIns.get(m.messageId);
                 return notice && notice.stage !== "conversation" && this.#options.clock.now() - m.sentAt < 10 * 60_000 ? [notice] : [];
             });
+            // Account IDs never reach a model. A line that contains one doesn't go to the worker.
+            const bare = (id: string) => id.slice(id.indexOf(":") + 1);
+            const accounts = new Set([
+                ...window.map((m) => m.sender.id),
+                ...this.#people.entries().flatMap((entry) => entry.ids.map(bare)),
+                ...this.#options.control.admins.map(bare),
+            ]);
             this.#lessons.offer(
                 message,
                 this.#persona,
@@ -1129,6 +1097,7 @@ export class Runtime {
                 muted ? "muted" : this.#shadowChannels.has(key) ? "shadow" : undefined,
                 checkIn,
                 recent,
+                accounts,
             );
         }
     }
@@ -1191,7 +1160,7 @@ export class Runtime {
         if (edited && this.#allowedChannels.has(key)) {
             this.#lessons?.cancel(key, message.messageId);
             this.#options.learning?.catalog.forgetResearchSource(key, message.messageId);
-            this.#cancelRetries(true);
+            this.#lessons?.conversations.prune();
         }
         const grant = this.#sourceGrants.get(key);
         if (edited && grant?.id === message.messageId) grant.controller.abort();
@@ -1312,7 +1281,9 @@ export class Runtime {
                     const source = target();
                     if (!source || lease.signal.aborted) return;
                     lease.setState("composing");
-                    const text = await composeUpdate(this.#options.llm, this.#persona, update, source.text, lease.signal);
+                    const pictures = await this.#skillPictures(update.output, lease.signal);
+                    if (!target() || lease.signal.aborted) return;
+                    const text = await composeUpdate(this.#options.llm, this.#persona, update, source.text, lease.signal, pictures);
                     if (!target() || lease.signal.aborted) return;
                     if (!text) {
                         trace.record("alert", {
@@ -1398,11 +1369,20 @@ export class Runtime {
         const replyNumbers = numberNewMessages(newMessages);
         const transcript = renderTranscript(window, persona, firstNewIndex, undefined, shareContext ? replyNumbers : undefined);
         const writers = this.#peopleIn(newMessages, clock.now());
+        // Her learned skills are on offer only when the operator is one of the people talking to her.
+        const offeredSkills = this.#offerableSkills(key, newMessages);
+        const withSkills = offeredSkills.length > 0;
         const gate = await llm.generate<GateFeatures>("gate", {
             stable: renderGateInstructions(persona, channel.ref, shareContext),
             transcript: `${renderPeople(writers)}${transcript}`,
-            volatile: "",
-            schema: shareContext ? contextGateSchema : gateFeaturesSchema,
+            volatile: withSkills ? renderSkillChoices(persona.name, offeredSkills) : "",
+            schema: shareContext
+                ? withSkills
+                    ? contextGateSchema.extend(skillChoiceSchema.shape)
+                    : contextGateSchema
+                : withSkills
+                  ? gateFeaturesSchema.extend(skillChoiceSchema.shape)
+                  : gateFeaturesSchema,
             maxOutput: GATE_MAX_OUTPUT,
             signal: lease.signal,
         });
@@ -1450,16 +1430,17 @@ export class Runtime {
         const decision = decideToSpeak(features, persona, mentioned, this.#gateRng, speakContext);
         // Learning depends on what the operator asked in their own line. The room cannot supply arguments.
         if (features.isExplicit || cost.overBudget()) this.#lessons?.skipPending(key, newMessages, features.isExplicit ? "explicit" : "budget");
+        // A skill she already has answers the request, so it doesn't also start her learning one.
+        const skillRun =
+            withSkills && decision.speak && !features.isExplicit && !cost.overBudget()
+                ? await this.#useSkill(key, offeredSkills, features, newMessages, perception, lease.signal)
+                : undefined;
+        if (skillRun) this.#lessons?.skipPending(key, newMessages, "skill_used");
         const lesson =
             !features.isExplicit && !cost.overBudget() && !this.#shadowChannels.has(key)
                 ? await this.#lessons?.attend(key, newMessages, {
                       clock,
-                      allowLookup: decision.speak && newMessages.length === 1 && !features.highStakes,
-                      chargeLookup: () => {
-                          if (this.vitals.searchesToday() >= persona.search.dailyCap) return false;
-                          this.vitals.noteSearch();
-                          return true;
-                      },
+                      abilities: this.#abilities(),
                       persona,
                       mood: day.mood,
                       battery,
@@ -1473,7 +1454,7 @@ export class Runtime {
                   })
                 : undefined;
         if (lease.signal.aborted || this.#state.killed || this.#state.isMuted(key)) return;
-        if (lesson?.failed || (lesson?.valid && !lesson.valid())) {
+        if (lesson?.failed || (lesson?.valid && !lesson.valid()) || (skillRun && !skillRun.valid())) {
             perception.settle(seenSeq);
             return;
         }
@@ -1550,11 +1531,16 @@ export class Runtime {
             if (!lease.signal.aborted) perception.settle(seenSeq);
             return;
         }
-        const searchResult = lesson?.evidence
-            ? renderLookup(lesson.evidence)
-            : source || lesson
-              ? ""
-              : await this.#maybeLookUp(key, features.lookUp, newMessages, searchAsked, lease.signal);
+        const searchResult = skillRun?.output
+            ? renderSkillResult(
+                  plainResult(skillRun.output.text),
+                  skillRun.pictures.map((picture) => picture.caption),
+              )
+            : lesson?.evidence
+              ? renderLookup(lesson.evidence)
+              : source || lesson || skillRun
+                ? ""
+                : await this.#maybeLookUp(key, features.lookUp, newMessages, searchAsked, lease.signal);
         const lookup = searchResult ?? "";
         const assessment = looked.find((item) => item.message.messageId === source?.messageId && item.image === source?.seenImage);
         const eligiblePicture =
@@ -1608,6 +1594,7 @@ export class Runtime {
                 !this.#shadowChannels.has(key) &&
                 !features.isExplicit &&
                 newMessages.every((m) => userKey(m) === askerKey),
+            sessions: askerKey ? this.#learningHere(key, askerKey) : [],
         });
         if (lease.signal.aborted) return;
         const situation = [
@@ -1617,7 +1604,14 @@ export class Runtime {
             ...(notifications.length ? [`The chat app shows a mention of you or a reply to you on ${notifications.join(", ")}.`] : []),
             ...(lowBattery ? ["You've been chatting all day and are running out of energy for it. Keep it very short."] : []),
             ...lateReplyNote(asker && talkedTo ? now - asker.sentAt : 0),
-            ...(lookup && !lesson?.evidence ? ["You just looked this up online and only half get it."] : []),
+            ...(lookup && !lesson?.evidence && !skillRun ? ["You just looked this up online and only half get it."] : []),
+            ...(skillRun
+                ? [
+                      skillRun.output
+                          ? "You just ran one of your learned programs on what they sent. Its result is in <lookup>: answer from it, and describe any pictures from what you see. Don't bring up the program unless they ask."
+                          : "You tried one of your learned programs on what they sent, but it failed this time. Never make up a result.",
+                  ]
+                : []),
             ...(source
                 ? [
                       evidence
@@ -1630,7 +1624,7 @@ export class Runtime {
                       `For message #${replyNumbers.get(lesson.id)} only. ${lesson.note} Stay in character. No image has been submitted for source lookup. Never discuss worker details, approvals or credentials.`,
                   ]
                 : []),
-            ...(searchAsked && !lookup && !source && !lesson
+            ...(searchAsked && !lookup && !source && !lesson && !skillRun
                 ? [
                       searchResult === undefined
                           ? "You didn't run a web search for this request. Don't pretend you did."
@@ -1663,7 +1657,13 @@ export class Runtime {
         const context = `${access.tools}${renderPeople(people)}${memories}${evidence ? renderLookup(evidence.note) : lookup}${renderSavedImages(offered)}${recent?.block ?? ""}`;
         // A source can disappear while the request is in flight or while she types.
         const lostContext = () => {
-            if (sourceValid() && (!lesson?.valid || lesson.valid()) && (!evidence?.valid || evidence.valid()) && (!recent || recent.valid()))
+            if (
+                sourceValid() &&
+                (!lesson?.valid || lesson.valid()) &&
+                (!skillRun || skillRun.valid()) &&
+                (!evidence?.valid || evidence.valid()) &&
+                (!recent || recent.valid())
+            )
                 return false;
             perception.settle(seenSeq);
             trace.record("reply.abandoned", { channel: key, ...idField, detail: { contextChanged: true } });
@@ -1679,6 +1679,10 @@ export class Runtime {
                 const label = pictureLabel(number, motionOf(picture), picture.frames?.frames, picture.frames?.seconds);
                 return { url: image.url, label, ...(inline ? { inline } : {}) };
             });
+            // What her own program brought back. She only sees them on a model that takes pictures, and has the captions either way.
+            if (llm.canSee(role))
+                for (const [index, picture] of (skillRun?.pictures ?? []).entries())
+                    images.push({ url: "", label: `[picture ${index + 1} from your program]`, inline: picture.inline });
             return llm.generate(role, {
                 stable,
                 transcript: `${context}${shown.length > 0 ? renderTranscript(window, persona, firstNewIndex, numbers, replyNumbers) : replyTranscript}`,
@@ -1724,7 +1728,7 @@ export class Runtime {
             feeling.reply = { change: result.data.affinityChange, user: answered ? userKey(answered) : askerKey };
         }
         const shouldReply = forced !== undefined || result.data.shouldReply;
-        if (this.#options.captureReplies && !source && !lesson && !access.tools) {
+        if (this.#options.captureReplies && !source && !lesson && !skillRun && !access.tools) {
             this.#captureReply(key, messageId, window, {
                 role,
                 stable,
@@ -2011,6 +2015,112 @@ export class Runtime {
             if (look) perception.describeForwardedImage(messageId, image, renderCaption(look.description, motionOf(fetched)));
         }
         return looked;
+    }
+
+    /** An operator account that's also an admin, and hasn't opted out. Only they can have her learn or run what she learned. */
+    #isOperator(account: string): boolean {
+        const { learning, control } = this.#options;
+        return !!learning?.operators.includes(account) && control.admins.includes(account) && !this.#state.isOptedOut(account);
+    }
+
+    #offerableSkills(key: string, newMessages: readonly ChatMessage[]): ActiveSkill[] {
+        const review = this.#options.learning?.review;
+        if (!review?.run || !review.install || this.#shadowChannels.has(key)) return [];
+        if (!newMessages.some((message) => !message.forwarded && this.#isOperator(userKey(message)))) return [];
+        return this.#options.learning?.catalog.activeSkills() ?? [];
+    }
+
+    /** Everything she can already do, so she doesn't set out to learn it again. */
+    #abilities(): string[] {
+        const { search, links, learning } = this.#options;
+        const reading = linkAbility(links);
+        return [
+            ...(search && !(search instanceof NoSearch) ? ["Searching the web for a short summary of a topic."] : []),
+            ...(reading ? [reading] : []),
+            ...(learning?.catalog.activeSkills().map((skill) => `${skill.name}: ${skill.summary}`) ?? []),
+        ];
+    }
+
+    /** What the operator has her working on in this chat: anything running, and what finished in the last half hour. */
+    #learningHere(key: string, account: string): Session[] {
+        const learning = this.#options.learning;
+        if (!learning?.review || !this.#isOperator(account)) return [];
+        const since = this.#options.clock.now() - 30 * 60_000;
+        return learning.catalog.sessions
+            .list({ room: reference(key), owner: reference(account) })
+            .filter((session) => activePhase(session.state) || session.updated > since);
+    }
+
+    /**
+     * Runs the skill the gate picked, if its input is word for word in the operator's own line. The result is discarded if the
+     * skill is revoked, or the line is edited or deleted, while it runs.
+     */
+    async #useSkill(
+        key: string,
+        skills: readonly ActiveSkill[],
+        features: GateFeatures,
+        newMessages: readonly ChatMessage[],
+        perception: ChannelPerception,
+        signal: AbortSignal,
+    ): Promise<{ output?: SkillOutput; pictures: SkillPicture[]; valid: () => boolean } | undefined> {
+        const { learning, trace, clock } = this.#options;
+        const run = learning?.review?.run;
+        if (!run || !learning || !features.useSkill) return;
+        const own = newMessages.filter((message) => !message.forwarded && this.#isOperator(userKey(message)));
+        const choice = chooseSkill(
+            skills,
+            features,
+            own.map((message) => message.text),
+        );
+        const source = choice && own.findLast((message) => message.text.includes(choice.input));
+        if (!choice || !source) {
+            trace.record("learning.skipped", { channel: key, detail: { reason: "invalid_skill_choice" } });
+            return;
+        }
+        const fields = { channel: key, messageId: source.messageId };
+        const valid = () =>
+            !this.#state.killed &&
+            !this.#state.isMuted(key) &&
+            !!learning.catalog.skill(choice.id) &&
+            this.#isOperator(userKey(source)) &&
+            perception.window().some((message) => message.messageId === source.messageId && !message.edited);
+        const timeout = new AbortController();
+        const stop = clock.setTimer(SKILL_TIMEOUT_MS, () => timeout.abort());
+        try {
+            const output = await run(choice.id, choice.input, AbortSignal.any([signal, timeout.signal]));
+            if (signal.aborted || !valid()) return { pictures: [], valid: () => false };
+            const pictures = await this.#skillPictures(output, signal);
+            trace.record("learning.used", { ...fields, detail: { skill: choice.id, pictures: pictures.length } });
+            return { output, pictures, valid };
+        } catch {
+            if (signal.aborted) return { pictures: [], valid: () => false };
+            trace.record("learning.failed", { ...fields, detail: { reason: "skill_failed", skill: choice.id } });
+            this.#alert("skill_failed", { ...fields, skill: choice.id });
+            return { pictures: [], valid };
+        } finally {
+            stop();
+        }
+    }
+
+    /**
+     * Pictures a skill returned, decoded and shrunk here, then looked at like any other picture. Explicit or sensitive ones are
+     * dropped, and nothing is kept once the reply is written.
+     */
+    async #skillPictures(output: SkillOutput | undefined, signal: AbortSignal): Promise<SkillPicture[]> {
+        const shown: SkillPicture[] = [];
+        const maxEdge = this.#options.pictureMaxEdge || DEFAULT_SHEET_EDGE;
+        for (const image of output?.images ?? []) {
+            if (signal.aborted) break;
+            const bytes = Buffer.from(image.data, "base64");
+            const frames = (await isAnimated(bytes)) ? await frameSheet(bytes, maxEdge) : undefined;
+            const inline = frames?.sheet ?? (await shrinkImage(bytes, maxEdge));
+            if (!inline) continue;
+            const fetched: FetchedImage = frames ? { animated: true, frames, inline } : { animated: false, inline };
+            const look = await this.#lookAt({ url: "" }, fetched, this.#persona, signal, true);
+            if (!look || look.explicit || look.sensitive) continue;
+            shown.push({ inline, caption: renderCaption(look.description, motionOf(fetched)) });
+        }
+        return shown;
     }
 
     /** An animation is judged on its frames, so one that turns explicit after a harmless start is never kept or shown again. */

@@ -33,7 +33,7 @@ export async function checkInServer(clock: Clock, emit: (event: Checkpoint, deta
             res.end("Milestone recorded. Continue researching.");
             return;
         }
-        const cancel = clock.setTimer(90000, () => wake?.("No new guidance. Continue if possible or finish as unresolved."));
+        const cancel = clock.setTimer(90000, () => wake?.("No new guidance. Continue if possible, or finish as blocked and say what you need."));
         wake = (result) => {
             cancel();
             wake = undefined;
@@ -47,7 +47,7 @@ export async function checkInServer(clock: Clock, emit: (event: Checkpoint, deta
     server.listen(path);
     await once(server, "listening");
     return {
-        guided: () => wake?.("New guidance was accepted in this turn. Follow it within the original scope."),
+        guided: () => wake?.("New guidance was accepted in this turn. Follow it. It overrides your earlier choices of method, source and scope."),
         close: () => {
             wake?.("Turn ended.");
             server.close();

@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { SystemClock } from "../lib/clock.ts";
-import { account, buildWorker, checkWorkspace, discoverWorker, executeProgram, research, runWorker, sandboxTask } from "../llm/learning.ts";
+import { account, buildSkill, buildWorker, checkWorkspace, discoverWorker, executeSkill, runWorker, sandboxTask } from "../llm/learning.ts";
 import { Catalog, evaluate, SKILL_PATH } from "../skills/catalog.ts";
 import { LEARNING_SOCKET, serveLearning } from "../skills/practice.ts";
 import { correctionSchema } from "../skills/recipe.ts";
@@ -23,15 +23,19 @@ async function main() {
     }
     if (command === "login" || command === "status") return account(command);
     if (command === "research") {
-        if (!arg || process.argv.length !== 4) throw new Error("Give one quoted public goal. Never include chat text or secrets.");
+        if (!arg || process.argv.length < 4 || process.argv.length > 5)
+            throw new Error(
+                'Give a quoted task and optionally an example input, like "Show a Bilibili video\'s description from its ID" BV1xx411c7mD.',
+            );
         const job = new AbortController();
         process.once("SIGINT", () => job.abort());
         process.once("SIGTERM", () => job.abort());
-        const report = await research(clock, job.signal, arg);
+        const example = process.argv[4];
+        const report = await buildSkill(clock, job.signal, { task: arg, ...(example ? { example } : {}) });
         mkdirSync("data/research", { recursive: true, mode: 0o700 });
         const path = `data/research/${clock.now()}.json`;
         writeFileSync(path, JSON.stringify(report, null, 2), { mode: 0o600, flag: "wx" });
-        console.log(`Review the untrusted report in ${path}. No connector was installed.`);
+        console.log(`Review the untrusted report in ${path}. Nothing was installed. To keep a skill, ask Akane in chat.`);
         return;
     }
     if (command === "demo") {
@@ -54,8 +58,8 @@ async function main() {
                     clock,
                     (c, s, live) => runWorker(c, s, undefined, live),
                     discoverWorker,
-                    research,
-                    executeProgram,
+                    buildSkill,
+                    executeSkill,
                 );
                 await new Promise<void>((resolve, reject) => {
                     server.once("error", reject);
@@ -104,7 +108,7 @@ async function main() {
                 break;
             default:
                 console.log(
-                    "pnpm learn build | verify | login | status | sandbox <task> | demo | train | improve <problem> | discover | research <public goal> | serve | list | approve <version> | disable",
+                    "pnpm learn build | verify | login | status | sandbox <task> | demo | train | improve <problem> | discover | research <task> [example] | serve | list | approve <version> | disable",
                 );
         }
     } finally {
