@@ -55,6 +55,8 @@ describe("changes to her own source", () => {
         for (const path of [
             ".env",
             "x/.env.local",
+            ".npmrc",
+            "x/.npmrc",
             "config.yaml",
             "data/memory.db",
             "node_modules/x/index.js",

@@ -46,6 +46,7 @@ const FORBIDDEN = [
     /^src\/web\/dist\//,
     /^config\.yaml$/,
     /(?:^|\/)\.env(?:\.(?!example$)[^/]*)?$/,
+    /(?:^|\/)\.npmrc$/,
     /\.(?:db|db-wal|db-shm|sqlite|log)$/,
 ];
 
