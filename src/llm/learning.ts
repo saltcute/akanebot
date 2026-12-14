@@ -1,9 +1,11 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Clock } from "../lib/clock.ts";
 import { type ChangeReport, changeDraftSchema, changeReportSchema, changeTaskSchema, checkDiff, verificationSchema } from "../skills/change.ts";
@@ -32,9 +34,71 @@ const container = "akanebot-learning";
 const docker = promisify(execFile);
 const run = promisify(execFile);
 
+// The bot's own files the worker runs, from src/. Only these, locked dependencies and the sandbox go into its images.
+const WORKER_FILES = [
+    "lib/clock.ts",
+    "skills/checkpoints.ts",
+    "links/address.ts",
+    "llm/workspace.ts",
+    "llm/workspace-mcp.ts",
+    "llm/live-codex.ts",
+    "llm/check-in.ts",
+    "llm/learning-worker.ts",
+    "skills/recipe.ts",
+    "skills/research.ts",
+    "skills/discovery.ts",
+    "skills/change.ts",
+];
+const SOURCES_LABEL = "akanebot.sources";
+
+/** What the images are built from, as one hash, so a worker can tell when its images are older than the checkout. */
+export function workerSources() {
+    const src = join(import.meta.dirname, "..");
+    const sandbox = join(import.meta.dirname, "sandbox");
+    const sdk = import.meta.resolve("@openai/codex-sdk");
+    const hash = createHash("sha256").update(`${process.arch}\n`);
+    const files = [
+        ...WORKER_FILES.map((file) => join(src, file)),
+        ...readdirSync(sandbox)
+            .sort()
+            .map((file) => join(sandbox, file)),
+        createRequire(sdk).resolve("@openai/codex/package.json"),
+        fileURLToPath(new URL("./package.json", import.meta.resolve("zod"))),
+    ];
+    for (const file of files)
+        hash.update(`${relative(src, file)}\n`)
+            .update(readFileSync(file))
+            .update("\n");
+    return hash.digest("hex");
+}
+
+/**
+ * Rebuilds the images when what they're built from changed since, as after the operator deploys a change to the worker. A
+ * worker that was never built is left for pnpm learn build.
+ */
+export function refreshWorker(): "current" | "rebuilt" | "missing" | "failed" {
+    let built: string;
+    try {
+        built = execFileSync("docker", ["image", "inspect", "--format", `{{ index .Config.Labels "${SOURCES_LABEL}" }}`, image], {
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+    } catch {
+        return "missing";
+    }
+    if (built === workerSources()) return "current";
+    try {
+        buildWorker();
+        return "rebuilt";
+    } catch {
+        return "failed";
+    }
+}
+
 // Stage only locked dependencies and the fixed worker. No repo, config, login or live data in the build context.
 export function buildWorker() {
     if (process.platform !== "linux" || !["x64", "arm64"].includes(process.arch)) throw new Error("Build on Linux x64 or arm64.");
+    const sources = workerSources();
     execFileSync("docker", ["build", "-t", workspaceImage, join(import.meta.dirname, "sandbox")], { stdio: "inherit" });
     const root = mkdtempSync(join(tmpdir(), "akane-build-"));
     try {
@@ -47,20 +111,10 @@ export function buildWorker() {
         mkdirSync(join(root, "bin"));
         for (const name of ["codex", "codex-code-mode-host"]) copyFileSync(join(bin, name), join(root, "bin", name));
         const app = join(root, "app");
-        mkdirSync(join(app, "llm"), { recursive: true });
-        mkdirSync(join(app, "skills"));
-        mkdirSync(join(app, "links"));
-        mkdirSync(join(app, "lib"));
-        copyFileSync(join(import.meta.dirname, "../lib/clock.ts"), join(app, "lib/clock.ts"));
-        copyFileSync(join(import.meta.dirname, "../skills/checkpoints.ts"), join(app, "skills/checkpoints.ts"));
-        copyFileSync(join(import.meta.dirname, "../links/address.ts"), join(app, "links/address.ts"));
-        for (const file of ["workspace.ts", "workspace-mcp.ts", "live-codex.ts", "check-in.ts"])
-            copyFileSync(join(import.meta.dirname, file), join(app, "llm", file));
-        copyFileSync(join(import.meta.dirname, "learning-worker.ts"), join(app, "llm/learning-worker.ts"));
-        copyFileSync(join(import.meta.dirname, "../skills/recipe.ts"), join(app, "skills/recipe.ts"));
-        copyFileSync(join(import.meta.dirname, "../skills/research.ts"), join(app, "skills/research.ts"));
-        copyFileSync(join(import.meta.dirname, "../skills/discovery.ts"), join(app, "skills/discovery.ts"));
-        copyFileSync(join(import.meta.dirname, "../skills/change.ts"), join(app, "skills/change.ts"));
+        for (const file of WORKER_FILES) {
+            mkdirSync(dirname(join(app, file)), { recursive: true });
+            copyFileSync(join(import.meta.dirname, "..", file), join(app, file));
+        }
         cpSync(new URL("../", sdk), join(app, "node_modules/@openai/codex-sdk"), {
             recursive: true,
             filter: (source) => !source.endsWith("/node_modules"),
@@ -79,7 +133,7 @@ WORKDIR /tmp
 ENTRYPOINT ["timeout", "--kill-after=5s", "2430s", "node", "/app/llm/learning-worker.ts"]
 `,
         );
-        execFileSync("docker", ["build", "--network=none", "-t", image, root], { stdio: "inherit" });
+        execFileSync("docker", ["build", "--network=none", "--label", `${SOURCES_LABEL}=${sources}`, "-t", image, root], { stdio: "inherit" });
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

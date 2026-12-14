@@ -8,6 +8,7 @@ import {
     discoverWorker,
     executeSkill,
     proposeChange,
+    refreshWorker,
     runWorker,
     sandboxTask,
     skillRunnerWarm,
@@ -81,6 +82,11 @@ async function main() {
     try {
         switch (command) {
             case "serve": {
+                // A deployed change can reach the worker's own files, so its images catch up before it takes a job.
+                const images = refreshWorker();
+                if (images === "rebuilt") console.log("Rebuilt the worker's images, which were older than the checkout.");
+                if (images === "failed") console.error("Couldn't rebuild the worker's images. Jobs use the old ones until pnpm learn build.");
+                if (images === "missing") console.error("The worker's image isn't built. Run pnpm learn build.");
                 const server = serveLearning(
                     LEARNING_SOCKET,
                     catalog,

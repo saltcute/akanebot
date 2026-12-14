@@ -8,7 +8,7 @@ import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { appConfigSchema } from "../src/config.ts";
 import { ManualClock } from "../src/lib/clock.ts";
-import { testSkill, workerArgs, workspaceArgs } from "../src/llm/learning.ts";
+import { testSkill, workerArgs, workerSources, workspaceArgs } from "../src/llm/learning.ts";
 import { publicDestination } from "../src/llm/workspace.ts";
 import { Catalog, evaluate } from "../src/skills/catalog.ts";
 import { discover, learnSkill, practice, runSkill, serveLearning, workerStatus } from "../src/skills/practice.ts";
@@ -215,6 +215,10 @@ describe("learning jobs", () => {
         expect(args).toContain("--user=node");
         expect(args.join(" ")).not.toMatch(/--mount|--env|--privileged|--volume|docker.sock|account/);
         expect(workerArgs("execute").join(" ")).not.toContain("/account");
+    });
+    it("hashes every file the worker's images are built from, so a worker can tell when they're older than the checkout", () => {
+        expect(workerSources()).toMatch(/^[0-9a-f]{64}$/);
+        expect(workerSources()).toBe(workerSources());
     });
     it("requires exclusively public DNS results in the sandbox proxy", async () => {
         const external = { address: "8.8.8.8" };
