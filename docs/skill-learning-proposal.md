@@ -40,11 +40,27 @@ Use the existing gate for obvious intents. For an ambiguous question, the reply 
 
 **Model choice and agent framework are separate decisions.** Reusing the reply model lets a local deployment fit one LLM in VRAM. Serialize local inference through one queue and give live chat priority over practice. Try a different planner only if held-out tasks show a gain worth the latency and cost.
 
-| Runner | Where I'd use it |
-| --- | --- |
-| Small TypeScript loop | First live version. [`LlmRegistry.generate`](../src/llm/registry.ts) already takes a schema and an abort signal and accounts for model usage. Ask for one typed next step, run it through policy, return a small observation and stop at the budget. A known recipe needs no planner call. |
-| [Pi agent core](https://github.com/earendil-works/pi/tree/main/packages/agent) | First framework to try for longer plans. It supports supplied tools, sequential execution, pre-call checks and cancellation. Give it a fresh session and only our tool wrappers. Its streaming interface needs an adapter under `src/llm/` to preserve role selection, fallback, usage and tests. Measure that work against the small loop. |
-| [Codex SDK](https://developers.openai.com/codex/sdk/) | A separate job for writing and testing a new connector. The [TypeScript SDK](https://github.com/openai/codex/blob/main/sdk/typescript/README.md) runs a CLI with its own threads, environment and model configuration. Akane hands it a specification and receives a patch. Her existing reply backend doesn't automatically become the model inside Codex. |
+## Agent runner and isolation
+
+**Decision — use the [Codex TypeScript SDK](https://github.com/openai/codex/blob/main/sdk/typescript/README.md) for agent jobs.** The orchestrator gives Codex one scoped task. Codex can use its native tools, reviewed skills and configured MCP servers within that job. It has its own model configuration. A known recipe runs directly through Akane's tool registry, with no Codex startup on the live reply path.
+
+**Proposed deployment — a disposable Linux VM per learning job**, cloned from a clean image on the bot host or a separate machine. Run one at a time. A VM costs startup time and RAM, which matters less for background learning. A rootless container is a lighter prototype for trusted fixtures. I'd pick the VM before letting Codex try unfamiliar packages or generated code.
+
+```text
+Akane → job controller → disposable VM → proposed changes → review
+              │              │
+              │              └── Codex, scratch files, offline tests
+              └── approved services and credential handling
+```
+
+- **Outside the VM**, the controller owns authorization, budget, cancellation and artifact storage. It sends a typed brief, minimal source skeleton, approved skill versions and synthetic fixtures. No shared host directories, bot checkout, platform sessions, memory database, personal home or container management socket. Give the VM no route to the bot, operator UI, LAN or cloud metadata.
+- **Inside the VM**, start a fresh thread with an empty home, dedicated `CODEX_HOME`, explicit environment and read-only configuration. Run as an unprivileged user. Allow writes to scratch space, disable shell networking and deny permission escalation. Enforce time, CPU, RAM, process and disk limits outside the guest. The [Codex sandbox](https://developers.openai.com/codex/sandboxing/) adds restrictions to spawned commands. Verify it actually works in the guest before starting a job.
+- **Network and accounts.** Allow only a controlled model connection and a narrow tool gateway. Use a dedicated, budgeted API project for unattended work, preferably through a host-side relay so the guest never receives a reusable key. Validate relay compatibility before deployment. Keep personal ChatGPT login out of the worker. OpenAI's [automation guidance](https://developers.openai.com/codex/noninteractive/) recommends API keys by default.
+- **MCP and skills.** Build each job's catalog from reviewed versions. A documentation job can use a read-only documentation tool. A coding job gets a snapshot of those docs and offline dependencies. Disable other search, plugins and MCP servers explicitly. Use [per-server tool allowlists](https://developers.openai.com/codex/config-reference/) and check each request independently at the gateway. A local MCP process or skill script is executable code. Evaluate unknown packages in a second offline guest without model access, credentials or tools.
+- **Example.** Codex can write a SauceNAO connector against mock results. Only after review can the live runtime call it with a picture handle. The gateway verifies the exact provider, authorized image, expiry and remaining uses, retrieves the pixels and attaches the key. Codex never needs the person's picture or the SauceNAO key.
+- **After the job**, accept only size-limited, schema-checked reports and proposed diffs. Treat both as untrusted. Re-run checks independently in a clean guest. Destroy the workspace, credentials and session on completion, timeout or cancellation. Persist approved recipes, pinned tools, evaluation results and audit records outside the guest. Keep pending diffs in restricted review storage until rejected, expired or promoted. No guest can modify its own future permissions.
+
+Before enabling real work, demonstrate that a job cannot read a seeded host secret, contact a forbidden destination, call an unapproved MCP tool or leave a file visible to the next job. Cancel a running job and verify the controller revokes its access and discards late output.
 
 ## What she learns
 
@@ -132,6 +148,6 @@ Keep pending learning requests separate from reusable methods. Expire pending it
 
 1. **Prove the boundary.** Add a typed tool registry, policy and recipe runner under `src/skills/`. Use a fake scene lookup, `FakeBackend`, `ManualClock` and seeded RNG. Test absent grants, hostile results, mixed senders, sensitive images, duplicate delivery, cancellation during upload, opt-out and budget exhaustion. Assert no leaked data or extra calls on ordinary chat.
 2. **Prove learning.** Start without a scene recipe. Have the planner assemble one, save it, restart and reuse it without planning. Give it the letterbox failures and compare versions blindly. Reject a faster recipe that invents credits. Demonstrate rollback.
-3. **Prove acquisition.** Start without the illustration connector. Have the research and coding job produce a reviewable SauceNAO proposal with mocked tests and a missing-key notice. Verify that enabling it changes only the approved scope. Compare Pi with the small loop on completion, incorrect attribution, latency and spend before adopting another runtime.
+3. **Prove acquisition.** Start without the illustration connector. Have the research and coding job produce a reviewable SauceNAO proposal with mocked tests and a missing-key notice. Verify that enabling it changes only the approved scope. Measure completion, incorrect attribution, latency and spend.
 
 **Success means the second request benefits from the first.** She can explain a limitation naturally, learn a reusable method, show evidence that it improved, and apply it later without carrying the first person's picture or conversation with her.
