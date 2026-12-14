@@ -24,6 +24,8 @@ const learningPermissions = z.strictObject({
     installTools: installation,
     externalUploads: approval,
     selfChanges: approval,
+    // Who can have her use what she learned. Only the listed operators can ever have her learn something or change herself.
+    useSkills: z.enum(["operators", "everyone"]).default("operators"),
 });
 
 export const appConfigSchema = z.strictObject({

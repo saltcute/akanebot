@@ -12,6 +12,8 @@ import type { SessionKey } from "./sessions.ts";
 
 export type SourceLearning = {
     operators: readonly string[];
+    /** everyone: anyone she talks to can have her use what she learned. Only operators can have her learn or change herself. */
+    useSkills?: "operators" | "everyone";
     catalog: Catalog;
     review?: {
         discover?: (signal: AbortSignal, origin?: JobOrigin, session?: SessionKey) => Promise<Discovery>;

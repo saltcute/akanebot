@@ -1151,12 +1151,7 @@ export class Runtime {
                 return notice && notice.stage !== "conversation" && this.#options.clock.now() - m.sentAt < 10 * 60_000 ? [notice] : [];
             });
             // Account IDs never reach a model. A line that contains one doesn't go to the worker.
-            const bare = (id: string) => id.slice(id.indexOf(":") + 1);
-            const accounts = new Set([
-                ...window.map((m) => m.sender.id),
-                ...this.#people.entries().flatMap((entry) => entry.ids.map(bare)),
-                ...this.#options.control.admins.map(bare),
-            ]);
+            const accounts = this.#knownAccounts(window);
             this.#lessons.offer(
                 message,
                 this.#persona,
@@ -1504,7 +1499,7 @@ export class Runtime {
         // she has: the pictures a skill brings back are checked like any other, and nothing from the chat goes to the worker.
         let skillRun =
             withSkills && decision.speak && !cost.overBudget()
-                ? await this.#useSkill(key, offeredSkills, features, newMessages, perception, lease.signal)
+                ? await this.#useSkill(key, offeredSkills, features, asker, window, perception, lease.signal)
                 : undefined;
         if (skillRun) this.#lessons?.skipPending(key, newMessages, "skill_used");
         let lesson =
@@ -1665,10 +1660,11 @@ export class Runtime {
         const canPost =
             ownPictures.some((picture) => picture.post) &&
             !!channel.adapter.sendImage &&
-            (features.asksForPicture || !!skillRun?.output) &&
             decision.addressed &&
             !!askerKey &&
-            this.#isOperator(askerKey);
+            this.#mayUseSkills(askerKey) &&
+            // Anyone who asked her for a picture. An operator's request for what a skill does counts as asking for its picture.
+            (features.asksForPicture || (!!skillRun?.output && this.#isOperator(askerKey)));
         const { search, links, learning, workerStatus, control } = this.#options;
         const access = await capabilities({
             search,
@@ -1685,6 +1681,7 @@ export class Runtime {
                 !this.#shadowChannels.has(key) &&
                 newMessages.every((m) => userKey(m) === askerKey),
             sessions: askerKey ? this.#learningHere(key, askerKey) : [],
+            usesSkills: !!askerKey && !this.#shadowChannels.has(key) && this.#mayUseSkills(askerKey),
         });
         if (lease.signal.aborted) return;
         const situation = [
@@ -2172,16 +2169,32 @@ export class Runtime {
         return looked;
     }
 
-    /** An operator account that's also an admin, and hasn't opted out. Only they can have her learn or run what she learned. */
+    /** An operator account that's also an admin, and hasn't opted out. Only they can have her learn or change herself. */
     #isOperator(account: string): boolean {
         const { learning, control } = this.#options;
         return !!learning?.operators.includes(account) && control.admins.includes(account) && !this.#state.isOptedOut(account);
     }
 
+    /** Who can have her use what she learned: the operators, or anyone who hasn't opted out when `useSkills` says everyone. */
+    #mayUseSkills(account: string): boolean {
+        if (this.#isOperator(account)) return true;
+        return this.#options.learning?.useSkills === "everyone" && !this.#state.isOptedOut(account);
+    }
+
+    /** Account IDs anyone might type, which never go to a model or into a skill's input. */
+    #knownAccounts(window: readonly ChatMessage[]): Set<string> {
+        const bare = (id: string) => id.slice(id.indexOf(":") + 1);
+        return new Set([
+            ...window.map((m) => m.sender.id),
+            ...this.#people.entries().flatMap((entry) => entry.ids.map(bare)),
+            ...this.#options.control.admins.map(bare),
+        ]);
+    }
+
     #offerableSkills(key: string, newMessages: readonly ChatMessage[]): ActiveSkill[] {
         const review = this.#options.learning?.review;
         if (!review?.run || !review.install || this.#shadowChannels.has(key)) return [];
-        if (!newMessages.some((message) => !message.forwarded && this.#isOperator(userKey(message)))) return [];
+        if (!newMessages.some((message) => !message.forwarded && !message.sender.isBot && this.#mayUseSkills(userKey(message)))) return [];
         return this.#options.learning?.catalog.activeSkills() ?? [];
     }
 
@@ -2192,7 +2205,7 @@ export class Runtime {
         return [
             ...(search && !(search instanceof NoSearch) ? ["Searching the web for a short summary of a topic."] : []),
             ...(reading ? [reading] : []),
-            ...(learning?.review?.run ? ["Posting a picture one of your learned programs brought back, when the operator asks."] : []),
+            ...(learning?.review?.run ? ["Posting a picture one of your learned programs brought back, when someone asks for one."] : []),
             ...(learning?.review?.propose
                 ? ["Writing a change to how you yourself work, for the operator to review and apply. It never takes effect on its own."]
                 : []),
@@ -2218,20 +2231,24 @@ export class Runtime {
         key: string,
         skills: readonly ActiveSkill[],
         features: GateFeatures,
-        newMessages: readonly ChatMessage[],
+        asker: ChatMessage | undefined,
+        window: readonly ChatMessage[],
         perception: ChannelPerception,
         signal: AbortSignal,
     ): Promise<{ output?: SkillOutput; pictures: SkillPicture[]; withheld?: Withheld; valid: () => boolean } | undefined> {
         const { learning, trace } = this.#options;
         const run = learning?.review?.run;
         if (!run || !learning || !features.useSkill) return;
-        const own = newMessages.filter((message) => !message.forwarded && this.#isOperator(userKey(message)));
-        const choice = chooseSkill(
-            skills,
-            features,
-            own.map((message) => message.text),
-        );
-        const source = choice && own.findLast((message) => message.text.includes(choice.input));
+        // It runs for the person she's answering, and only on input that says nothing about anyone in the chat.
+        const source = asker && !asker.forwarded && !asker.sender.isBot && this.#mayUseSkills(userKey(asker)) ? asker : undefined;
+        const names = window
+            .flatMap((m) => [m.sender.displayName, ...(m.sender.accountName ? [m.sender.accountName] : [])])
+            .filter((n) => n.length > 1);
+        const accounts = this.#knownAccounts(window);
+        const safe = (input: string) =>
+            !names.some((name) => input.toLowerCase().includes(name.toLowerCase())) &&
+            !input.match(/\d{5,}/g)?.some((digits) => accounts.has(digits));
+        const choice = chooseSkill(skills, features, safe);
         if (!choice || !source) {
             trace.record("learning.skipped", { channel: key, detail: { reason: "invalid_skill_choice" } });
             return;
@@ -2239,7 +2256,7 @@ export class Runtime {
         return this.#runSkill(key, choice.id, choice.input, source, perception, signal);
     }
 
-    /** Runs one skill for an operator's line. The result is discarded if the skill is revoked, or the line edited or deleted, meanwhile. */
+    /** Runs one skill for someone's line. The result is discarded if the skill is revoked, or the line edited or deleted, meanwhile. */
     async #runSkill(
         key: string,
         skill: number,
@@ -2256,7 +2273,7 @@ export class Runtime {
             !this.#state.killed &&
             !this.#state.isMuted(key) &&
             !!learning.catalog.skill(skill) &&
-            this.#isOperator(userKey(source)) &&
+            this.#mayUseSkills(userKey(source)) &&
             perception.window().some((message) => message.messageId === source.messageId && !message.edited);
         const timeout = new AbortController();
         const stop = clock.setTimer(SKILL_TIMEOUT_MS, () => timeout.abort());
@@ -2457,7 +2474,8 @@ export class Runtime {
         const match =
             target && skills.flatMap((skill) => target.inputs.filter((input) => acceptsInput(skill, input)).map((input) => ({ skill, input })))[0];
         // An operator's link that one of her skills reads is always opened: that's what they taught her the skill for.
-        const asked = !!match;
+        // Anyone else's is opened when it's sent to her, or when she's curious.
+        const asked = !!match && (this.#isOperator(userKey(message)) || isAddressed(message));
         const chance = openChance(curiosity, { addressed: isAddressed(message), lowBattery: this.vitals.battery() < LOW_BATTERY });
         if (!asked && !this.#linkRng.chance(chance)) {
             trace.record("link.skipped", { ...idFields, detail: { reason: "not_curious" } });

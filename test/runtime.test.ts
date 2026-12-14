@@ -39,6 +39,14 @@ import { blockedFixture, features, PERSONA, providerFixture, reportFixture, skil
 
 const USAGE: Usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
 
+/** The kinds of event recorded for one message. */
+function runtimeDecisions(trace: DecisionTrace, messageId: string): string[] {
+    return trace
+        .all()
+        .filter((event) => event.messageId === messageId)
+        .map((event) => event.kind);
+}
+
 /** Older intent fixtures name the skill public_lookup and leave out the task. A program needs one, so it's made from the subject. */
 function normalizeIntent(response: FakeResponse): FakeResponse {
     if (typeof response !== "string") return response;
@@ -264,32 +272,105 @@ describe("Runtime", () => {
             expect(JSON.stringify(trace.ofKind("learning.used"))).not.toContain("BV1xx411c7mD");
             catalog.close();
         });
-        it.each(["guest", "not in the line", "wrong format", "unknown", "shadow", "no runner", "revoked"])(
-            "doesn't run a skill for %s",
-            async (why) => {
-                const { adapter, settle, gate, calls, catalog, review, id, runtime } = await skilled({
-                    shadow: why === "shadow",
-                    gate: {
-                        ...choice,
-                        ...(why === "not in the line" ? { skillInput: "BV1yy411c7mD" } : {}),
-                        ...(why === "wrong format" ? { skillInput: "BV123" } : {}),
-                        ...(why === "unknown" ? { useSkill: "Other skill" } : {}),
-                    },
-                });
-                if (why === "no runner") delete review.run;
-                if (why === "revoked") expect(runtime.decideSkill(id, catalog.skillRecord(id)?.revision ?? "", "revoke")).toBe(true);
-                adapter.say(
-                    why === "guest" ? "guest" : "admin",
-                    why === "wrong format" ? "@akane 看看 BV123" : line,
-                    why === "shadow" ? "shadow" : "group",
-                );
-                await settle();
-                expect(calls).toEqual([]);
-                if (["guest", "no runner", "revoked", "shadow"].includes(why))
-                    expect(gate.calls.at(-1)?.volatile ?? "").not.toContain("learned_abilities");
-                catalog.close();
-            },
-        );
+        it.each(["guest", "wrong format", "unknown", "shadow", "no runner", "revoked"])("doesn't run a skill for %s", async (why) => {
+            const { adapter, settle, gate, calls, catalog, review, id, runtime } = await skilled({
+                shadow: why === "shadow",
+                gate: {
+                    ...choice,
+                    ...(why === "wrong format" ? { skillInput: "BV123" } : {}),
+                    ...(why === "unknown" ? { useSkill: "Other skill" } : {}),
+                },
+            });
+            if (why === "no runner") delete review.run;
+            if (why === "revoked") expect(runtime.decideSkill(id, catalog.skillRecord(id)?.revision ?? "", "revoke")).toBe(true);
+            adapter.say(
+                why === "guest" ? "guest" : "admin",
+                why === "wrong format" ? "@akane 看看 BV123" : line,
+                why === "shadow" ? "shadow" : "group",
+            );
+            await settle();
+            expect(calls).toEqual([]);
+            if (["guest", "no runner", "revoked", "shadow"].includes(why))
+                expect(gate.calls.at(-1)?.volatile ?? "").not.toContain("learned_abilities");
+            catalog.close();
+        });
+        it("lets anyone use what she learned when skills are open to all, while only operators can have her learn", async () => {
+            const catalog = new Catalog(":memory:", new ManualClock());
+            const session = catalog.sessions.create(origin("cli:group", "cli:admin", "original"), "program", "pixiv artwork search", {
+                task: "Find a random popular Pixiv illustration for a tag.",
+            });
+            const pixiv = {
+                ...skillFixture,
+                name: "Pixiv artwork search",
+                input: { description: "One Pixiv tag", pattern: "[0-9A-Za-z_ぁ-ヿ一-鿿]{1,30}" },
+                examples: [{ input: "百合", expect: ["Example title"] }],
+            };
+            const id = catalog.storeSkill(session, {
+                ...reportFixture,
+                skill: pixiv,
+                checks: [{ input: "百合", passed: true, detail: "Example title" }],
+            });
+            catalog.activateSkill(id);
+            const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
+                .png()
+                .toBuffer();
+            const runs: string[] = [];
+            const built: string[] = [];
+            const review: NonNullable<SourceLearning["review"]> = {
+                install: true,
+                run: async (_, input) => {
+                    runs.push(input);
+                    return { text: "fragile — Hiten", images: [{ data: png.toString("base64"), mediaType: "image/png" }] };
+                },
+                build: async (task) => {
+                    built.push(task.task);
+                    return reportFixture;
+                },
+            };
+            const gates: Partial<GateFeatures>[] = [
+                { useSkill: "Pixiv artwork search", skillInput: "百合", asksForPicture: true },
+                { useSkill: "Pixiv artwork search", skillInput: "bob", asksForPicture: true },
+                { useSkill: "Pixiv artwork search", skillInput: "初音ミク", asksForPicture: false },
+                {},
+                { useSkill: "Pixiv artwork search", skillInput: "百合", asksForPicture: true },
+            ];
+            const { adapter, settle, reply, trace } = await setup({
+                learning: { operators: ["cli:admin"], useSkills: "everyone", catalog, review },
+                gates,
+                intent: () =>
+                    JSON.stringify({ request: "teach", skill: "program", subject: "art search", task: "Search art.", example: "", interested: true }),
+                reply: (req) => (req.volatile.includes("You may post a picture") ? JSON.stringify({ messages: ["给"], postPicture: 1 }) : "嗯"),
+                pictureMaxEdge: 64,
+            });
+            // A guest asks in their own words, and the gate gives the tag the skill takes.
+            adapter.say("guest", "@akane 来张女同");
+            await settle();
+            expect(runs).toEqual(["百合"]);
+            expect(adapter.sentImages).toHaveLength(1);
+            expect(reply.calls.at(-1)?.transcript).toContain("<learned_abilities>");
+            // An input naming someone here never runs.
+            adapter.say("bob", "hi");
+            adapter.say("guest", "@akane 找找 bob 的图");
+            await settle();
+            expect(runs).toEqual(["百合"]);
+            // A guest who didn't ask for a picture gets words only.
+            adapter.say("guest", "@akane 初音ミク 是谁画的");
+            await settle();
+            expect(runs).toEqual(["百合", "初音ミク"]);
+            expect(adapter.sentImages).toHaveLength(1);
+            // Asking her to learn something goes nowhere for a guest: their lines never reach the worker or even the check for it.
+            const asked = adapter.say("guest", "@akane 学一下怎么搜推特的图");
+            await settle();
+            expect(built).toEqual([]);
+            expect(runtimeDecisions(trace, asked).some((kind) => kind.startsWith("learning.") && kind !== "learning.used")).toBe(false);
+            // Opting out takes them out of it too.
+            adapter.say("guest", "/akanebot opt-out");
+            adapter.say("guest", "@akane 来张女同");
+            await settle();
+            expect(runs).toEqual(["百合", "初音ミク"]);
+            expect(trace.ofKind("learning.used")).toHaveLength(2);
+            catalog.close();
+        });
         it("uses what she learned in an explicit chat, but starts nothing new there", async () => {
             // Picked by the gate.
             const gatePicked = await skilled({ gate: { ...choice, isExplicit: true } });

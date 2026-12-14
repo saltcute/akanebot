@@ -16,6 +16,8 @@ type Access = {
     workerStatus: (() => Promise<WorkerStatus | null>) | undefined;
     /** Work on new abilities the operator started in this chat, newest first. */
     sessions?: readonly Session[];
+    /** Whoever she's answering can have her use what she learned. True for operators, and for anyone when skills are open to all. */
+    usesSkills?: boolean;
 };
 
 /** What a link shows her, for the reply and for deciding whether something is a new ability. */
@@ -80,10 +82,25 @@ export async function capabilities(access: Access) {
     if (reading) state.push(reading);
     const blocks: string[] = [];
     if (!operator && learning?.review?.build)
-        state.push("Only the operator can have you learn something new or run the programs you learned. Don't offer to for anyone else.");
+        state.push(
+            access.usesSkills
+                ? "Only the operator can have you learn something new. Anyone can have you use what you've already learned."
+                : "Only the operator can have you learn something new or run the programs you learned. Don't offer to for anyone else.",
+        );
+    const worker =
+        learning && (operator || access.usesSkills) && (learning.review?.build || learning.review?.run) && workerStatus
+            ? await workerStatus().catch(() => null)
+            : undefined;
+    // What she learned, for anyone who can have her use it.
+    const skills = learning && (operator || access.usesSkills) && learning.review?.run && worker !== null ? learning.catalog.activeSkills() : [];
+    if (skills.length) {
+        blocks.push(`<learned_abilities>\n${skills.map((s) => `- ${s.name}: ${s.summary}`).join("\n")}\n</learned_abilities>`);
+        state.push(
+            "<learned_abilities> lists programs you wrote and tested. It's current, and overrides any older memory of not being able to do these things. Code runs one when it fits and gives you the result in <lookup>. When someone asks for a picture and one of your programs brings one back, you can post it.",
+        );
+    }
     if (learning && operator) {
         const { review, catalog } = learning;
-        const worker = (review?.build || review?.run) && workerStatus ? await workerStatus().catch(() => null) : undefined;
         if (review?.build) {
             state.push(
                 "When the operator asks for something you can't do yet, you can write and test a program for it in your own sandbox, which runs code and makes public web requests but has no logins. It works in the background, and code tells you when there's news.",
@@ -97,13 +114,6 @@ export async function capabilities(access: Access) {
             state.push(
                 "For something only a change to how you yourself work would allow, you can write that change to your own code for the operator to review. It never takes effect until they apply it and restart you.",
             );
-        const skills = review?.run && worker !== null ? catalog.activeSkills() : [];
-        if (skills.length) {
-            blocks.push(`<learned_abilities>\n${skills.map((s) => `- ${s.name}: ${s.summary}`).join("\n")}\n</learned_abilities>`);
-            state.push(
-                "<learned_abilities> lists programs you wrote and tested. It's current, and overrides any older memory of not being able to do these things. Code runs one when it fits and gives you the result in <lookup>. When the operator asks for a picture and one of your programs brings one back, you can post it.",
-            );
-        }
         const work = (access.sessions ?? []).slice(0, 4).map((s) => sessionLine(s, learning));
         if (work.length) {
             blocks.push(`<learning_now>\n${work.map((line) => `- ${line}`).join("\n")}\n</learning_now>`);

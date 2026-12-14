@@ -101,6 +101,7 @@ const runtime = new Runtime({
               learning: {
                   catalog,
                   operators: settings.operators,
+                  ...(permissions ? { useSkills: permissions.useSkills } : {}),
                   ...(("practice" in settings ? settings.practice : settings.permissions.createSkills === "automatic")
                       ? { practice: (signal, origin, session) => practice(signal, undefined, origin, session) }
                       : {}),

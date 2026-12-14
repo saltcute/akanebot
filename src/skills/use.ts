@@ -17,15 +17,18 @@ ${list}
 </learned_abilities>
 Two more fields:
 - useSkill: the exact name of one ability to run now, if a new message asks ${name} for what it does or posts its input wanting ${name}'s take. Otherwise empty.
-- skillInput: the input for it, copied exactly from that message. Empty when useSkill is.`;
+- skillInput: the input for it. Copy it from the message when it's there. Otherwise give the input the ability expects for what they asked, translated if need be, like the tag 百合 for a request for yuri or 女同 pictures. Never a name or personal detail of anyone in the chat. Empty when useSkill is.`;
 }
 
-/** The input has to match the skill's format and appear word for word in a line the requester wrote. */
-export function chooseSkill(skills: readonly ActiveSkill[], choice: Partial<SkillChoice>, lines: readonly string[]) {
+/**
+ * The input has to match the skill's format. It may be the gate's rendering of what was asked rather than words from the line,
+ * so `safe` checks it says nothing about anyone in the chat.
+ */
+export function chooseSkill(skills: readonly ActiveSkill[], choice: Partial<SkillChoice>, safe: (input: string) => boolean) {
     const name = choice.useSkill?.trim().toLowerCase();
     const input = choice.skillInput?.trim() ?? "";
     if (!name || !input) return;
     const skill = skills.find((item) => item.name.toLowerCase() === name);
-    if (!skill || !acceptsInput(skill, input) || !lines.some((line) => line.includes(input))) return;
+    if (!skill || !acceptsInput(skill, input) || !safe(input)) return;
     return { id: skill.id, name: skill.name, input };
 }
