@@ -123,6 +123,11 @@ export type ChatMessage = ChannelRef & {
     readLink?: { replaced: string; caption: string };
     /** Its author changed it after sending. Never set by an adapter. */
     edited?: boolean;
+    /**
+     * A voice message she sent, as she wrote it for her voice, cues and all. Only the operator's page shows it: her own view of
+     * the chat and her memories go by `text`, which holds the words alone. Never set by an adapter.
+     */
+    spoken?: string;
     /** An admin's request through the force command, which she goes along with. Never set by an adapter. */
     forced?: boolean;
     /** A private, authorized attachment explicitly submitted for source lookup. Never set by adapters. */

@@ -15,6 +15,9 @@ export type SpeechRequest = { text: string; format: VoiceFormat; signal: AbortSi
 /** `mime` is what the audio turned out to be, which a platform checks before posting it as a voice message. */
 export type SpeechResult = { kind: "ok"; audio: Uint8Array; mime: string } | { kind: "error"; retryable: boolean; detail?: string };
 
+/** A stretch of a voice message as she wrote it: words she says, or a cue for how she says them, without its markup. */
+export type SpokenPart = { text: string; cue: boolean };
+
 /**
  * How the words she writes for her voice can say how they're said. Each voice writes this its own way, so the reply model
  * is told by the backend that reads them, and the same backend takes them out again.
@@ -24,6 +27,8 @@ export type SpeechCues = {
     guidance: string;
     /** The words alone, for her own record of what she said and for anything she ends up typing instead. */
     strip(text: string): string;
+    /** Words and cues in order, for the operator to see how she said it. */
+    parts(text: string): SpokenPart[];
 };
 
 /** Turns what she wrote into her voice. Separate from LlmBackend, since only a few vendors do it and it returns sound, not text. */

@@ -3,7 +3,7 @@
 
 import { type ComponentChildren, Fragment } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact/hooks";
-import type { PersonSummary, TraceEvent } from "../api-types.ts";
+import type { PersonSummary, SpokenPart, TraceEvent } from "../api-types.ts";
 
 const TOKEN_KEY = "akanebot.token";
 const TOAST_MS = 3500;
@@ -558,6 +558,25 @@ export function Menu({ label, class: extra = "", children }: { label: string; cl
                 {children}
             </div>
         </details>
+    );
+}
+
+/** A voice message she sent: the words she said, with each cue for how she said it as a badge where it fell. */
+export function Spoken({ parts }: { parts: readonly SpokenPart[] }) {
+    return (
+        <p class="break-words whitespace-pre-wrap">
+            <span class="badge badge-sm badge-neutral mr-1 align-middle">Voice</span>
+            {/* The parts never move, and the same cue or words can come twice, so they're keyed by place. */}
+            {parts.map((part, index) =>
+                part.cue ? (
+                    <span key={index} class="badge badge-sm badge-soft badge-secondary mx-0.5 align-middle italic">
+                        {part.text}
+                    </span>
+                ) : (
+                    <Fragment key={index}>{part.text}</Fragment>
+                ),
+            )}
+        </p>
     );
 }
 

@@ -107,25 +107,35 @@ export class SendGuard {
     }
 
     /**
-     * A voice message counts as talking, under the same limits. `spoken` stands in for it in the trace. `recording` is only asked
-     * for once the message may go out, so nothing is recorded for a channel in shadow mode or a send the limits block.
+     * A voice message counts as talking, under the same limits. Its words stand in for it in the trace, which also keeps what she
+     * wrote for her voice, cues and all, for the operator. `recording` is only asked for once the message may go out, so nothing
+     * is recorded for a channel in shadow mode or a send the limits block.
      */
     async sendVoice(
         adapter: Adapter,
         channel: ChannelRef,
-        spoken: string,
+        said: { words: string; spoken: string },
         recording: () => Promise<OutgoingVoice>,
         options: GuardedSendOptions = {},
     ): Promise<SendOutcome> {
         const post = adapter.sendVoice?.bind(adapter);
         if (!post) return { kind: "failed", detail: "this platform can't send voice messages" };
         const { skipShare, mention: _, ...sendOptions } = options;
-        return this.#checked(channel, `(voice message: ${spoken})`, sendOptions, skipShare === true, async () =>
-            post(channel, await recording(), sendOptions),
-        );
+        const text = `(voice message: ${said.words})`;
+        return this.#checked(channel, text, sendOptions, skipShare === true, async () => post(channel, await recording(), sendOptions), {
+            spoken: said.spoken,
+        });
     }
 
-    #checked(channel: ChannelRef, text: string, options: SendOptions, skipShare: boolean, post: () => Post): Promise<SendOutcome> | SendOutcome {
+    /** `traced` is added to the trace of the send, whether it goes out or shadow mode holds it. */
+    #checked(
+        channel: ChannelRef,
+        text: string,
+        options: SendOptions,
+        skipShare: boolean,
+        post: () => Post,
+        traced: Record<string, unknown> = {},
+    ): Promise<SendOutcome> | SendOutcome {
         const key = channelKey(channel);
         if (options.signal?.aborted) return this.#blocked(key, "aborted", text);
         const share = skipShare ? undefined : this.#shareExceeded(key);
@@ -134,7 +144,7 @@ export class SendGuard {
             return this.#blocked(key, "bot_loop", text, { recent: speakerLine((this.#recent.get(key) ?? []).slice(-BOT_LOOP_WINDOW)) });
         // The bucket is shared, and words nobody will see mustn't use up what a live group has left.
         if (!this.#shadowChannels.has(key) && !this.#takeToken()) return this.#blocked(key, "rate_limited", text, { tokens: this.#tokens });
-        return this.#deliver(channel, text, options, post);
+        return this.#deliver(channel, text, options, post, traced);
     }
 
     /** A reaction counts against the rate limit but not as talking. */
@@ -166,19 +176,25 @@ export class SendGuard {
         return this.#deliver(channel, text, {}, () => adapter.send(channel, text, {}));
     }
 
-    async #deliver(channel: ChannelRef, text: string, options: SendOptions, post: () => Post): Promise<SendOutcome> {
+    async #deliver(
+        channel: ChannelRef,
+        text: string,
+        options: SendOptions,
+        post: () => Post,
+        traced: Record<string, unknown> = {},
+    ): Promise<SendOutcome> {
         const key = channelKey(channel);
         const mention = options.mention ? { mention: text.slice(options.mention.start + 1, options.mention.end) } : {};
         if (this.#shadowChannels.has(key)) {
             const replyTo = options.replyToMessageId ? { replyToMessageId: options.replyToMessageId } : {};
-            this.#trace.record("send.shadow", { channel: key, detail: { text, ...replyTo, ...mention } });
+            this.#trace.record("send.shadow", { channel: key, detail: { text, ...traced, ...replyTo, ...mention } });
             return { kind: "blocked", reason: "shadow" };
         }
         try {
             const { messageId } = await post();
             this.#remember(ownKey(channel, messageId));
             this.#recordSpeaker(key, "self");
-            this.#trace.record("send.sent", { channel: key, messageId, detail: { text, ...mention } });
+            this.#trace.record("send.sent", { channel: key, messageId, detail: { text, ...traced, ...mention } });
             return { kind: "sent", messageId };
         } catch (error) {
             const detail = String(error);

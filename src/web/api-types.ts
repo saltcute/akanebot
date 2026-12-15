@@ -5,6 +5,7 @@ import type { MemorySource, MemoryView } from "../memory/store.ts";
 import type { Runtime, RuntimeStatus } from "../runtime.ts";
 
 export type { TraceEvent } from "../lib/trace.ts";
+export type { SpokenPart } from "../llm/speech.ts";
 export type { Persona } from "../persona/schema.ts";
 export type {
     BodySnapshot,

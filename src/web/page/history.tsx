@@ -15,6 +15,7 @@ import {
     Search,
     Select,
     SmallButton,
+    Spoken,
     Tally,
     Time,
     useDebounced,
@@ -49,7 +50,7 @@ function MessageLine({ message, onDelete }: { message: HistoryMessage; onDelete:
                         <b>{message.quoted.senderName}</b> {message.quoted.text}
                     </QuoteBox>
                 ) : undefined}
-                <p class="break-words whitespace-pre-wrap">{message.text}</p>
+                {message.spoken ? <Spoken parts={message.spoken} /> : <p class="break-words whitespace-pre-wrap">{message.text}</p>}
             </div>
         </article>
     );

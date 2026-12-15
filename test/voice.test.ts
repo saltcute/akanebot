@@ -92,6 +92,22 @@ describe("Fish Audio", () => {
         expect(FISH_CUES.guidance).toContain("[gasping]");
     });
 
+    it("splits what she wrote into words and cues, for the operator to see how she said it", () => {
+        expect(FISH_CUES.parts("[laughing] 不是吧 [slightly sad] 行吧")).toEqual([
+            { text: "laughing", cue: true },
+            { text: "不是吧", cue: false },
+            { text: "slightly sad", cue: true },
+            { text: "行吧", cue: false },
+        ]);
+        expect(FISH_CUES.parts("I'm fine. <whisper>Go on</whisper> arr[i]")).toEqual([
+            { text: "I'm fine.", cue: false },
+            { text: "whisper", cue: true },
+            { text: "Go on", cue: false },
+            { text: "arr[i]", cue: false },
+        ]);
+        expect(FISH_CUES.parts("")).toEqual([]);
+    });
+
     it("is configured by model and voice, with a key from the environment", () => {
         expect(FISH).toMatchObject({ apiKeyEnv: "FISH_API_KEY", baseUrl: "https://api.fish.audio", options: {} });
         expect(fishSpeechConfigSchema.safeParse({ type: "fish", model: "s1", voice: "v" }).success).toBe(false);
@@ -207,14 +223,16 @@ describe("SendGuard voice messages", () => {
         };
     }
 
-    it("count as talking, and are traced by the words said", async () => {
+    const said = { words: "好吧", spoken: "[sighing] 好吧" };
+
+    it("count as talking, and are traced by the words said and how she wrote them for her voice", async () => {
         const clock = new ManualClock();
         const trace = new DecisionTrace(clock);
         const guard = new SendGuard({ clock, trace, limits: Limits });
         const target = adapter();
-        expect(await guard.sendVoice(target, channel, "好吧", async () => voice)).toEqual({ kind: "sent", messageId: "v1" });
+        expect(await guard.sendVoice(target, channel, said, async () => voice)).toEqual({ kind: "sent", messageId: "v1" });
         expect(target.voices).toEqual([voice]);
-        expect(trace.ofKind("send.sent")[0]?.detail).toMatchObject({ text: "(voice message: 好吧)" });
+        expect(trace.ofKind("send.sent")[0]?.detail).toEqual({ text: "(voice message: 好吧)", spoken: "[sighing] 好吧" });
         expect(guard.snapshot().tokens).toBe(2);
     });
 
@@ -223,19 +241,19 @@ describe("SendGuard voice messages", () => {
         const trace = new DecisionTrace(clock);
         const guard = new SendGuard({ clock, trace, limits: Limits, shadowChannels: new Set(["cli:group"]) });
         let recorded = false;
-        const outcome = await guard.sendVoice(adapter(), channel, "好吧", async () => {
+        const outcome = await guard.sendVoice(adapter(), channel, said, async () => {
             recorded = true;
             return voice;
         });
         expect(outcome).toEqual({ kind: "blocked", reason: "shadow" });
         expect(recorded).toBe(false);
-        expect(trace.ofKind("send.shadow")[0]?.detail).toEqual({ text: "(voice message: 好吧)" });
+        expect(trace.ofKind("send.shadow")[0]?.detail).toEqual({ text: "(voice message: 好吧)", spoken: "[sighing] 好吧" });
     });
 
     it("fail on a platform that can't send them", async () => {
         const clock = new ManualClock();
         const guard = new SendGuard({ clock, trace: new DecisionTrace(clock), limits: Limits });
         const { sendVoice: _, ...textOnly } = adapter();
-        expect(await guard.sendVoice(textOnly, channel, "好吧", async () => voice)).toMatchObject({ kind: "failed" });
+        expect(await guard.sendVoice(textOnly, channel, said, async () => voice)).toMatchObject({ kind: "failed" });
     });
 });

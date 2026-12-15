@@ -1,7 +1,7 @@
 // biome-ignore-all lint/style/useNamingConvention: the request body is Fish Audio's wire format
 import { z } from "zod";
 import { audioMime } from "./audio.ts";
-import type { SpeechBackend, SpeechCues, SpeechRequest, SpeechResult, SpeechUsageListener } from "./speech.ts";
+import type { SpeechBackend, SpeechCues, SpeechRequest, SpeechResult, SpeechUsageListener, SpokenPart } from "./speech.ts";
 
 const REQUEST_TIMEOUT_MS = 60_000;
 const MAX_AUDIO_BYTES = 10_000_000;
@@ -29,6 +29,8 @@ export type FishSpeechConfig = z.infer<typeof fishSpeechConfigSchema>;
 const CUE = /\[[A-Za-z][A-Za-z' -]{1,40}\]/g;
 /** Tags that change only the words they wrap. She isn't told about them, but a model that knows the API may write them. */
 const SCOPED_TAG = /<\/?(?:whisper|emphasis|soft|fast|slow|stress|forceful)>/gi;
+/** Either kind, with what each says. A closing tag says nothing new, so it's dropped from the parts. */
+const ANY_CUE = new RegExp(`${CUE.source}|${SCOPED_TAG.source}`, "gi");
 
 export const FISH_CUES: SpeechCues = {
     guidance:
@@ -40,6 +42,21 @@ export const FISH_CUES: SpeechCues = {
             .replace(/[ \t]{2,}/g, " ")
             .replace(/ +([,.!?，。！？、…])/g, "$1")
             .trim(),
+    parts: (text) => {
+        const parts: SpokenPart[] = [];
+        const words = (stretch: string) => {
+            const trimmed = stretch.trim();
+            if (trimmed) parts.push({ text: trimmed, cue: false });
+        };
+        let from = 0;
+        for (const match of text.matchAll(ANY_CUE)) {
+            words(text.slice(from, match.index));
+            from = match.index + match[0].length;
+            if (!match[0].startsWith("</")) parts.push({ text: match[0].slice(1, -1), cue: true });
+        }
+        words(text.slice(from));
+        return parts;
+    },
 };
 
 /**

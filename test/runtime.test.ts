@@ -6277,6 +6277,24 @@ describe("voice messages", () => {
         adapter.say("alice", "@akane 再来一个");
         await settle();
         expect(chatLines(reply.calls.at(-1)?.transcript)).toContain("小茜 (you): [sent a voice message: 好啦好啦 alice 听到了吧]");
+        expect(reply.calls.at(-1)?.transcript).not.toContain("laughing");
+    });
+
+    it("shows the operator how she said it, cues and all, even after a restart", async () => {
+        const memoryStore = new MemoryStore(":memory:");
+        const said = [
+            { text: "laughing", cue: true },
+            { text: "好啦好啦 alice 听到了吧", cue: false },
+        ];
+        const first = await setup({ speech: new FakeSpeech(), memoryStore, persona: willing, gate: asked, reply: () => spoken });
+        first.adapter.say("alice", "@akane 发个语音听听");
+        await first.settle();
+        expect(first.runtime.conversation("cli:group")?.messages.find((message) => message.isSelf)?.spoken).toEqual(said);
+        expect(first.runtime.conversation("cli:group")?.messages.find((message) => !message.isSelf)?.spoken).toBeUndefined();
+        expect(first.runtime.history({ limit: 10, offset: 0 }).messages.find((message) => message.isSelf)?.spoken).toEqual(said);
+        await first.runtime.stop();
+        const again = await setup({ speech: new FakeSpeech(), memoryStore, persona: willing });
+        expect(again.runtime.conversation("cli:group")?.messages.find((message) => message.isSelf)?.spoken).toEqual(said);
     });
 
     it("types what she wrote for her voice, without its cues, when code didn't let her talk", async () => {
@@ -6359,7 +6377,15 @@ describe("voice messages", () => {
         shadow.adapter.say("alice", "@akane 发个语音");
         await shadow.settle();
         expect(shadowSpeech.calls).toEqual([]);
-        expect(shadow.trace.ofKind("send.shadow")[0]?.detail).toEqual({ text: "(voice message: 好啦好啦 alice 听到了吧)" });
+        expect(shadow.trace.ofKind("send.shadow")[0]?.detail).toEqual({
+            text: "(voice message: 好啦好啦 alice 听到了吧)",
+            spoken: "[laughing] 好啦好啦 alice 听到了吧",
+        });
+        const unsent = shadow.runtime.conversation("cli:group")?.messages.find((message) => message.isShadow);
+        expect(unsent?.spoken).toEqual([
+            { text: "laughing", cue: true },
+            { text: "好啦好啦 alice 听到了吧", cue: false },
+        ]);
 
         const heldSpeech = new FakeSpeech();
         const held = await setup({ speech: heldSpeech, persona: willing, gate: asked, reply: () => spoken, audit: () => ({ hostile: true }) });

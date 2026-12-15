@@ -18,6 +18,7 @@ import {
     QuoteBox,
     Select,
     SmallButton,
+    Spoken,
     Time,
     tick,
     toast,
@@ -182,7 +183,7 @@ function Message({ message, onRecall }: { message: ConversationMessage; onRecall
             </div>
             <div class={bubbleClass(message)}>
                 {message.isReply ? <Quote quoted={message.quoted} /> : undefined}
-                <p class="break-words whitespace-pre-wrap">{message.text}</p>
+                {message.spoken ? <Spoken parts={message.spoken} /> : <p class="break-words whitespace-pre-wrap">{message.text}</p>}
                 {message.forwarded ? <Forward lines={message.forwarded} topLevel /> : undefined}
             </div>
             {message.reactions.length > 0 ? (

@@ -60,7 +60,7 @@ import { type LinkOpener, openChance, pickLink } from "./links/open.ts";
 import type { Embedder } from "./llm/embedder.ts";
 import type { LlmRegistry } from "./llm/registry.ts";
 import { NoSearch, type SearchBackend } from "./llm/search.ts";
-import type { SpeechBackend, SpeechResult } from "./llm/speech.ts";
+import type { SpeechBackend, SpeechResult, SpokenPart } from "./llm/speech.ts";
 import type { LoggedMessage, LogQuery, MemoryStats, MemoryStore, ReplyCaptureDraft, SavedImageQuery, SavedImageView } from "./memory/store.ts";
 import { type MemorySettings, MemorySystem } from "./memory/system.ts";
 import {
@@ -242,6 +242,8 @@ export type ConversationMessage = {
     quoted: { senderName: string; text: string } | undefined;
     /** What it forwarded, for as long as it stays in the live window. */
     forwarded: ForwardedView[] | undefined;
+    /** Her voice message as she wrote it for her voice, in words and cues. */
+    spoken: SpokenPart[] | undefined;
 };
 
 export type ConversationSummary = {
@@ -807,7 +809,10 @@ export class Runtime {
     conversation(key: string): ConversationDetail | undefined {
         if (!this.hasConversation(key)) return undefined;
         const window = this.#visibleMessages(key);
-        const messages = withShadowSends(window.map(toConversationMessage), this.#shadowSends(key, window));
+        const messages = withShadowSends(
+            window.map((message) => this.#view(message)),
+            this.#shadowSends(key, window),
+        );
         const firstNew = this.#channels.get(key)?.perception.firstNewIndex();
         return {
             ...this.#summarize(key, window),
@@ -866,7 +871,7 @@ export class Runtime {
 
     /** The raw log for the operator, one page at a time. A person's filter covers all their accounts. */
     history(query: Omit<LogQuery, "users"> & { user?: string | undefined }): {
-        messages: (LoggedMessage & { channelName: string })[];
+        messages: (Omit<LoggedMessage, "spoken"> & { spoken: SpokenPart[] | undefined; channelName: string })[];
         total: number;
         channels: { key: string; name: string }[];
     } {
@@ -874,7 +879,11 @@ export class Runtime {
         const { store } = this.memory;
         const { messages, total } = store.browseLog({ ...rest, ...(user ? { users: this.#people.accountsOf(user) } : {}) });
         return {
-            messages: messages.map((message) => ({ ...message, channelName: this.channelName(message.channel) ?? message.channel })),
+            messages: messages.map((message) => ({
+                ...message,
+                spoken: message.spoken === undefined ? undefined : this.#spokenParts(message.spoken),
+                channelName: this.channelName(message.channel) ?? message.channel,
+            })),
             total,
             channels: store.logChannels().map((key) => ({ key, name: this.channelName(key) ?? key })),
         };
@@ -1282,8 +1291,19 @@ export class Runtime {
                 this.#persona.name,
                 target && quoteOf(target),
             );
-            return [{ ...toConversationMessage(own), isShadow: true }];
+            const spoken = event.detail?.spoken;
+            return [{ ...this.#view({ ...own, ...(typeof spoken === "string" ? { spoken } : {}) }), isShadow: true }];
         });
+    }
+
+    /** A message as the operator sees it. */
+    #view(message: ChatMessage): ConversationMessage {
+        return toConversationMessage(message, (spoken) => this.#spokenParts(spoken));
+    }
+
+    /** Without a voice configured now, nothing can tell a cue from a word, so it's all shown as said. */
+    #spokenParts(spoken: string): SpokenPart[] {
+        return this.#options.speech?.cues.parts(spoken) ?? [{ text: spoken, cue: false }];
     }
 
     #summarize(key: string, window: readonly ChatMessage[]): ConversationSummary {
@@ -1296,7 +1316,7 @@ export class Runtime {
             attending: this.body.attending === key,
             unread: this.#channels.get(key)?.perception.unreadCount() ?? 0,
             undigested: this.memory.store.openSegment(key).length,
-            lastMessage: last ? toConversationMessage(last) : undefined,
+            lastMessage: last ? this.#view(last) : undefined,
         };
     }
 
@@ -2437,7 +2457,7 @@ export class Runtime {
             return { bytes: recorded.audio, mime: recorded.mime };
         };
         const options = { signal: lease.signal, skipShare, ...(quote ? { replyToMessageId: quote.messageId } : {}) };
-        const outcome = await this.guard.sendVoice(channel.adapter, channel.ref, words, audio, options);
+        const outcome = await this.guard.sendVoice(channel.adapter, channel.ref, { words, spoken }, audio, options);
         if (outcome.kind === "blocked" && outcome.reason === "shadow") {
             perception.settle(seenSeq);
             this.vitals.spend(1);
@@ -2448,15 +2468,11 @@ export class Runtime {
         perception.settle(seenSeq);
         this.vitals.spend(1);
         this.vitals.noteVoice();
-        // Written into its own view of the chat as the words she said, so it remembers saying them.
-        const own = ownMessage(
-            channel.ref,
-            outcome.messageId,
-            renderOwnVoice(words),
-            clock.now(),
-            this.#persona.name,
-            quote ? quoteOf(quote) : undefined,
-        );
+        // Written into its own view of the chat as the words she said, so it remembers saying them. The operator also sees how.
+        const own = {
+            ...ownMessage(channel.ref, outcome.messageId, renderOwnVoice(words), clock.now(), this.#persona.name, quote ? quoteOf(quote) : undefined),
+            spoken,
+        };
         perception.recordOwn(own);
         this.memory.recordOwn(own);
         return "said";
@@ -3258,7 +3274,8 @@ export class Runtime {
     }
 }
 
-function toConversationMessage(message: ChatMessage): ConversationMessage {
+/** `parts` splits a voice message into words and cues. */
+function toConversationMessage(message: ChatMessage, parts: (spoken: string) => SpokenPart[]): ConversationMessage {
     return {
         messageId: message.messageId,
         senderName: message.sender.displayName,
@@ -3273,6 +3290,7 @@ function toConversationMessage(message: ChatMessage): ConversationMessage {
         isReply: message.replyToMessageId !== undefined,
         quoted: message.replyTo ? { senderName: message.replyTo.by, text: message.replyTo.text } : undefined,
         forwarded: message.forwarded?.map(toForwardedView),
+        spoken: message.spoken === undefined ? undefined : parts(message.spoken),
     };
 }
 

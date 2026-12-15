@@ -72,6 +72,8 @@ export type LoggedMessage = {
     text: string;
     sentAt: number;
     quoted: { senderName: string; text: string } | undefined;
+    /** Her voice message as she wrote it for her voice, cues and all, for the operator. */
+    spoken: string | undefined;
 };
 
 /** A picture she decided to keep. `scope` is the group it came from and `userKey` whoever posted it, so it goes if they're forgotten. */
@@ -190,6 +192,7 @@ type LoggedRow = {
     sentAt: number;
     reactions: string | null;
     replyTo: string | null;
+    spoken: string | null;
 };
 
 type SavedImageRow = Omit<SavedImage, "embedding"> & { embedding: Uint8Array | null };
@@ -212,7 +215,7 @@ CREATE TABLE IF NOT EXISTS rawLog (
     channel TEXT NOT NULL, messageId TEXT NOT NULL, userKey TEXT NOT NULL, displayName TEXT NOT NULL,
     isSelf INTEGER NOT NULL, text TEXT NOT NULL, sentAt INTEGER NOT NULL,
     attended INTEGER NOT NULL DEFAULT 0, segmented INTEGER NOT NULL DEFAULT 0, reactions TEXT, replyTo TEXT, accountName TEXT,
-    seen INTEGER NOT NULL DEFAULT 0, cleared INTEGER NOT NULL DEFAULT 0,
+    seen INTEGER NOT NULL DEFAULT 0, cleared INTEGER NOT NULL DEFAULT 0, spoken TEXT,
     PRIMARY KEY (channel, messageId)
 );
 CREATE INDEX IF NOT EXISTS rawLogOpen ON rawLog (channel, attended, segmented, sentAt);
@@ -283,7 +286,7 @@ export class MemoryStore {
     /** `seen` is for a message that went by while she was muted: on her screen, but not read until she next looks. */
     logMessage(message: ChatMessage, userKey: string, attended: boolean, seen = false): void {
         this.#run(
-            "INSERT OR IGNORE INTO rawLog (channel, messageId, userKey, displayName, isSelf, text, sentAt, attended, replyTo, accountName, seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO rawLog (channel, messageId, userKey, displayName, isSelf, text, sentAt, attended, replyTo, accountName, seen, spoken) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             channelKey(message),
             message.messageId,
             userKey,
@@ -295,6 +298,7 @@ export class MemoryStore {
             message.replyTo ? JSON.stringify(message.replyTo) : null,
             message.sender.accountName ?? null,
             seen ? 1 : 0,
+            message.spoken ?? null,
         );
     }
 
@@ -306,6 +310,7 @@ export class MemoryStore {
         if (!columns.includes("accountName")) this.#db.exec("ALTER TABLE rawLog ADD COLUMN accountName TEXT");
         if (!columns.includes("seen")) this.#db.exec("ALTER TABLE rawLog ADD COLUMN seen INTEGER NOT NULL DEFAULT 0");
         if (!columns.includes("cleared")) this.#db.exec("ALTER TABLE rawLog ADD COLUMN cleared INTEGER NOT NULL DEFAULT 0");
+        if (!columns.includes("spoken")) this.#db.exec("ALTER TABLE rawLog ADD COLUMN spoken TEXT");
         // Everything remembered before sharing existed stays in its own group.
         const memoryColumns = this.#all<{ name: string }>("PRAGMA table_info(memories)").map((column) => column.name);
         if (!memoryColumns.includes("reach")) this.#db.exec("ALTER TABLE memories ADD COLUMN reach TEXT NOT NULL DEFAULT 'group'");
@@ -1054,6 +1059,7 @@ function toLoggedMessage(row: LoggedRow): LoggedMessage {
         text: row.text,
         sentAt: row.sentAt,
         quoted: quote ? { senderName: quote.by, text: quote.text } : undefined,
+        spoken: row.spoken ?? undefined,
     };
 }
 
@@ -1080,6 +1086,7 @@ function toChatMessage(row: LoggedRow): ChatMessage {
         mentionsSelf: false,
         repliesToSelf: false,
         ...(replyTo ? { replyTo, replyToMessageId: replyTo.messageId } : {}),
+        ...(row.spoken ? { spoken: row.spoken } : {}),
         isSelf: row.isSelf === 1,
         isBacklog: false,
     };
