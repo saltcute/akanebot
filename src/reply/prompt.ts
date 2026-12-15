@@ -33,9 +33,9 @@ export const replySchema = z.object({
 });
 
 /** The simulator isn't any real app, so it's left unnamed. */
-const APP_NAMES: Partial<Record<Platform, string>> = { discord: "Discord", qq: "QQ" };
+const APP_NAMES: Partial<Record<Platform, string>> = { discord: "Discord", qq: "QQ", telegram: "Telegram" };
 
-/** " on Discord" or " on QQ", to follow the word "chat". Empty in the simulator. */
+/** " on Discord", " on QQ" or " on Telegram", to follow the word "chat". Empty in the simulator. */
 export function onApp(platform: Platform): string {
     const app = APP_NAMES[platform];
     return app ? ` on ${app}` : "";
@@ -226,7 +226,7 @@ export function renderGroupEvent(event: GroupEvent, pinned?: ChatMessage): strin
         case "renamed":
             return `${sanitizeName(event.detail ?? "someone")} is now called ${target}`;
         case "boosted":
-            return `${by ?? "someone"} boosted the server`;
+            return `${by ?? "someone"} boosted the ${event.platform === "telegram" ? "group" : "server"}`;
         case "command":
             return `${by ?? "someone"} used /${sanitizeName(event.detail ?? "a command")}`;
         case "muted_all":

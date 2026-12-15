@@ -1,4 +1,4 @@
-export type Platform = "discord" | "qq" | "cli";
+export type Platform = "discord" | "qq" | "telegram" | "cli";
 
 export type ChannelRef = {
     platform: Platform;
@@ -70,12 +70,16 @@ export type ForwardedLine = {
     forwarded?: readonly ForwardedLine[];
 };
 
-/** `url` is what to look at. `link` is set when posting this link again is how to share the picture, because there's no file to keep. */
 /**
+ * `url` is what to look at. `link` is set when posting this link again is how to share the picture, because there's no file to keep.
+ *
  * `preview` marks the picture a shared card shows, like a video's cover. She looks at it like any picture, but it's the site's,
  * not the sender's, so it's never kept.
+ *
+ * `firstFrameOnly` marks a still of something that moves, when the still is all there is to fetch, like a Telegram GIF's
+ * thumbnail. She's told she saw only its first frame, and it's never kept.
  */
-export type ChatImage = { url: string; link?: string; preview?: true };
+export type ChatImage = { url: string; link?: string; preview?: true; firstFrameOnly?: true };
 
 /** A picture the platform only worked out after delivering the message. */
 export type LateImages = ChannelRef & { messageId: string; images: readonly ChatImage[] };

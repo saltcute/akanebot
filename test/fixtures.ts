@@ -62,7 +62,7 @@ export const PERSONA: Persona = {
     maxCodeLines: 12,
     lowEffort: 0,
     repeatRate: 0,
-    reactions: { discord: ["👍", "😭"], qq: { thumbs: 76, "👍": 128077 } },
+    reactions: { discord: ["👍", "😭"], qq: { thumbs: 76, "👍": 128077 }, telegram: ["👍", "🤔"] },
     savedImages: { taste: "", pickiness: 0.7, useRate: 0, requestRate: 0, maxKept: 200 },
     dailyLife: [],
     prose: "# Who I am\n小茜",

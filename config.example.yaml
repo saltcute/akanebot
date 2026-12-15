@@ -9,6 +9,7 @@
 #   operators:
 #     - "discord:REPLACE_WITH_DISCORD_ID"
 #     - "qq:REPLACE_WITH_QQ_ID"
+#     - "telegram:REPLACE_WITH_TELEGRAM_ID"
 #   permissions:                 # Optional. These are the defaults when enabled.
 #     research: automatic
 #     createSkills: automatic
@@ -32,6 +33,7 @@ dailyBudgetUsd: 2
 # Each costs about as much as a few thousand characters of text. 0 leaves her with one-line descriptions only.
 # They're shrunk to maxEdge pixels on the long edge first, which keeps a phone screenshot from costing several times more. 0 sends them as they are.
 # A GIF is always shown as a sheet of a few of its frames, which fits inside maxEdge, or 1024 when it's 0.
+# A Telegram picture has no address a model could open, so it's always shrunk and sent as its bytes, to 1024 when maxEdge is 0.
 pictures:
   perReply: 3
   maxEdge: 1024
@@ -85,6 +87,9 @@ control:
   groups: []
   #  - { platform: discord, channelId: "123456789", disclosed: true }
   #  - { platform: qq, channelId: "123456789", disclosed: true }
+  # A Telegram group's ID is negative, like -1001234567890. Each topic of a forum group is a chat of its own, written as the
+  # group's ID, a slash and the topic's, like -1001234567890/12. Messages in a forum's General topic use the group's ID alone.
+  #  - { platform: telegram, channelId: "-1001234567890", disclosed: true }
   # Memories marked general can come up in other listed groups. shareMemory: false walls a group off in both directions.
   #  - { platform: qq, channelId: "987654321", disclosed: true, shareMemory: false }
   # Optional recent context. contextPool takes one label or a list. Groups with a label in common can share
@@ -106,8 +111,10 @@ control:
   # Set contextPool to also receive recent excerpts from matching groups. Each account chooses its own pools.
   # Private messages never supply excerpts to groups or to another person's private chat.
   # QQ needs the bot account to be friends with them. Discord needs them to share a server with the bot.
+  # Telegram needs them to have started a chat with the bot first, since a bot can't message anyone who hasn't.
   privateChats: []
   #  - { platform: qq, userId: "123456789", disclosed: true }
+  #  - { platform: telegram, userId: "123456789", disclosed: true }
   #  - { platform: discord, userId: "123456789", disclosed: true, shadow: false }
   # With Example below, these chats share private context. Only QQ receives group context from personal.
   #  - { platform: qq, userId: "987654321", disclosed: true, contextPool: personal }
@@ -134,6 +141,12 @@ people: []
 # NapCat or another OneBot 11 server, needed for any group with platform: qq.
 # qq:
 #   url: ws://127.0.0.1:3001
+
+# Telegram needs no settings here, only TELEGRAM_BOT_TOKEN in .env. In @BotFather, turn privacy mode off with /setprivacy
+# before adding the bot to a group, or she only sees messages that mention or reply to her. To see reactions and who gets
+# muted or made an admin, make her an admin of the group; Telegram tells a bot those things only then.
+# Telegram never tells a bot when a message is deleted, so a message taken back there stays in her log and view
+# until you remove it in the web UI.
 
 # The operator's web UI, for viewing and managing everything about her: conversations, memories, people, her state and the logs.
 # It shows private chat, so it needs a token:

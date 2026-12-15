@@ -5,7 +5,7 @@ import { join } from "node:path";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { CliAdapter } from "../src/adapters/cli.ts";
-import type { ChatMessage } from "../src/adapters/types.ts";
+import type { Adapter, ChannelRef, ChatMessage } from "../src/adapters/types.ts";
 import { currentRelationship } from "../src/body/relationships.ts";
 import { People } from "../src/control/people.ts";
 import { MemoryControlStore } from "../src/control/state.ts";
@@ -108,6 +108,8 @@ type Setup = {
     deploy?: Deploy;
     captureReplies?: boolean;
     maxShare?: number;
+    /** The simulated chat poses as this platform's, for what the runtime does differently there. */
+    platform?: "telegram";
 };
 
 const EMPTY_EXTRACTION = JSON.stringify({ summary: "", importance: 0, emotion: 0, memories: [] });
@@ -140,6 +142,30 @@ function look(overrides: Partial<ImageLook> = {}): ImageLook {
 function chatLines(transcript: string | undefined): string[] {
     const chat = /<chat>\n([\s\S]*)\n<\/chat>/.exec(transcript ?? "")?.[1] ?? "";
     return chat.split("\n").map((line) => line.replace(/^\[.*?\] (#\d+ )?/, ""));
+}
+
+/** The simulator's chat posing as another platform's. Everything it says arrives relabelled, and everything sent goes back to it. */
+function posingAs(platform: "telegram", chat: CliAdapter): Adapter {
+    const relabel = <T extends { platform: string }>(event: T): T => ({ ...event, platform });
+    const back = (channel: ChannelRef): ChannelRef => ({ ...channel, platform: "cli" });
+    return {
+        platform,
+        start: (onMessage, onReaction, onGroupEvent, onLateImages, onRemoved, onRevised) =>
+            chat.start(
+                (message) => onMessage(relabel(message)),
+                (event) => onReaction?.(relabel(event)),
+                (event) => onGroupEvent?.(relabel(event)),
+                (event) => onLateImages?.(relabel(event)),
+                (event) => onRemoved?.(relabel(event)),
+                (revision) => onRevised?.({ ...revision, message: relabel(revision.message) }),
+            ),
+        stop: () => chat.stop(),
+        send: (channel, text, options) => chat.send(back(channel), text, options),
+        sendImage: (channel, image) => chat.sendImage(back(channel), image),
+        sendTyping: () => chat.sendTyping(),
+        react: (channel, messageId, emoji) => chat.react(back(channel), messageId, emoji),
+        unsend: (channel, messageId) => chat.unsend(back(channel), messageId),
+    };
 }
 
 async function setup(options: Setup) {
@@ -229,13 +255,13 @@ async function setup(options: Setup) {
         llm,
         cost,
         persona,
-        adapters: [adapter],
+        adapters: [options.platform ? posingAs(options.platform, adapter) : adapter],
         timing: { quietMs: 1000, maxWaitMs: 5000, candidateTtlMs: 60_000, windowSize: 40 },
         limits: { bucketCapacity: 10, refillPerMinute: 6, shareWindow: 20, maxShare: options.maxShare ?? 0.9, minShareSample: 5 },
         control: {
             commandPrefix: "/akanebot",
             admins: ["cli:admin"],
-            groups: [{ platform: "cli", channelId: "group", disclosed: true, ...(options.shadow ? { shadow: true } : {}) }],
+            groups: [{ platform: options.platform ?? "cli", channelId: "group", disclosed: true, ...(options.shadow ? { shadow: true } : {}) }],
             ...options.control,
         },
         controlStore: store,
@@ -4917,6 +4943,62 @@ describe("senses", () => {
                     adapter.say("alice", `[img:${url}]`);
                     await settle();
                     expect(reply.calls[0]?.images).toEqual([{ url, label: "Picture 1:" }]);
+                });
+
+                describe("on Telegram, where only the bot can fetch a picture", () => {
+                    const file = "telegram-file:AgAD";
+
+                    it("shows it to every model as its bytes, even with shrinking off", async () => {
+                        const bytes = await large();
+                        const asked: string[] = [];
+                        const { adapter, vision, reply, settle } = await setup({
+                            platform: "telegram",
+                            picturesPerReply: 3,
+                            pictureMaxEdge: 0,
+                            fetchImage: async (fetched) => {
+                                asked.push(fetched);
+                                return bytes;
+                            },
+                        });
+                        adapter.say("alice", `[img:${file}]`);
+                        await settle();
+                        expect(asked).toEqual([file]);
+                        expect(vision.calls[0]?.images?.[0]?.inline?.mediaType).toBe("image/webp");
+                        const [shown] = reply.calls[0]?.images ?? [];
+                        expect(shown?.label).toBe("Picture 1:");
+                        expect(await sizeOf(shown?.inline)).toEqual({ width: 400, height: 200, format: "webp" });
+                    });
+
+                    it("leaves out one that won't download, rather than send a model its address", async () => {
+                        const { adapter, gate, vision, reply, trace, settle } = await setup({
+                            platform: "telegram",
+                            picturesPerReply: 3,
+                            fetchImage: async () => Promise.reject(new Error("nope")),
+                        });
+                        adapter.say("alice", `看 [img:${file}]`);
+                        await settle();
+                        expect(vision.calls).toHaveLength(0);
+                        expect(trace.ofKind("image.skipped")[0]?.detail).toEqual({ reason: "unreadable" });
+                        expect(gate.calls[0]?.transcript).toContain("alice: 看 [image]");
+                        expect(reply.calls[0]?.images).toBeUndefined();
+                    });
+
+                    it("knows a GIF's thumbnail is only its first frame, and never keeps it", async () => {
+                        const bytes = await large();
+                        const liked = () => JSON.stringify(look({ description: "一只橘猫", reactionImage: true, appeal: 1, useFor: "无语" }));
+                        const { adapter, gate, vision, memoryStore, trace, settle } = await setup({
+                            platform: "telegram",
+                            vision: liked,
+                            fetchImage: async () => bytes,
+                        });
+                        adapter.say("alice", `[still:${file}]`);
+                        await settle();
+                        expect(vision.calls[0]?.transcript).toContain("only its first frame");
+                        expect(vision.calls[0]?.images?.[0]?.inline).toBeDefined();
+                        expect(gate.calls[0]?.transcript).toContain("alice: [animated image, first frame only: 一只橘猫]");
+                        expect(trace.ofKind("image.judged")[0]?.detail).toMatchObject({ verdict: "only_a_still" });
+                        expect(memoryStore.savedImages()).toEqual([]);
+                    });
                 });
             });
 

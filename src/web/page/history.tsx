@@ -82,7 +82,8 @@ function View() {
     const remove = async (message: HistoryMessage) => {
         const agreed = await confirm({
             title: "Delete this message?",
-            message: "It leaves her log and what she can see. Memories already made from it stay, and the copy on Discord or QQ isn't touched.",
+            message:
+                "It leaves her log and what she can see. Memories already made from it stay, and the copy on Discord, QQ or Telegram isn't touched.",
             action: "Delete",
         });
         if (!agreed) return;

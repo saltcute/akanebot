@@ -11,7 +11,7 @@ import { searchConfigSchema } from "./llm/search.ts";
 import { pacingSchema } from "./reply/timing.ts";
 
 const contextPoolSchema = z.union([contextPoolLabel, z.array(contextPoolLabel).min(1)]).optional();
-const learningAccount = z.string().regex(/^(discord|qq):[0-9]+$/);
+const learningAccount = z.string().regex(/^(discord|qq|telegram):[0-9]+$/);
 const learningSwitches = { practice: z.boolean().default(false), traceMoe: z.boolean().default(false) };
 const automatic = z.enum(["automatic", "disabled"]).default("automatic");
 const approval = z.enum(["approval", "disabled"]).default("approval");
@@ -64,7 +64,10 @@ const appConfigFields = z.strictObject({
     pictures: z
         .strictObject({
             perReply: z.number().int().min(0).max(10).default(3),
-            /** They're downloaded and shrunk to fit this many pixels on the long edge before she looks again. 0 sends them as they are. */
+            /**
+             * They're downloaded and shrunk to fit this many pixels on the long edge before she looks again. 0 sends them as they are,
+             * except a Telegram picture, which has no address a model could open and is shrunk to 1024.
+             */
             maxEdge: z.number().int().min(0).default(1024),
         })
         .prefault({}),
@@ -100,7 +103,7 @@ const appConfigFields = z.strictObject({
         groups: z
             .array(
                 z.strictObject({
-                    platform: z.enum(["discord", "qq", "cli"]),
+                    platform: z.enum(["discord", "qq", "telegram", "cli"]),
                     channelId: z.string().min(1),
                     disclosed: z.boolean(),
                     /** False walls the group off, so it neither adds to the memories groups share nor recalls them. */
@@ -119,7 +122,7 @@ const appConfigFields = z.strictObject({
         privateChats: z
             .array(
                 z.strictObject({
-                    platform: z.enum(["discord", "qq"]),
+                    platform: z.enum(["discord", "qq", "telegram"]),
                     userId: z.string().min(1),
                     disclosed: z.boolean(),
                     shareMemory: z.boolean().default(false),

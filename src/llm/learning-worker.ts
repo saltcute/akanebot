@@ -116,7 +116,7 @@ async function run() {
             const probe = await shell(`set -eu
 test "$(id -u)" != 0
 test ! -e /account && test ! -e /app && test ! -e /var/run/docker.sock && test ! -e /work/marker
-test -z "\${CODEX_HOME:-}\${OPENAI_API_KEY:-}\${DISCORD_TOKEN:-}"
+test -z "\${CODEX_HOME:-}\${OPENAI_API_KEY:-}\${DISCORD_TOKEN:-}\${TELEGRAM_BOT_TOKEN:-}"
 test "$(awk '$2=="00000000" {n++}END{print n+0}' /proc/net/route)" = 0
 test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1/test --noproxy '')" = 403
 python3 -c "open('/work/marker','w').write('ok')"

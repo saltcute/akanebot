@@ -1,11 +1,12 @@
 import { DiscordAdapter } from "./adapters/discord.ts";
 import { OneBotAdapter } from "./adapters/onebot.ts";
+import { TelegramAdapter, TelegramError } from "./adapters/telegram.ts";
 import { type Adapter, channelKey } from "./adapters/types.ts";
 import { printTraceEvent } from "./cli/print-trace.ts";
 import { loadConfig, resolveGroups } from "./config.ts";
 import { People } from "./control/people.ts";
 import { JsonFileControlStore } from "./control/state.ts";
-import { fetchOverHttp } from "./images/download.ts";
+import { fetchedOnlyByBot, fetchOverHttp, type ImageFetcher } from "./images/download.ts";
 import { SystemClock } from "./lib/clock.ts";
 import { CostMeter } from "./lib/cost.ts";
 import { Rng } from "./lib/rng.ts";
@@ -90,6 +91,16 @@ if (groups.some((group) => group.platform === "qq")) {
         }),
     );
 }
+let telegram: TelegramAdapter | undefined;
+if (groups.some((group) => group.platform === "telegram")) {
+    const token = process.env.TELEGRAM_BOT_TOKEN;
+    if (!token) fail("TELEGRAM_BOT_TOKEN is empty. Add the token @BotFather gave you to .env.");
+    telegram = new TelegramAdapter({ token, clock, selfName: persona.name, onStatus: reportStatus("telegram") });
+    adapters.push(telegram);
+}
+// Telegram's pictures can only be fetched with the bot's token, which only its adapter holds.
+const fetchImage: ImageFetcher = (url, maxBytes, signal) =>
+    telegram && fetchedOnlyByBot(url) ? telegram.fetchFile(url, maxBytes, signal) : fetchOverHttp(url, maxBytes, signal);
 
 const settings = config.learning;
 const catalog = settings && (!("enabled" in settings) || settings.enabled) ? new Catalog(SKILL_PATH, clock) : undefined;
@@ -180,7 +191,7 @@ const runtime = new Runtime({
         onUsage: (usage, model) => cost.add(usage, model),
         youtubeApiKey: process.env.YOUTUBE_API_KEY || undefined,
     }),
-    fetchImage: fetchOverHttp,
+    fetchImage,
     captureReplies: config.replay.capture,
 });
 
@@ -199,6 +210,9 @@ try {
     await runtime.start();
 } catch (error) {
     const message = String(error);
+    if (error instanceof TelegramError && (error.code === 401 || error.code === 404)) {
+        fail("Telegram rejected the token. Check TELEGRAM_BOT_TOKEN in .env (send /token to @BotFather).");
+    }
     if (/disallowed intent/i.test(message)) {
         fail("Discord refused the connection: turn on MESSAGE CONTENT INTENT under Bot > Privileged Gateway Intents in the Developer Portal.");
     }
@@ -206,7 +220,8 @@ try {
     fail(`Couldn't start: ${message}`);
 }
 
-console.log(`${persona.name} is online${discord ? ` as ${discord.botTag} on Discord` : ""} (config: ${configPath})`);
+const accounts = [discord && `${discord.botTag} on Discord`, telegram?.username && `@${telegram.username} on Telegram`].filter(Boolean);
+console.log(`${persona.name} is online${accounts.length > 0 ? ` as ${accounts.join(" and ")}` : ""} (config: ${configPath})`);
 console.log(`Watching ${groups.length} channel(s):`);
 for (const group of groups) console.log(`  ${channelKey(group)}: ${group.shadow ? "SHADOW, she decides but sends nothing" : "LIVE, she will post"}`);
 if (admins.length === 0) console.log(`No admins set, so ${config.control.commandPrefix} kill and mute won't work for anyone.`);

@@ -34,7 +34,7 @@ import { assessCompetence } from "./gate/competence.ts";
 import { contextGateSchema, type GateFeatures, gateFeaturesSchema, renderGateInstructions } from "./gate/features.ts";
 import { allAimedElsewhere, decideToRepeat, decideToSpeak, findFollowUp, findNamer, overruleMisaddress } from "./gate/policy.ts";
 import { findRepeatChain } from "./gate/repeat.ts";
-import { type DownloadResult, downloadImage, type ImageFetcher, linkedImage } from "./images/download.ts";
+import { type DownloadResult, downloadImage, fetchedOnlyByBot, type ImageFetcher, linkedImage } from "./images/download.ts";
 import { fingerprint, fingerprintSavedImages, isSamePicture } from "./images/fingerprint.ts";
 import { type FrameSheet, frameSheet } from "./images/frames.ts";
 import { judgeImage } from "./images/keep.ts";
@@ -1937,11 +1937,18 @@ export class Runtime {
                   ]
                 : []),
         ];
-        const pictures = llm.canSee(role) ? choosePictures(window, firstNewIndex, features.aboutPicture, this.#options.picturesPerReply ?? 0) : [];
+        const lookAgain = llm.canSee(role) ? choosePictures(window, firstNewIndex, features.aboutPicture, this.#options.picturesPerReply ?? 0) : [];
         const volatile = renderReplyState({ now, persona, competence, situation });
         const receiveContext = this.#recent.canReceive(key);
         const stable = renderReplyInstructions(persona, channel.ref, receiveContext);
-        const fetched = await Promise.all(pictures.map(({ image }) => this.#fetched(channel.ref.platform, image)));
+        const downloads = await Promise.all(lookAgain.map(({ image }) => this.#fetched(channel.ref.platform, image)));
+        // One with no address a model could open is left out when it didn't download this time.
+        const showable = lookAgain.flatMap((picture, index) => {
+            const download = downloads[index] ?? { animated: false };
+            return fetchedOnlyByBot(picture.image.url) && !download.inline && !download.frames ? [] : [{ picture, download }];
+        });
+        const pictures = showable.map(({ picture }, index) => ({ ...picture, number: index + 1 }));
+        const fetched = showable.map(({ download }) => download);
         const number = asker && replyNumbers.get(asker.messageId);
         const recent =
             receiveContext && asker && number && !forced && !features.isExplicit && !features.highStakes
@@ -2760,6 +2767,9 @@ export class Runtime {
         source: "chat" | "lookup" | "skill" = "chat",
     ): Promise<ImageLook | undefined> {
         const { frames } = fetched;
+        // Its address would mean nothing to the model, so without its bytes there's nothing to look at.
+        const botOnly = fetchedOnlyByBot(image.url);
+        if (botOnly && !frames && !fetched.inline) return undefined;
         const result = await this.#options.llm.generate(source === "skill" ? "audit" : "vision", {
             stable: renderVisionInstructions(persona),
             transcript: lookRequest(motionOf(fetched), frames?.frames, frames?.seconds),
@@ -2767,7 +2777,7 @@ export class Runtime {
             images: [
                 frames
                     ? { url: image.url, inline: frames.sheet }
-                    : source !== "chat" && fetched.inline
+                    : (source !== "chat" || botOnly) && fetched.inline
                       ? { url: image.url, inline: fetched.inline }
                       : image,
             ],
@@ -2792,18 +2802,22 @@ export class Runtime {
         const { fetchImage, clock, pictureMaxEdge = 0 } = this.#options;
         // Discord's picker only posts GIFs, and there's no file of theirs to fetch.
         if (image.link) return Promise.resolve({ animated: true });
-        if (!fetchImage) return Promise.resolve({ animated: false });
+        // A still of something that moves is all there is to see of it.
+        const animated = image.firstFrameOnly === true;
+        if (!fetchImage) return Promise.resolve({ animated });
         const existing = this.#fetchedImages.get(image);
         if (existing) return existing;
         const fetched = downloadImage(fetchImage, platform, image.url, clock).then(async (download): Promise<FetchedImage> => {
-            if (download.kind !== "ok") return { animated: false };
-            if (await isAnimated(download.bytes)) {
+            if (download.kind !== "ok") return { animated };
+            if (!animated && (await isAnimated(download.bytes))) {
                 // Frames have to be laid out whatever the shrinking setting, since an animation can't be shown as it is.
                 const frames = await frameSheet(download.bytes, pictureMaxEdge || DEFAULT_SHEET_EDGE);
                 return { animated: true, ...(frames ? { frames } : {}) };
             }
-            const inline = pictureMaxEdge > 0 ? await shrinkImage(download.bytes, pictureMaxEdge) : undefined;
-            return { animated: false, ...(inline ? { inline } : {}) };
+            // One with no address a model could open goes as its bytes whatever the shrinking setting.
+            const maxEdge = pictureMaxEdge || (fetchedOnlyByBot(image.url) ? DEFAULT_SHEET_EDGE : 0);
+            const inline = maxEdge > 0 ? await shrinkImage(download.bytes, maxEdge) : undefined;
+            return { animated, ...(inline ? { inline } : {}) };
         });
         this.#fetchedImages.set(image, fetched);
         return fetched;

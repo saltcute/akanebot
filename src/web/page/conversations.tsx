@@ -304,7 +304,7 @@ function ConversationPane({ state, detail }: { state: ConversationsState; detail
         const agreed = await confirm({
             title: "Recall her message?",
             message:
-                "It's taken back in the chat and leaves her log and what she can see. QQ only allows this for a couple of minutes after sending, unless she's an admin.",
+                "It's taken back in the chat and leaves her log and what she can see. QQ only allows this for a couple of minutes after sending, unless she's an admin, and Telegram for two days.",
             action: "Recall",
             danger: true,
         });

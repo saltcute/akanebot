@@ -36,6 +36,8 @@ lowEffort: 0.05 # chance of just reacting with an emoji, unless she was pinged o
 repeatRate: 0.65 # chance of joining in each time it reads two or more people repeating the same line
 reactions: # the only reactions she uses, listed per platform because QQ's set is much smaller
   discord: ["👍", "😭", "🤔", "👀", "💀", "🫡", "🥀", "🪉"]
+  # only the emoji Telegram offers as reactions work there (no 💀), and a group can allow fewer
+  telegram: ["👍", "😭", "🤔", "👀", "🫡", "🤣", "🗿", "🙈"]
   # name she knows it by: QQ emoji_id. A QQ face uses its face ID (0-484). A Unicode emoji uses its decimal code point, and only some work (👍 is 128077)
   qq:
     👍: 76

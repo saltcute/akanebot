@@ -52,8 +52,9 @@ export const personaSettingsSchema = z.strictObject({
         .strictObject({
             discord: z.array(z.string().min(1)).default([]),
             qq: z.record(z.string().min(1), z.number().int().nonnegative()).default({}),
+            telegram: z.array(z.string().min(1)).default([]),
         })
-        .default({ discord: [], qq: {} }),
+        .default({ discord: [], qq: {}, telegram: [] }),
     savedImages: z
         .strictObject({
             taste: z.string().default(""),
@@ -81,5 +82,6 @@ export function reactionChoicesIn(persona: Persona, channel: ChannelRef): Reacti
 
 export function reactionChoices(persona: Persona, platform: Platform): ReactionChoice[] {
     if (platform === "qq") return Object.entries(persona.reactions.qq).map(([label, id]) => ({ label, id: String(id) }));
+    if (platform === "telegram") return persona.reactions.telegram.map((emoji) => ({ label: emoji, id: emoji }));
     return persona.reactions.discord.map((emoji) => ({ label: emoji, id: emoji }));
 }

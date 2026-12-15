@@ -6,13 +6,23 @@ import type { Clock } from "../lib/clock.ts";
 export const MAX_IMAGE_BYTES = 5_000_000;
 const DOWNLOAD_TIMEOUT_MS = 20_000;
 const LINK_MIME = "text/uri-list";
+/**
+ * Telegram's file addresses hold the bot's token, so its adapter names a picture by file ID behind this scheme and fetches it
+ * itself. No model can open one, so it only ever goes to a model as its bytes.
+ */
+export const TELEGRAM_FILE_SCHEME = "telegram-file:";
 /** Links come from the platform, but the bot itself fetches them, so they may only point at where that platform keeps pictures. The simulator's are typed by the operator. */
-const IMAGE_HOSTS: Readonly<Record<Platform, readonly string[] | undefined>> = {
+const IMAGE_HOSTS: Readonly<Record<Exclude<Platform, "telegram">, readonly string[] | undefined>> = {
     discord: ["cdn.discordapp.com", "media.discordapp.net"],
     // ugcimg.cn is Tencent's too: QQ keeps the pictures of mini-program cards, like a Bilibili video's, there.
     qq: ["qq.com", "qq.com.cn", "qpic.cn", "qlogo.cn", "ugcimg.cn"],
     cli: undefined,
 };
+
+/** A picture only the bot can fetch, which a model must be sent the bytes of, never the address. */
+export function fetchedOnlyByBot(url: string): boolean {
+    return url.startsWith(TELEGRAM_FILE_SCHEME);
+}
 
 export type ImageFetcher = (url: string, maxBytes: number, signal: AbortSignal) => Promise<Uint8Array>;
 export type DownloadResult = { kind: "ok"; bytes: Uint8Array; mime: string; sha256: string; link?: string } | { kind: "failed"; reason: string };
@@ -32,6 +42,7 @@ export const fetchOverHttp: ImageFetcher = async (url, maxBytes, signal) => {
 };
 
 export function isImageSource(platform: Platform, url: string): boolean {
+    if (platform === "telegram") return fetchedOnlyByBot(url) && url.length > TELEGRAM_FILE_SCHEME.length;
     let parsed: URL;
     try {
         parsed = new URL(url);

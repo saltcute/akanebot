@@ -72,16 +72,18 @@ export class CliAdapter implements Adapter {
     /** Someone in the simulated group says something. Returns the new message's ID. */
     say(speaker: string, rawText: string, channelId = "group", replyTo?: QuotedMessage, forwarded?: readonly ForwardedLine[]): string {
         const messageId = `${this.#idPrefix}m${this.#nextId++}`;
-        // "[img:https://...]" stands in for attaching a picture, and "[gif:https://...]" for a GIF that's only a link.
+        // "[img:https://...]" stands in for attaching a picture, "[gif:https://...]" for a GIF that's only a link, and
+        // "[still:https://...]" for a still of something that moves, like a Telegram GIF's thumbnail.
         const images = [
             ...[...rawText.matchAll(/\[img:(\S+?)\]/g)].flatMap((match) => (match[1] ? [{ url: match[1] }] : [])),
             ...[...rawText.matchAll(/\[gif:(\S+?)\]/g)].flatMap((match) => (match[1] ? [{ url: match[1], link: match[1] }] : [])),
+            ...[...rawText.matchAll(/\[still:(\S+?)\]/g)].flatMap((match) => (match[1] ? [{ url: match[1], firstFrameOnly: true as const }] : [])),
         ];
         // "[share:https://... title]" stands in for a QQ card, which shows its title and site but keeps its address out of the text.
         const share = /\[share:(\S+?)(?: ([^\]]*))?\]/.exec(rawText);
         const cardLink = share?.[1] && URL.canParse(share[1]) ? share[1] : undefined;
         const text = rawText
-            .replace(/\[(?:img|gif):\S+?\]/g, "[image]")
+            .replace(/\[(?:img|gif|still):\S+?\]/g, "[image]")
             .replace(/\[share:(\S+?)(?: ([^\]]*))?\]/g, (_match, url: string, title = "") =>
                 URL.canParse(url) ? `[card: ${[title.trim(), new URL(url).hostname].filter(Boolean).join(" · ")}]` : "[shared card]",
             );
