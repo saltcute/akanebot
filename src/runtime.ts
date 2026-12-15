@@ -1917,7 +1917,7 @@ export class Runtime {
         const pictures = llm.canSee(role) ? choosePictures(window, firstNewIndex, features.aboutPicture, this.#options.picturesPerReply ?? 0) : [];
         const volatile = renderReplyState({ now, persona, competence, situation });
         const receiveContext = this.#recent.canReceive(key);
-        const stable = renderReplyInstructions(persona, kind, receiveContext);
+        const stable = renderReplyInstructions(persona, channel.ref, receiveContext);
         const fetched = await Promise.all(pictures.map(({ image }) => this.#fetched(channel.ref.platform, image)));
         const number = asker && replyNumbers.get(asker.messageId);
         const recent =

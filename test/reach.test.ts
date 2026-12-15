@@ -300,7 +300,7 @@ describe("recalling across groups", () => {
     });
 
     it("tells her not to say where she heard it", () => {
-        expect(renderReplyInstructions(PERSONA)).toContain("never say where you heard it");
+        expect(renderReplyInstructions(PERSONA, { platform: "cli", channelId: "g" })).toContain("never say where you heard it");
     });
 });
 

@@ -4,7 +4,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { z } from "zod";
-import type { ChatMessage } from "../src/adapters/types.ts";
+import type { ChannelRef, ChatMessage } from "../src/adapters/types.ts";
 import { appConfigSchema, resolveGroups } from "../src/config.ts";
 import { assessCompetence } from "../src/gate/competence.ts";
 import { allAimedElsewhere, decideToSpeak, findFollowUp, findNamer, NEUTRAL_CONTEXT, overruleMisaddress } from "../src/gate/policy.ts";
@@ -474,21 +474,24 @@ describe("private chats in config", () => {
 });
 
 describe("renderReplyInstructions", () => {
+    const GROUP: ChannelRef = { platform: "cli", channelId: "g" };
+    const DM: ChannelRef = { platform: "cli", channelId: "private:5" };
+
     it("requires the reply decision before any text, and leaves the picture to the audit", () => {
         const schema = z.toJSONSchema(replySchema);
         expect(Object.keys(schema.properties ?? {})).toEqual(["shouldReply", "mood", "affinityChange", "replyingTo", "messages"]);
         expect(replySchema.safeParse({ messages: ["hi"] }).success).toBe(false);
         expect(replySchema.safeParse({ shouldReply: false, messages: [] }).success).toBe(true);
-        const instructions = renderReplyInstructions(PERSONA);
+        const instructions = renderReplyInstructions(PERSONA, GROUP);
         expect(instructions).toContain("read the whole <chat> and set shouldReply first");
         expect(instructions).toContain("Stay out of exchanges between other people");
         expect(instructions).not.toMatch(/saved_images|postPicture|image field/);
         expect(instructions).toContain("Without <sending> you aren't posting any picture");
-        expect(renderReplyInstructions(PERSONA, "private")).not.toContain("Stay out of exchanges between other people");
+        expect(renderReplyInstructions(PERSONA, DM)).not.toContain("Stay out of exchanges between other people");
     });
 
     it("restricts the relationship to online friends, whatever the persona file says", () => {
-        const instructions = renderReplyInstructions({ ...PERSONA, prose: "We all live together and hang out every day." });
+        const instructions = renderReplyInstructions({ ...PERSONA, prose: "We all live together and hang out every day." }, GROUP);
         expect(instructions).toContain("only online");
         expect(instructions).toContain("Never agree to meet");
         expect(instructions).toContain("play a game with them");
@@ -497,12 +500,19 @@ describe("renderReplyInstructions", () => {
     });
 
     it("says whether she's in a group or a private chat, and keeps the same limits in both", () => {
-        const group = renderReplyInstructions(PERSONA);
-        const dm = renderReplyInstructions(PERSONA, "private");
+        const group = renderReplyInstructions(PERSONA, GROUP);
+        const dm = renderReplyInstructions(PERSONA, DM);
         expect(group).toContain("an ordinary member of a group chat");
         expect(dm).toContain("in a private chat with one person");
         expect(dm).not.toContain("member of a group chat");
         expect(dm.slice(dm.indexOf("How to behave:"))).toBe(group.slice(group.indexOf("How to behave:")));
+    });
+
+    it("names the app she's on, and none in the simulator", () => {
+        expect(renderReplyInstructions(PERSONA, { platform: "discord", channelId: "1" })).toContain("an ordinary member of a group chat on Discord.");
+        expect(renderReplyInstructions(PERSONA, { platform: "qq", channelId: "1" })).toContain("an ordinary member of a group chat on QQ.");
+        expect(renderReplyInstructions(PERSONA, { platform: "qq", channelId: "private:5" })).toContain("in a private chat on QQ with one person.");
+        expect(renderReplyInstructions(PERSONA, GROUP)).toContain("an ordinary member of a group chat.");
     });
 });
 
