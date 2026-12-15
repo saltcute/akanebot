@@ -1399,6 +1399,7 @@ export class Runtime {
                 checkIn,
                 recent,
                 accounts,
+                window,
             );
         }
     }

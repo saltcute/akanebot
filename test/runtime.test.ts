@@ -2095,6 +2095,29 @@ describe("Runtime", () => {
             expect(topics).toEqual([]);
             catalog.close();
         });
+        it("reopens finished work nobody is discussing only for a line that speaks to her", async () => {
+            const { adapter, settle, topics, catalog, trace } = await multipleSessions();
+            const remark = adapter.say("admin", "Pixiv, use English then");
+            await settle();
+            expect(trace.ofKind("learning.skipped").find((e) => e.messageId === remark)?.detail?.reason).toBe("not_discussed");
+            expect(topics).toEqual([]);
+            adapter.say("admin", "@akane Pixiv, use English then");
+            await settle();
+            expect(trace.ofKind("learning.control").at(-1)?.detail).toMatchObject({ session: 1, resumed: true });
+            expect(topics).toEqual(["artwork search"]);
+            catalog.close();
+        });
+        it("shows the intent model what she just said, and nobody else's lines", async () => {
+            const { adapter, settle, reply, catalog } = await multipleSessions();
+            adapter.say("guest", "@akane my secret plan");
+            await settle();
+            adapter.say("admin", "@akane use English then");
+            await settle();
+            const call = reply.calls.filter((r) => r.schema === intentSchema).at(-1);
+            expect(JSON.parse(call?.transcript ?? "{}").said).toEqual(["哈哈"]);
+            expect(call?.transcript).not.toContain("secret");
+            catalog.close();
+        });
         it("resumes a completed task from chat, keeps only requested preferences and forgets derived work", async () => {
             const { adapter, settle, learning, runtime, catalog } = await school(
                 {},

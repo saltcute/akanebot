@@ -12,6 +12,7 @@ const reasons = new Map<string, string>([
     ["not_recognized", "The model did not recognize a supported learning request."],
     ["unsupported", "The requested skill falls outside the supported tasks."],
     ["not_direct", "The request was not clearly addressed to Akane."],
+    ["not_discussed", "The line didn't address Akane and the finished task it matched wasn't being discussed, so it wasn't reopened."],
     ["not_interested", "Akane chose not to pursue this implicit request."],
     ["low_battery", "Akane lacked the energy to pursue this implicit request."],
     ["low_interest", "The conversation did not interest Akane enough to start research."],

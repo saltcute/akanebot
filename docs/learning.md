@@ -84,7 +84,7 @@ In any enabled group or private chat, ask Akane directly in a single message. Yo
 | “小茜，学一下怎么用 SauceNAO 找插画出处” | Research a reverse image search service for review. |
 | “Learn how to identify the episode from an anime screenshot” | Propose a scene recipe for review. |
 
-She only starts something new when none of her abilities already does it. Reading a link only gives a page's title, author and short description, so pictures or other parts of a page count as new.
+She only starts something new when none of her abilities already does it. Reading a link only gives a page's title, author and short description, so pictures or other parts of a page count as new. Anything she does just by writing or speaking her reply, like singing a few lines in a voice message or saying something in another language, is never new, so “你会唱歌吗” or “用日文再说一遍” only gets an answer. Ask her to learn it to have her work on doing it better. To tell a line that only answers her from a request, the intent model also sees up to three lines she said in the ten minutes before it, and is told never to take a task or guidance from them.
 
 **What the worker gets.** The intent model turns your line into a short English label, a task of one or two sentences that keeps your constraints, and an example copied word for word from your line. Code checks that the example really is in your line. That task and example go to Codex, together with any guidance. Guidance goes as the intent model paraphrased your line, or as you typed it in the console, and nothing screens it for keys, names or personal details, so keep out what Codex shouldn't see. From chat, forwards, quotes, cards and other people's lines never go, and a line containing someone's account ID or a run of 32 or more letters and digits isn't considered at all.
 
@@ -107,6 +107,8 @@ When an authorized operator is the only new speaker, Akane is also told that she
 ## Guide ongoing research
 
 Use the same operator account, in the chat where you started the task or in a private chat with her, which reaches every task that account started anywhere. Address Akane directly and put your instruction in your own message. Akane remembers the last task you started or discussed in each chat for 30 minutes, including across restarts. After asking “How is the Pixiv research going?” you can say “Try again with keyword search.” Another job running in the background does not change that focus.
+
+A finished task starts another run from a line that doesn't mention her, name her or reply to her only while it's in that focus, or she reported on it in the last ten minutes. Otherwise a passing remark that happens to read like a direction would set an old task going again.
 
 Name another topic to switch, or reply directly to a visible research update or status answer to target its run. If several tasks fit and no context singles one out, Akane can ask which topic you mean. The Learning tab also lets you choose a specific conversation. Clearing the chat context, withdrawing the message that set the focus, or starting a newer run from the console invalidates the saved selection.
 
