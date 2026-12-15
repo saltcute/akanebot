@@ -1663,8 +1663,7 @@ export class Runtime {
         const decision = decideToSpeak(features, persona, mentioned, this.#gateRng, speakContext);
         // Learning depends on what the operator asked in their own line. The room cannot supply arguments.
         if (cost.overBudget()) this.#lessons?.skipPending(key, newMessages, "budget");
-        // A skill she already has answers the request, so it doesn't also start her learning one. An explicit chat can use what
-        // she has: the pictures a skill brings back are checked like any other, and nothing from the chat goes to the worker.
+        // A skill she already has answers the request, so it doesn't also start her learning one.
         let skillRun =
             withSkills && decision.speak && !cost.overBudget()
                 ? await this.#useSkill(key, offeredSkills, features, asker, window, perception, lease.signal)
@@ -1698,7 +1697,7 @@ export class Runtime {
         const usedFor = lesson?.use && newMessages.find((message) => message.messageId === lesson?.id);
         if (lesson?.use && usedFor) {
             if (!skillRun && decision.speak)
-                skillRun = await this.#runSkill(key, lesson.use.skill, lesson.use.input, usedFor, perception, lease.signal, features.isExplicit);
+                skillRun = await this.#runSkill(key, lesson.use.skill, lesson.use.input, usedFor, perception, lease.signal);
             lesson = undefined;
         }
         if (lease.signal.aborted || this.#state.killed || this.#state.isMuted(key)) return;
@@ -2571,12 +2570,12 @@ export class Runtime {
             trace.record("learning.skipped", { channel: key, detail: { reason: "invalid_skill_choice" } });
             return;
         }
-        return this.#runSkill(key, choice.id, choice.input, source, perception, signal, features.isExplicit);
+        return this.#runSkill(key, choice.id, choice.input, source, perception, signal);
     }
 
     /**
      * Runs one skill for someone's line. The result is discarded if the skill is revoked, or the line edited or deleted, meanwhile.
-     * How it went is noted on the work that built it when the line is that work's operator's, unless the chat is explicit.
+     * How it went is noted on the work that built it when the line is that work's operator's.
      */
     async #runSkill(
         key: string,
@@ -2585,7 +2584,6 @@ export class Runtime {
         source: ChatMessage,
         perception: ChannelPerception,
         signal: AbortSignal,
-        explicit: boolean,
     ): Promise<{ output?: SkillOutput; pictures: SkillPicture[]; withheld?: Withheld; valid: () => boolean } | undefined> {
         const { learning, trace, clock } = this.#options;
         const run = learning?.review?.run;
@@ -2599,7 +2597,7 @@ export class Runtime {
             this.#mayUseSkills(account) &&
             perception.window().some((message) => message.messageId === source.messageId && !message.edited);
         const note = (outcome: UseOutcome, output?: SkillOutput) => {
-            if (explicit || !this.#isOperator(account)) return;
+            if (!this.#isOperator(account)) return;
             learning.catalog.noteUse(skill, {
                 ...fields,
                 account,

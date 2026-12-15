@@ -456,22 +456,22 @@ describe("Runtime", () => {
             expect(trace.ofKind("learning.used")).toHaveLength(2);
             catalog.close();
         });
-        it("uses what she learned in an explicit chat, but starts nothing new there", async () => {
+        it("uses what she learned in an explicit chat, notes how it went, and learns there too", async () => {
             // Picked by the gate.
             const gatePicked = await skilled({ gate: { ...choice, isExplicit: true } });
             gatePicked.adapter.say("admin", line);
             await gatePicked.settle();
             expect(gatePicked.calls).toEqual([[gatePicked.id, "BV1xx411c7mD"]]);
             expect(gatePicked.reply.calls.at(-1)?.transcript).toContain("<learned_abilities>");
-            // Nothing from the chat goes on the work, where a later run would pass it to the worker.
+            // The run goes on the work like any other, so the worker can start from it when asked to fix the skill.
             expect(
                 gatePicked.catalog.sessions
                     .list()
                     .flatMap((s) => s.entries)
                     .filter((e) => e.kind === "used"),
-            ).toEqual([]);
+            ).toMatchObject([{ outcome: "found" }]);
             gatePicked.catalog.close();
-            // Picked by her reading of the request, and a request to learn something new, which goes nowhere.
+            // Picked by her reading of the request, and a request to learn something new, which starts work.
             const catalog = new Catalog(":memory:", new ManualClock());
             const session = catalog.sessions.create(origin("cli:group", "cli:admin", "original"), "program", "video info", {
                 task: "Read a video's title.",
@@ -500,12 +500,12 @@ describe("Runtime", () => {
             adapter.say("admin", "@akane 来看这个 BV1xx411c7mD");
             await settle();
             expect(runs).toEqual(["BV1xx411c7mD"]);
-            expect(catalog.sessions.get(session.id)?.entries.filter((e) => e.kind === "used")).toEqual([]);
+            expect(catalog.sessions.get(session.id)?.entries.filter((e) => e.kind === "used")).toMatchObject([{ outcome: "found" }]);
             intent = { request: "capability", skill: "program", subject: "lewd art search", task: "Search for lewd art." };
             const asked = adapter.say("admin", "@akane 你能不能学会找色图");
             await settle();
-            expect(built).toEqual([]);
-            expect(trace.ofKind("learning.skipped").find((event) => event.messageId === asked)?.detail).toEqual({ reason: "explicit" });
+            expect(built).toEqual(["Search for lewd art."]);
+            expect(trace.ofKind("learning.skipped").find((event) => event.messageId === asked)).toBeUndefined();
             catalog.close();
         });
         it.each([
@@ -1359,6 +1359,13 @@ describe("Runtime", () => {
             expect(runtime.decideLearning("revoke", id)).toBe(true);
             expect(await ask()).not.toContain("private source command");
             expect(topics).toEqual([]);
+            catalog.close();
+        });
+        it("lets the operator teach in an explicit chat too", async () => {
+            const { adapter, settle, topics, catalog } = await school({}, { gate: { isExplicit: true } });
+            adapter.say("admin", text);
+            await settle();
+            expect(topics).toEqual(["steam game prices"]);
             catalog.close();
         });
         it.each(["group", "other", "private:admin"])("allows the operator to teach without a command in %s", async (channel) => {
@@ -2248,38 +2255,27 @@ describe("Runtime", () => {
             expect(topics).toEqual(["practice", "practice"]);
             catalog.close();
         });
-        it.each([
-            "guest",
-            "otheradmin",
-            "noadmin",
-            "shadow",
-            "elsewhere",
-            "edited",
-            "quoted",
-            "forward",
-            "muted",
-            "killed",
-            "optedout",
-            "explicit",
-            "disabled",
-        ])("prevents %s from starting learning", async (why) => {
-            const { adapter, settle, topics, learning, catalog } = await school({}, { gate: { isExplicit: why === "explicit" } });
-            if (why === "muted") adapter.say("admin", "/akanebot mute");
-            if (why === "killed") adapter.say("admin", "/akanebot kill");
-            if (why === "optedout") adapter.say("admin", "/akanebot opt-out");
-            if (why === "disabled") learning.review = { install: false };
-            const id = adapter.say(
-                ["guest", "otheradmin", "noadmin"].includes(why) ? why : "admin",
-                why === "elsewhere" ? "@alice learn to check prices" : text,
-                why === "shadow" ? "shadow" : "group",
-                why === "quoted" ? { by: "guest", byUser: "cli:guest", messageId: "abc", text, isSelf: false } : undefined,
-                why === "forward" ? [{ text }] : undefined,
-            );
-            if (why === "edited") adapter.revise(id, "changed");
-            await settle();
-            expect(topics).toEqual([]);
-            catalog.close();
-        });
+        it.each(["guest", "otheradmin", "noadmin", "shadow", "elsewhere", "edited", "quoted", "forward", "muted", "killed", "optedout", "disabled"])(
+            "prevents %s from starting learning",
+            async (why) => {
+                const { adapter, settle, topics, learning, catalog } = await school();
+                if (why === "muted") adapter.say("admin", "/akanebot mute");
+                if (why === "killed") adapter.say("admin", "/akanebot kill");
+                if (why === "optedout") adapter.say("admin", "/akanebot opt-out");
+                if (why === "disabled") learning.review = { install: false };
+                const id = adapter.say(
+                    ["guest", "otheradmin", "noadmin"].includes(why) ? why : "admin",
+                    why === "elsewhere" ? "@alice learn to check prices" : text,
+                    why === "shadow" ? "shadow" : "group",
+                    why === "quoted" ? { by: "guest", byUser: "cli:guest", messageId: "abc", text, isSelf: false } : undefined,
+                    why === "forward" ? [{ text }] : undefined,
+                );
+                if (why === "edited") adapter.revise(id, "changed");
+                await settle();
+                expect(topics).toEqual([]);
+                catalog.close();
+            },
+        );
         it.each([
             { request: "none" },
             { request: "missing", interested: false },
