@@ -89,7 +89,10 @@ describe("Fish Audio", () => {
         expect(FISH_CUES.strip("好 [break] ，我知道了 [long-break]。")).toBe("好，我知道了。");
         expect(FISH_CUES.strip("[laughing nervously] I mean it. <whisper>go on</whisper>")).toBe("I mean it. go on");
         expect(FISH_CUES.strip("arr[i] and [1] and [链接]")).toBe("arr[i] and [1] and [链接]");
+        expect(FISH_CUES.strip("[still half asleep, voice low][soft tone] 早… [yawning] 几点了")).toBe("早… 几点了");
         expect(FISH_CUES.guidance).toContain("[gasping]");
+        expect(FISH_CUES.guidance).toContain("start nearly every sentence with one");
+        expect(FISH_CUES.guidance).toContain("[walking outside, a bit out of breath]");
     });
 
     it("splits what she wrote into words and cues, for the operator to see how she said it", () => {
@@ -104,6 +107,11 @@ describe("Fish Audio", () => {
             { text: "whisper", cue: true },
             { text: "Go on", cue: false },
             { text: "arr[i]", cue: false },
+        ]);
+        expect(FISH_CUES.parts("[lying in bed, keeping quiet][whispering] 别吵")).toEqual([
+            { text: "lying in bed, keeping quiet", cue: true },
+            { text: "whispering", cue: true },
+            { text: "别吵", cue: false },
         ]);
         expect(FISH_CUES.parts("")).toEqual([]);
     });
@@ -196,6 +204,7 @@ describe("what she says out loud", () => {
         expect(note).toContain("set voice to true");
         expect(note).toContain("under 120 characters");
         expect(note).toContain("[laughing]");
+        expect(note).toContain("what's going on with you right now");
         expect(voiceNote(false, 120, "")).toContain("in the mood to say this one out loud");
         expect(voiceRequestNote("unwilling")).toContain("don't act as if you sent one");
         expect(voiceRequestNote("unable")).toContain("can't send one right now");

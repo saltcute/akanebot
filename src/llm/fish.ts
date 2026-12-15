@@ -25,8 +25,11 @@ export const fishSpeechConfigSchema = z.strictObject({
 
 export type FishSpeechConfig = z.infer<typeof fishSpeechConfigSchema>;
 
-/** Short directions and sounds in square brackets, which the S2 models and later read. Only English words count as one. */
-const CUE = /\[[A-Za-z][A-Za-z' -]{1,40}\]/g;
+/**
+ * Directions and sounds in square brackets, which the S2 models and later read, from [sighing] to a few words on what she's
+ * doing as she talks. Only English words, with the odd comma, count as one, so a bracket of code or Chinese stays.
+ */
+const CUE = /\[[A-Za-z][A-Za-z',. -]{1,80}\]/g;
 /** Tags that change only the words they wrap. She isn't told about them, but a model that knows the API may write them. */
 const SCOPED_TAG = /<\/?(?:whisper|emphasis|soft|fast|slow|stress|forceful)>/gi;
 /** Either kind, with what each says. A closing tag says nothing new, so it's dropped from the parts. */
@@ -34,7 +37,7 @@ const ANY_CUE = new RegExp(`${CUE.source}|${SCOPED_TAG.source}`, "gi");
 
 export const FISH_CUES: SpeechCues = {
     guidance:
-        "To show how you say something, put a cue in square brackets, in English whatever language you're speaking. A feeling goes at the start of a sentence, like [happy], [sad], [excited], [embarrassed], [sarcastic], [frustrated], [bored] or [surprised]. A way of speaking goes before the words it covers, like [whispering], [soft tone], [shouting] or [in a hurry tone]. A sound goes where it happens, like [laughing], [chuckling], [sighing], [gasping], [groaning], [yawning] or [clear throat], and [break] or [long-break] is a pause. A few words work too, like [laughing nervously] or [slightly embarrassed]. Use one only where you'd really sound that way, at most one feeling per sentence. Most sentences need none. Square brackets are only ever for cues.",
+        "Direct how it sounds with cues in square brackets, in English whatever language you're speaking, and use them generously: start nearly every sentence with one, so the listener hears your tone move as you go. A cue can be a feeling, with how strong it is when that matters, like [happy], [slightly embarrassed], [very excited], [sarcastic], [annoyed], [bored], [curious], [relieved] or [teasing]; the way your voice comes out, like [whispering], [soft tone], [mumbling], [shouting], [in a hurry tone], [sleepy] or [voice cracking]; or the situation you're talking in, when it changes how you sound, like [still half asleep], [lying in bed, keeping quiet so my roommate doesn't wake up], [walking outside, a bit out of breath] or [mouth full]. Put up to three together, like [sleepy][soft tone], or say it in a few words, like [laughing nervously] or [trying not to laugh]. Sounds go right where they happen, like [laughing], [chuckling], [giggling], [sighing], [gasping], [groaning], [yawning], [sniffling] or [clear throat], and [break] or [long-break] is a pause. Square brackets are only ever for cues.",
     strip: (text) =>
         text
             .replace(CUE, " ")
