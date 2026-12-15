@@ -50,12 +50,19 @@ export function statusFromExit(code: number): SkillStatus {
 // The schema also goes to the worker as its output format, so patterns stay out of it and are checked in `verified`.
 const MAX_PATTERN_CHARS = 600;
 const LABEL = /^[\p{L}\p{N}][\p{L}\p{N} ._'()+-]{2,59}$/u;
+/** A command-line style flag, so it can't be mistaken for the start of an ordinary input. */
+const ADULT_FLAG = /^--?[A-Za-z0-9][A-Za-z0-9_-]{1,30}$/;
 export const skillSpecSchema = z.strictObject({
     name: z.string().trim().min(3).max(60),
     summary: z.string().trim().min(1).max(500),
     whenToUse: z.string().trim().min(1).max(300),
-    // Room for a real format, like a tag or the site's tag link. A pattern cut off at the limit wouldn't compile.
-    input: z.strictObject({ description: z.string().trim().min(1).max(300), pattern: z.string().min(1).max(MAX_PATTERN_CHARS) }),
+    input: z.strictObject({
+        description: z.string().trim().min(1).max(300),
+        // Room for a real format, like a tag or the site's tag link. A pattern cut off at the limit wouldn't compile.
+        pattern: z.string().min(1).max(MAX_PATTERN_CHARS),
+        // The flag that lets adult results in, at the start of the input. Code decides whether it stays. Skills from before it have none.
+        adult: z.string().trim().max(32).default(""),
+    }),
     // An example can show what happens when nothing matches or the input doesn't work, as well as a result.
     examples: z
         .array(
@@ -130,8 +137,33 @@ export function verified(report: Report): report is Report & { skill: SkillSpec 
         report.checks.length === report.skill.examples.length &&
         report.checks.every((check) => check.passed) &&
         !!inputPattern(report.skill.input.pattern) &&
-        report.skill.examples.every((example) => acceptsInput(report.skill as SkillSpec, example.input))
+        report.skill.examples.every((example) => acceptsExample(report.skill as SkillSpec, example.input))
     );
+}
+
+/**
+ * The bot only ever hands a skill input its format accepts. With an adult flag, that has to take every example both with and
+ * without it, or the flag would only ever fail.
+ */
+export function acceptsExample(skill: Pick<SkillSpec, "input">, input: string) {
+    if (!acceptsInput(skill, input)) return false;
+    if (!skill.input.adult) return true;
+    if (!ADULT_FLAG.test(skill.input.adult)) return false;
+    const plain = adultInput(skill, input, false);
+    return acceptsInput(skill, plain) && acceptsInput(skill, `${skill.input.adult} ${plain}`);
+}
+
+/**
+ * The input with the skill's adult flag only where code allows it. A model writing the input asks for adult results by starting
+ * it with the flag, and `allowed` decides whether that stands. A skill without a flag gets the input as it is.
+ */
+export function adultInput(skill: Pick<SkillSpec, "input">, input: string, allowed: boolean): string {
+    const flag = skill.input.adult;
+    const text = input.trim();
+    const head = text.slice(0, flag.length);
+    if (!flag || head.toLowerCase() !== flag.toLowerCase() || (text.length > flag.length && !/\s/u.test(text.charAt(flag.length)))) return text;
+    const rest = text.slice(flag.length).trim();
+    return allowed && rest ? `${flag} ${rest}` : rest;
 }
 
 /** The whole input has to match. No backreferences or lookbehind, so a pattern stays a plain description of a format. */
@@ -235,6 +267,7 @@ How to work:
    - summary: what it does and returns.
    - whenToUse: when the bot should use it, in terms of what people ask or post.
    - input: a description, and a JavaScript regular expression the whole input must match, as tight as practical, such as BV[0-9A-Za-z]{10}. Keep it under 500 characters, with no lookbehind or backreferences, and check with node that new RegExp("^(?:" + pattern + ")$", "u") accepts every example input.
+   - input.adult: empty, unless the source can return adult (R-18 or NSFW) results and the request wants them available. Then leave them out by default, let one flag at the start of the input followed by a space let them in, such as --allow-r18, and give that flag here. The pattern must accept every example input with and without it. The bot decides when to add the flag, so the description and whenToUse needn't say when.
    - examples: one to four real inputs, starting with the example from the request if there is one. For each, give its status (found, empty or invalid) and short pieces of text a correct output must contain, like a title or a word of the explanation. Never use values that change, like view counts. Include one that finds nothing, or one that's invalid, when that can happen.
    - script: the exact contents of /work/skill.sh.
    A fresh workspace runs every example again before the ability is used.

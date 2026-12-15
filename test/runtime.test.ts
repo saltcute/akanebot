@@ -36,6 +36,7 @@ import type { Report, SkillResult, SkillTask } from "../src/skills/research.ts";
 import type { SourceLearning } from "../src/skills/scene.ts";
 import { origin } from "../src/skills/sessions.ts";
 import { MILESTONE_HOLD_MS, updateSchema } from "../src/skills/updates.ts";
+import { skillInputSchema } from "../src/skills/use.ts";
 import { blockedFixture, features, PERSONA, providerFixture, reportFixture, skillFixture } from "./fixtures.ts";
 
 const USAGE: Usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
@@ -69,6 +70,8 @@ type Setup = {
     people?: People;
     reply?: FakeResponder;
     technical?: FakeResponder;
+    /** What the model writing her reply gives as a skill's input. Empty unless a test says, so the gate's is used. */
+    skillInput?: FakeResponder;
     /** Which picture the audit picks, by number, or how picking fails. None unless a test says. */
     pick?: (request: LlmRequest<unknown>) => number | LlmResult<unknown>;
     /** Leaves the optional audit role out of config. */
@@ -152,18 +155,23 @@ async function setup(options: Setup) {
     const consolidateBackend = new FakeBackend(() => JSON.stringify({ replaced: [] }));
     const memoryStore = options.memoryStore ?? new MemoryStore(":memory:");
     const respond = asMessages(options.reply ?? (() => "哈哈"));
-    const reply = new FakeBackend(
+    const writesInput =
+        (role: FakeResponder): FakeResponder =>
         (req) =>
+            req.schema === skillInputSchema ? (options.skillInput?.(req) ?? JSON.stringify({ skillInput: "" })) : role(req);
+    const reply = new FakeBackend(
+        writesInput((req) =>
             req.schema === updateSchema
                 ? (options.update?.(req) ?? JSON.stringify({ message: "Review the Public index lookup in Learning." }))
                 : req.schema === intentSchema && options.intent
                   ? normalizeIntent(options.intent(req))
                   : respond(req),
+        ),
         options.replyIsBlind ? { vision: false } : {},
     );
-    const technical = new FakeBackend(asMessages(options.technical ?? (() => "技术回复")));
+    const technical = new FakeBackend(writesInput(asMessages(options.technical ?? (() => "技术回复"))));
     const intentModel = new FakeBackend((req) => (options.intent ? normalizeIntent(options.intent(req)) : respond(req)));
-    const explicit = new FakeBackend(asMessages(() => "explicit reply"));
+    const explicit = new FakeBackend(writesInput(asMessages(() => "explicit reply")));
     const audit = new FakeBackend((req) => {
         if (req.images?.length) return asLook(options.skillAudit ?? (() => "一只橘猫"))(req);
         if (req.schema === pictureChoiceSchema) {
@@ -386,7 +394,7 @@ describe("Runtime", () => {
             const pixiv = {
                 ...skillFixture,
                 name: "Pixiv artwork search",
-                input: { description: "One Pixiv tag", pattern: "[0-9A-Za-z_ぁ-ヿ一-鿿]{1,30}" },
+                input: { description: "One Pixiv tag", pattern: "[0-9A-Za-z_ぁ-ヿ一-鿿]{1,30}", adult: "" },
                 examples: [{ input: "百合", expect: ["Example title"], status: "found" as const }],
             };
             const id = catalog.storeSkill(session, {
@@ -525,6 +533,144 @@ describe("Runtime", () => {
             expect(trace.ofKind("alert").some((event) => event.detail?.reason === "skill_failed")).toBe(alerts);
             catalog.close();
         });
+        it("has the model writing her reply write the input from the chat the gate read, without what she knows of anyone", async () => {
+            let written: FakeResponse = JSON.stringify({ skillInput: "BV1xx411c7mE" });
+            const { adapter, settle, reply, gate, calls, trace, id, catalog } = await skilled({
+                gate: { ...choice, skillInput: "BV1xx411c7mD" },
+                skillInput: () => written,
+                people: new People([{ name: "admin", ids: ["cli:admin"], note: "Secretly likes trains." }]),
+            });
+            adapter.say("admin", "@akane 刚才那个讲啥");
+            await settle();
+            expect(calls).toEqual([[id, "BV1xx411c7mE"]]);
+            const asked = reply.calls.find((call) => call.schema === skillInputSchema);
+            expect(gate.calls.at(-1)?.transcript).toContain("Secretly likes trains.");
+            expect(gate.calls.at(-1)?.transcript.endsWith(asked?.transcript ?? "-")).toBe(true);
+            expect(asked?.transcript).toContain("刚才那个讲啥");
+            expect(asked?.transcript).not.toContain("Secretly likes trains.");
+            expect(asked?.volatile).toContain('Name: "Video info"');
+            expect(asked?.volatile).toContain("^(?:BV[0-9A-Za-z]{10})$");
+            expect(trace.ofKind("learning.input").at(-1)?.detail).toEqual({ skill: id, by: "reply", adult: false });
+            // An input that doesn't fit, or no answer at all, falls back to the gate's.
+            for (const fails of [JSON.stringify({ skillInput: "BV123" }), { kind: "error" as const, retryable: false, detail: "down" }]) {
+                written = fails;
+                adapter.say("admin", "@akane 再看看");
+                await settle();
+                expect(calls.at(-1)).toEqual([id, "BV1xx411c7mD"]);
+                expect(trace.ofKind("learning.input").at(-1)?.detail).toMatchObject({ skill: id, by: "draft", adult: false });
+            }
+            expect(trace.ofKind("learning.input").at(-1)?.detail).toMatchObject({ result: "error" });
+            expect(JSON.stringify(trace.ofKind("learning.input"))).not.toContain("BV1xx");
+            catalog.close();
+        });
+        it("has the model writing her reply write the input for a skill her reading of an operator's line picked", async () => {
+            const { adapter, settle, calls, id, catalog } = await skilled({
+                gate: {},
+                intent: () =>
+                    JSON.stringify({
+                        request: "use",
+                        skill: "none",
+                        subject: "",
+                        interested: true,
+                        useSkill: "Video info",
+                        skillInput: "BV1xx411c7mD",
+                    }),
+                skillInput: () => JSON.stringify({ skillInput: "BV1xx411c7mE" }),
+            });
+            adapter.say("admin", line);
+            await settle();
+            expect(calls).toEqual([[id, "BV1xx411c7mE"]]);
+            catalog.close();
+        });
+        describe("adult results", () => {
+            const none = { request: "none", skill: "none", subject: "", task: "", example: "", interested: false };
+            const flagged = new People([{ name: "admin", ids: ["cli:admin"], explicit: true }]);
+            const draft = { useSkill: "Pixiv artwork search", skillInput: "--allow-r18 百合" };
+            const asksForAdult = () => JSON.stringify({ skillInput: "--allow-r18 百合 メイド" });
+            async function pixiv(options: Setup) {
+                const catalog = new Catalog(":memory:", new ManualClock());
+                const session = catalog.sessions.create(origin("cli:group", "cli:admin", "original"), "program", "pixiv artwork search", {
+                    task: "Find Pixiv art for some tags.",
+                });
+                const spec = {
+                    ...skillFixture,
+                    name: "Pixiv artwork search",
+                    input: { description: "Pixiv tags", pattern: "(?:--allow-r18 )?[0-9A-Za-z_ぁ-ヿ一-鿿 ]{1,30}", adult: "--allow-r18" },
+                    examples: [{ input: "百合", expect: ["Example title"], status: "found" as const }],
+                };
+                const id = catalog.storeSkill(session, {
+                    ...reportFixture,
+                    skill: spec,
+                    checks: [{ input: "百合", passed: true, detail: "Example title" }],
+                });
+                catalog.activateSkill(id);
+                const runs: string[] = [];
+                const review: NonNullable<SourceLearning["review"]> = {
+                    install: true,
+                    run: async (_, input) => {
+                        runs.push(input);
+                        return result;
+                    },
+                };
+                const env = await setup({
+                    learning: { operators: ["cli:admin"], catalog, review },
+                    intent: () => JSON.stringify(none),
+                    skillInput: asksForAdult,
+                    ...options,
+                });
+                return { ...env, catalog, runs, id };
+            }
+            it("keeps the flag when the explicit role writes it for a window where everyone is marked", async () => {
+                const { adapter, settle, explicit, runs, trace, id, catalog } = await pixiv({
+                    explicitRole: true,
+                    people: flagged,
+                    gate: { ...draft, isExplicit: true },
+                });
+                adapter.say("admin", "@akane 来点色色的女仆百合");
+                await settle();
+                expect(runs).toEqual(["--allow-r18 百合 メイド"]);
+                expect(explicit.calls.find((call) => call.schema === skillInputSchema)?.volatile).toContain("Start the input with --allow-r18");
+                expect(trace.ofKind("learning.input").at(-1)?.detail).toEqual({ skill: id, by: "explicit", adult: true });
+                catalog.close();
+            });
+            it.each([
+                ["someone isn't marked", { explicitRole: true, gate: { ...draft, isExplicit: true } }],
+                ["the lines aren't explicit", { explicitRole: true, people: flagged, gate: draft }],
+                ["there's no explicit role", { people: flagged, gate: { ...draft, isExplicit: true } }],
+            ] as const)("takes the flag off when %s", async (_, options) => {
+                const { adapter, settle, reply, runs, trace, id, catalog } = await pixiv(options);
+                adapter.say("admin", "@akane 来点色色的女仆百合");
+                await settle();
+                expect(runs).toEqual(["百合 メイド"]);
+                expect(reply.calls.find((call) => call.schema === skillInputSchema)?.volatile).toContain("Never start the input with --allow-r18");
+                expect(trace.ofKind("learning.input").at(-1)?.detail).toEqual({ skill: id, by: "reply", adult: false });
+                catalog.close();
+            });
+            it("never keeps the flag from the gate's input, even where the explicit role would", async () => {
+                const { adapter, settle, runs, catalog } = await pixiv({
+                    explicitRole: true,
+                    people: flagged,
+                    gate: { ...draft, isExplicit: true },
+                    skillInput: () => ({ kind: "refused", usage: NO_USAGE }),
+                });
+                adapter.say("admin", "@akane 来点色色的百合");
+                await settle();
+                expect(runs).toEqual(["百合"]);
+                catalog.close();
+            });
+            it("doesn't run on an input naming someone in the chat", async () => {
+                const { adapter, settle, runs, trace, catalog } = await pixiv({
+                    gate: { ...draft, skillInput: "bob" },
+                    skillInput: () => JSON.stringify({ skillInput: "--allow-r18 bob" }),
+                });
+                adapter.say("bob", "hi");
+                adapter.say("admin", "@akane 找找 bob 的图");
+                await settle();
+                expect(runs).toEqual([]);
+                expect(trace.ofKind("learning.skipped").map((event) => event.detail?.reason)).toContain("invalid_skill_choice");
+                catalog.close();
+            });
+        });
         it("drops the answer when the skill is revoked or the line withdrawn while it runs", async () => {
             for (const what of ["revoke", "withdraw"]) {
                 const { adapter, settle, reply, review, catalog, runtime, id } = await skilled();
@@ -536,7 +682,7 @@ describe("Runtime", () => {
                 };
                 message = adapter.say("admin", line);
                 await settle();
-                expect(reply.calls).toHaveLength(0);
+                expect(reply.calls.filter((call) => call.schema !== skillInputSchema)).toHaveLength(0);
                 expect(adapter.sent).toHaveLength(0);
                 catalog.close();
             }
@@ -749,7 +895,7 @@ describe("Runtime", () => {
             const pixiv = {
                 ...skillFixture,
                 name: "Pixiv popular artwork search",
-                input: { description: "One Pixiv tag", pattern: "[0-9A-Za-z_ぁ-ヿ一-鿿]{1,30}" },
+                input: { description: "One Pixiv tag", pattern: "[0-9A-Za-z_ぁ-ヿ一-鿿]{1,30}", adult: "" },
                 examples: [{ input: "百合", expect: ["Example title"], status: "found" as const }],
             };
             const id = catalog.storeSkill(session, {

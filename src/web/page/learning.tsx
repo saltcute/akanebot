@@ -481,6 +481,12 @@ function SkillCard({ item, review, refresh }: { item: Skill; review: Review; ref
                             "Input",
                             <span>
                                 <bdi>{skill.input.description}</bdi> · <code class="break-all">{skill.input.pattern}</code>
+                                {!!skill.input.adult && (
+                                    <>
+                                        {" "}
+                                        · adult results only in explicit chat, with <code class="break-all">{skill.input.adult}</code>
+                                    </>
+                                )}
                             </span>,
                         ],
                         [

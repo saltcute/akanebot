@@ -113,7 +113,7 @@ import type { Verification } from "./skills/change.ts";
 import { type LessonNote, Lessons } from "./skills/lessons.ts";
 import type { WorkerStatus } from "./skills/practice.ts";
 import { cropFor, selectScene } from "./skills/recipe.ts";
-import { acceptsInput, plainResult, type SkillOutput, skillOutputSchema } from "./skills/research.ts";
+import { acceptsInput, adultInput, plainResult, type SkillOutput, skillOutputSchema } from "./skills/research.ts";
 import { blackBorders, type SourceLearning } from "./skills/scene.ts";
 import {
     activePhase,
@@ -127,7 +127,15 @@ import {
     type UseOutcome,
 } from "./skills/sessions.ts";
 import { type CheckIn, composeUpdate, type ResearchUpdate, type SkillPicture } from "./skills/updates.ts";
-import { chooseSkill, renderSkillChoices, skillChoiceSchema } from "./skills/use.ts";
+import {
+    fitInput,
+    namedSkill,
+    renderSkillChoices,
+    renderSkillInputInstructions,
+    renderSkillInputRequest,
+    skillChoiceSchema,
+    skillInputSchema,
+} from "./skills/use.ts";
 
 export type ControlOptions = {
     commandPrefix: string;
@@ -356,6 +364,10 @@ function skillNote(status: SkillOutput["status"] | undefined, withheld: Withheld
 
 /** Pictures a skill brought back that she never got to see, and why. */
 type Withheld = { explicit: number; unreadable: number };
+/** The model that writes her reply. */
+type ReplyRole = "reply" | "technical" | "explicit";
+/** What the model writing a skill's input is shown: the chat as the gate read it, and nothing she knows about anyone in it. */
+type SkillContext = { role: ReplyRole; transcript: string; window: readonly ChatMessage[] };
 
 /** Said to her, so she knows why a picture is missing instead of guessing. */
 function withheldNote({ explicit, unreadable }: Withheld): string {
@@ -387,6 +399,8 @@ const MAX_SAID_LINES = 6;
 const MAX_SAID_CHARS = 300;
 /** The audit only reports, but leaves room in case its role thinks first. */
 const AUDIT_MAX_OUTPUT = 2000;
+/** A skill's input is one short line, with the same room to think first. */
+const SKILL_INPUT_MAX_OUTPUT = 2000;
 const EXPLICIT_NOTE =
     "Everyone talking here is an adult who has chosen to have explicit chat with you. You can go along with sexual or adult talk if you feel like it, in your own voice and mood, or turn it down the way anyone would. The limits below still hold.";
 const MAX_NEW_MESSAGES_READ = 15;
@@ -1661,12 +1675,18 @@ export class Runtime {
             forced: forced !== undefined,
         };
         const decision = decideToSpeak(features, persona, mentioned, this.#gateRng, speakContext);
+        // Explicit chat goes to its own model only if the operator flagged everyone talking here. One unflagged person in the window rules it out.
+        const explicit = features.isExplicit && llm.modelOf("explicit") !== undefined && this.#everyoneAllowsExplicit(window);
+        const technical = !explicit && competence.mode !== "casual";
+        const role: ReplyRole = explicit ? "explicit" : technical ? "technical" : "reply";
+        // The model that will write her reply writes the input for any skill she runs, from the chat as the gate read it.
+        const skillContext: SkillContext = { role, transcript, window };
         // Learning depends on what the operator asked in their own line. The room cannot supply arguments.
         if (cost.overBudget()) this.#lessons?.skipPending(key, newMessages, "budget");
         // A skill she already has answers the request, so it doesn't also start her learning one.
         let skillRun =
             withSkills && decision.speak && !cost.overBudget()
-                ? await this.#useSkill(key, offeredSkills, features, asker, window, perception, lease.signal)
+                ? await this.#useSkill(key, offeredSkills, features, asker, skillContext, perception, lease.signal)
                 : undefined;
         if (skillRun) this.#lessons?.skipPending(key, newMessages, "skill_used");
         // An operator's follow-up rarely names her, but the gate can tell it was meant for her.
@@ -1696,8 +1716,12 @@ export class Runtime {
         // The stronger reading of an operator's line can pick a skill the gate missed, with the input it expects.
         const usedFor = lesson?.use && newMessages.find((message) => message.messageId === lesson?.id);
         if (lesson?.use && usedFor) {
-            if (!skillRun && decision.speak)
-                skillRun = await this.#runSkill(key, lesson.use.skill, lesson.use.input, usedFor, perception, lease.signal);
+            const { skill: id, input: draft } = lesson.use;
+            const skill = !skillRun && decision.speak ? this.#options.learning?.catalog.activeSkills().find((s) => s.id === id) : undefined;
+            const input = skill && (await this.#skillInput(key, skill, draft, skillContext, usedFor, lease.signal));
+            if (skill && input) skillRun = await this.#runSkill(key, skill.id, input, usedFor, perception, lease.signal);
+            else if (skill && !lease.signal.aborted)
+                trace.record("learning.skipped", { channel: key, messageId: usedFor.messageId, detail: { reason: "invalid_skill_choice" } });
             lesson = undefined;
         }
         if (lease.signal.aborted || this.#state.killed || this.#state.isMuted(key)) return;
@@ -1818,9 +1842,6 @@ export class Runtime {
         const talking = new Set(newMessages.map(userKey));
         people.push(...explainAliases(this.#people, window, recalled), ...explainClocks(this.#people, window, talking, now));
         const lowBattery = battery < LOW_BATTERY;
-        // Explicit chat goes to its own model only if the operator flagged everyone talking here. One unflagged person in the window rules it out.
-        const explicit = features.isExplicit && llm.modelOf("explicit") !== undefined && this.#everyoneAllowsExplicit(window);
-        const technical = !explicit && competence.mode !== "casual";
         // Only a request made to her counts. Someone asking the room, or another member, is ordinary chat.
         const requested = features.asksForPicture && decision.addressed;
         const offerState = { requested, mood: day.mood, affinity: speakContext.affinity, battery };
@@ -1918,7 +1939,6 @@ export class Runtime {
                   ]
                 : []),
         ];
-        const role = explicit ? "explicit" : technical ? "technical" : "reply";
         const pictures = llm.canSee(role) ? choosePictures(window, firstNewIndex, features.aboutPicture, this.#options.picturesPerReply ?? 0) : [];
         const volatile = renderReplyState({ now, persona, competence, situation });
         const receiveContext = this.#recent.canReceive(key);
@@ -2541,36 +2561,77 @@ export class Runtime {
     }
 
     /**
-     * Runs the skill the gate picked, if its input is word for word in the operator's own line. The result is discarded if the
-     * skill is revoked, or the line is edited or deleted, while it runs.
+     * Runs the skill the gate picked for the person she's answering. The result is discarded if the skill is revoked, or the line
+     * is edited or deleted, while it runs.
      */
     async #useSkill(
         key: string,
         skills: readonly ActiveSkill[],
         features: GateFeatures,
         asker: ChatMessage | undefined,
-        window: readonly ChatMessage[],
+        context: SkillContext,
         perception: ChannelPerception,
         signal: AbortSignal,
     ): Promise<{ output?: SkillOutput; pictures: SkillPicture[]; withheld?: Withheld; valid: () => boolean } | undefined> {
         const { learning, trace } = this.#options;
         const run = learning?.review?.run;
         if (!run || !learning || !features.useSkill) return;
-        // It runs for the person she's answering, and only on input that says nothing about anyone in the chat.
+        // It runs for the person she's answering.
         const source = asker && !asker.forwarded && !asker.sender.isBot && this.#mayUseSkills(userKey(asker)) ? asker : undefined;
-        const names = window
-            .flatMap((m) => [m.sender.displayName, ...(m.sender.accountName ? [m.sender.accountName] : [])])
-            .filter((n) => n.length > 1);
-        const accounts = this.#knownAccounts(window);
-        const safe = (input: string) =>
-            !names.some((name) => input.toLowerCase().includes(name.toLowerCase())) &&
-            !input.match(/\d{5,}/g)?.some((digits) => accounts.has(digits));
-        const choice = chooseSkill(skills, features, safe);
-        if (!choice || !source) {
+        const skill = namedSkill(skills, features.useSkill);
+        const input = skill && source ? await this.#skillInput(key, skill, features.skillInput, context, source, signal) : undefined;
+        if (signal.aborted) return;
+        if (!skill || !source || !input) {
             trace.record("learning.skipped", { channel: key, detail: { reason: "invalid_skill_choice" } });
             return;
         }
-        return this.#runSkill(key, choice.id, choice.input, source, perception, signal);
+        return this.#runSkill(key, skill.id, input, source, perception, signal);
+    }
+
+    /**
+     * The input for a skill she's about to run. The model that will write her reply writes it from the chat as the gate read it,
+     * never from what she knows about anyone. `draft`, from the gate or her reading of an operator's line, is the fallback. Either
+     * has to fit the skill's format and say nothing about anyone in the chat. The skill's adult flag stays only when the explicit
+     * role wrote it, and code picks that role only when everyone in the window is marked for explicit chat.
+     */
+    async #skillInput(
+        key: string,
+        skill: ActiveSkill,
+        draft: string | undefined,
+        context: SkillContext,
+        source: ChatMessage,
+        signal: AbortSignal,
+    ): Promise<string | undefined> {
+        const { llm, trace } = this.#options;
+        const names = context.window
+            .flatMap((m) => [m.sender.displayName, ...(m.sender.accountName ? [m.sender.accountName] : [])])
+            .filter((n) => n.length > 1);
+        const accounts = this.#knownAccounts(context.window);
+        const safe = (input: string) =>
+            !names.some((name) => input.toLowerCase().includes(name.toLowerCase())) &&
+            !input.match(/\d{5,}/g)?.some((digits) => accounts.has(digits));
+        const adult = context.role === "explicit";
+        const result = await llm.generate(context.role, {
+            stable: renderSkillInputInstructions(this.#persona.name),
+            transcript: context.transcript,
+            volatile: renderSkillInputRequest(skill, adult),
+            schema: skillInputSchema,
+            maxOutput: SKILL_INPUT_MAX_OUTPUT,
+            signal,
+        });
+        if (signal.aborted) return;
+        const written = result.kind === "ok" ? fitInput(skill, result.data?.skillInput, adult, safe) : undefined;
+        const input = written ?? fitInput(skill, draft, false, safe);
+        if (input) {
+            const detail = {
+                skill: skill.id,
+                by: written ? context.role : "draft",
+                adult: input !== adultInput(skill, input, false),
+                ...(result.kind === "ok" ? {} : { result: result.kind }),
+            };
+            trace.record("learning.input", { channel: key, messageId: source.messageId, detail });
+        }
+        return input;
     }
 
     /**

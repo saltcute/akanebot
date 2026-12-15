@@ -16,6 +16,7 @@ import { createUpload, credentialName, possibleTitle, validateDiscovery } from "
 import { improvementPrompt, type Proposal } from "../src/skills/recipe.ts";
 import {
     acceptsInput,
+    adultInput,
     inputPattern,
     keyName,
     meetsExpectations,
@@ -36,6 +37,34 @@ const proposal: Proposal = {
 };
 
 describe("learning jobs", () => {
+    it("keeps a skill's adult flag only where code allows it", () => {
+        const pixiv = { input: { description: "Pixiv tags", pattern: "(?:--allow-r18 )?.{1,30}", adult: "--allow-r18" } };
+        expect(adultInput(pixiv, "--allow-r18 百合", false)).toBe("百合");
+        expect(adultInput(pixiv, " --ALLOW-R18  百合 ", true)).toBe("--allow-r18 百合");
+        expect(adultInput(pixiv, "百合", true)).toBe("百合");
+        expect(adultInput(pixiv, "--allow-r18", true)).toBe("");
+        // Only the flag itself, never a longer word that starts like it.
+        expect(adultInput(pixiv, "--allow-r18x 百合", false)).toBe("--allow-r18x 百合");
+        expect(adultInput({ input: { ...pixiv.input, adult: "" } }, "--allow-r18 百合", false)).toBe("--allow-r18 百合");
+        // Skills stored before the flag existed have none.
+        const old = JSON.parse(JSON.stringify(reportFixture));
+        delete old.skill.input.adult;
+        expect(reportSchema.parse(old).skill?.input.adult).toBe("");
+    });
+    it("only verifies an adult flag shaped like one that the pattern takes with and without every example", async () => {
+        const signal = new AbortController().signal;
+        const withFlag = (adult: string, pattern: string) => ({
+            ...reportFixture,
+            checks: undefined,
+            skill: { ...skillFixture, input: { description: "A video ID", pattern, adult } },
+        });
+        const run = async (draft: ReturnType<typeof withFlag>) => testSkill(draft, signal, async () => ({ text: "Example Title", images: [] }));
+        expect(verified(await run(withFlag("--allow-r18", "(?:--allow-r18 )?BV[0-9A-Za-z]{10}")))).toBe(true);
+        const refused = await run(withFlag("--allow-r18", "BV[0-9A-Za-z]{10}"));
+        expect(verified(refused)).toBe(false);
+        expect(refused.checks[0]?.detail).toContain("With an adult flag");
+        expect(verified(await run(withFlag("allow r18", "(?:allow r18 )?BV[0-9A-Za-z]{10}")))).toBe(false);
+    });
     it("only verifies a skill when every example's fresh run contains what it promised", async () => {
         const signal = new AbortController().signal;
         const draft = {
