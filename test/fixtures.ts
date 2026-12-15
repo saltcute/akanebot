@@ -64,6 +64,7 @@ export const PERSONA: Persona = {
     repeatRate: 0,
     reactions: { discord: ["👍", "😭"], qq: { thumbs: 76, "👍": 128077 }, telegram: ["👍", "🤔"] },
     savedImages: { taste: "", pickiness: 0.7, useRate: 0, requestRate: 0, maxKept: 200 },
+    voice: { whim: 0, requestRate: 0, dailyCap: 0, maxChars: 150 },
     dailyLife: [],
     prose: "# Who I am\n小茜",
 };
@@ -85,10 +86,44 @@ export function features(overrides: Partial<GateFeatures> = {}): GateFeatures {
         safeToRepeat: true,
         aboutPicture: false,
         asksForPicture: false,
+        asksForVoice: false,
         asksToSearch: false,
         isExplicit: false,
         useSkill: "",
         skillInput: "",
         ...overrides,
     };
+}
+
+/** One Ogg page holding `data`, cut into packets by `lacing`. The checksum stays zero, since nothing here checks it. */
+export function oggPage(lacing: readonly number[], data: Uint8Array, granule: bigint, sequence: number): Uint8Array {
+    const page = new Uint8Array(27 + lacing.length + data.length);
+    const view = new DataView(page.buffer);
+    page.set([0x4f, 0x67, 0x67, 0x53], 0);
+    view.setBigInt64(6, granule, true);
+    view.setUint32(14, 1, true);
+    view.setUint32(18, sequence, true);
+    page[26] = lacing.length;
+    page.set(lacing, 27);
+    page.set(data, 27 + lacing.length);
+    return page;
+}
+
+/** The two header packets of a mono Ogg Opus stream, each on its own page. */
+export function opusHeaders(preSkip = 312): Uint8Array[] {
+    const head = new Uint8Array(19);
+    head.set(new TextEncoder().encode("OpusHead"));
+    head[8] = 1;
+    head[9] = 1;
+    new DataView(head.buffer).setUint16(10, preSkip, true);
+    new DataView(head.buffer).setUint32(12, 48_000, true);
+    const tags = new Uint8Array(16);
+    tags.set(new TextEncoder().encode("OpusTags"));
+    return [oggPage([19], head, 0n, 0), oggPage([16], tags, 0n, 1)];
+}
+
+/** A mono Ogg Opus recording of 20 ms packets of these sizes, each under 255 bytes, on one page after the headers. */
+export function oggOpus(sizes: readonly number[], preSkip = 312): Uint8Array {
+    const audio = oggPage(sizes, new Uint8Array(sizes.reduce((total, size) => total + size, 0)), BigInt(preSkip + sizes.length * 960), 2);
+    return Buffer.concat([...opusHeaders(preSkip), audio]);
 }

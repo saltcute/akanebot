@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { CliAdapter } from "../adapters/cli.ts";
 import { loadConfig, resolveGroups } from "../config.ts";
@@ -14,6 +16,7 @@ import { createEmbedder, NullEmbedder } from "../llm/embedder.ts";
 import { BACKEND_FACTORIES, createSearchBackend, missingKeys, unsupportedOptions } from "../llm/factories.ts";
 import { CannedLinkReader, FakeBackend } from "../llm/fake.ts";
 import { type BackendFactory, LlmRegistry, llmConfigSchema } from "../llm/registry.ts";
+import { createSpeechBackend, missingSpeechKey } from "../llm/speech.ts";
 import { MemoryStore } from "../memory/store.ts";
 import { loadPersona } from "../persona/loader.ts";
 import { watchPersona } from "../persona/watch.ts";
@@ -23,6 +26,8 @@ import { startWebConsole } from "../web/start.ts";
 import { printTraceEvent } from "./print-trace.ts";
 
 const SIM_DATABASE = "data/sim-memory.db";
+/** Where her voice messages are saved, so they can be played. Under data/, which git ignores. */
+const SIM_VOICE_DIRECTORY = "data/sim-voice";
 const CANNED_REPLIES = ["哈哈", "真的假的", "不知道诶", "lol", "等下 我看看"];
 const PASSING_AUDIT = { offline: false, joinsElsewhere: false, hostile: false, exposes: false, sexual: false };
 const CANNED_GATE = JSON.stringify({
@@ -41,6 +46,7 @@ const CANNED_GATE = JSON.stringify({
     safeToRepeat: true,
     aboutPicture: false,
     asksForPicture: false,
+    asksForVoice: false,
     asksToSearch: false,
     isExplicit: false,
 });
@@ -50,7 +56,9 @@ const { config, path: configPath } = loadConfig();
 const timezoneOverride = process.env.AKANEBOT_TIMEZONE || undefined;
 const persona = loadPersona(config.persona, timezoneOverride);
 
-const missing = useFake ? [] : missingKeys(config, process.env);
+const missing = useFake
+    ? []
+    : [...missingKeys(config, process.env), ...[missingSpeechKey(config.speech, process.env)].filter((key) => key !== undefined)];
 if (missing.length > 0) {
     console.error(`${missing.join(", ")} is not set. Put it in .env, or run \`pnpm sim --fake\` for canned replies.`);
     process.exit(1);
@@ -72,6 +80,12 @@ const adapter = new CliAdapter({
     aliases: persona.aliases,
     print: (line) => console.log(line),
     idPrefix: `${clock.now().toString(36)}-`,
+    keepVoice: (voice, messageId) => {
+        mkdirSync(SIM_VOICE_DIRECTORY, { recursive: true });
+        const path = join(SIM_VOICE_DIRECTORY, `${messageId}.${voice.mime === "audio/ogg" ? "ogg" : "mp3"}`);
+        writeFileSync(path, voice.bytes);
+        return path;
+    },
 });
 
 const fakeFactory: BackendFactory = (_config, model) =>
@@ -136,6 +150,7 @@ const runtime = new Runtime({
                   youtubeApiKey: process.env.YOUTUBE_API_KEY || undefined,
               }),
               fetchImage: fetchOverHttp,
+              speech: createSpeechBackend(config.speech, process.env, (usage, model) => cost.add(usage, model)),
           }),
     ...(process.argv.includes("--paced") ? { pacing: config.pacing } : {}),
     // A separate database, so testing here never touches what the live bot remembers.

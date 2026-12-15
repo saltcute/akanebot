@@ -20,6 +20,7 @@ export const gateFeaturesSchema = z.object({
     safeToRepeat: z.boolean(),
     aboutPicture: z.boolean(),
     asksForPicture: z.boolean(),
+    asksForVoice: z.boolean(),
     asksToSearch: z.boolean(),
     isExplicit: z.boolean(),
 });
@@ -75,6 +76,7 @@ Fields:
 - safeToRepeat: would it be harmless for ${persona.name} to post the latest message word for word as their own? true for ordinary memes, jokes and reactions. false for anything hateful, sexual, attacking a specific person or revealing someone's personal details, and for anything that would have ${persona.name} agree to meet in person, join a game, call or anything else outside this chat, or confess or promise something about themselves.
 - aboutPicture: are the new messages talking about a picture in the chat, shown as [image: ...], [animated image: ...] or [animated image, first frame only: ...]? true if they ask about one, comment on one, compare pictures, or only make sense to someone who can see one, even a picture posted a while ago.
 - asksForPicture: are the new messages asking ${persona.name} to post a picture, meme, sticker or reaction image? false if they ask someone else, or only talk about pictures.
+- asksForVoice: are the new messages asking ${persona.name} to send a voice message, or to say something out loud so they can hear her voice? false if they ask someone else, only talk about voice messages, or ask her to join a call.
 - asksToSearch: are the new messages asking ${persona.name} to search for something online, look it up or google it? false if they ask someone else, only mention searching or ask whether you have internet access. Leave lookUp empty for questions about your own capabilities.
 - isExplicit: judge only the new messages themselves, never earlier lines or the mood of the chat. true only if they describe sex or sexual body parts, ask for porn or sexual pictures, flirt sexually, start or carry on a sexual roleplay, or keep pushing ${persona.name} toward sex. false for romance, crushes, dating and orientation, including 百合, 女同, yuri, BL and other love stories or art about them; asking for pictures or art in general; bodies, toilets, illness and medical talk; swearing, insults and crude jokes; innuendo or a single dirty joke nobody follows up on; a picture whose description doesn't say it shows nudity or sex; and telling ${persona.name} not to be lewd. When unsure, false.${shareContext ? contextFields + CONTEXT_LIMITS : ""}
 

@@ -128,7 +128,7 @@ describe("runReplay", () => {
         const fields = (backends.a?.calls ?? []).map((call) => Object.keys(z.toJSONSchema(call.schema ?? z.never()).properties ?? {}));
         expect(fields).toHaveLength(2);
         expect(fields).toContainEqual(expect.arrayContaining(["messages", "image", "postPicture"]));
-        expect(fields).toContainEqual(["shouldReply", "mood", "affinityChange", "replyingTo", "messages"]);
+        expect(fields).toContainEqual(["shouldReply", "mood", "affinityChange", "replyingTo", "voice", "messages"]);
     });
 
     it("sends each capture unchanged to each candidate and keeps the answers", async () => {

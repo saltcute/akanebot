@@ -7,6 +7,7 @@ import {
     GatewayIntentBits,
     InteractionType,
     type Message,
+    MessageFlags,
     type MessageReaction,
     MessageReferenceType,
     MessageType,
@@ -24,6 +25,7 @@ import {
     toRevision,
     toSystemGroupEvent,
 } from "../src/adapters/discord.ts";
+import { oggOpus } from "./fixtures.ts";
 
 const SELF = "999";
 
@@ -374,6 +376,25 @@ describe("DiscordAdapter.send", () => {
         const { sent, adapter } = setup();
         await adapter.sendImage(channel, { bytes: Uint8Array.of(1, 2), mime: "image/gif" });
         expect(sent[0]).toMatchObject({ files: [{ attachment: Buffer.of(1, 2), name: "image.gif" }], allowedMentions: { parse: [] } });
+    });
+
+    it("posts Ogg Opus as a voice message, with how long it plays and its shape", async () => {
+        const { sent, adapter } = setup();
+        expect(adapter.voiceFormat).toBe("opus");
+        await adapter.sendVoice(channel, { bytes: oggOpus([10, 200, 10, 200]), mime: "audio/ogg" }, { replyToMessageId: "m9" });
+        expect(sent[0]).toMatchObject({
+            flags: MessageFlags.IsVoiceMessage,
+            files: [{ name: "voice-message.ogg", duration: 0.08, waveform: Buffer.of(0, 255, 0, 255).toString("base64") }],
+            allowedMentions: { parse: [] },
+            reply: { messageReference: "m9", failIfNotExists: false },
+        });
+    });
+
+    it("posts any other recording as a sound file Discord can still play", async () => {
+        const { sent, adapter } = setup();
+        await adapter.sendVoice(channel, { bytes: Uint8Array.of(0x1a, 0x45, 0xdf, 0xa3), mime: "audio/webm" });
+        expect(sent[0]).toMatchObject({ files: [{ name: "voice.webm" }], allowedMentions: { parse: [] } });
+        expect(sent[0]).not.toHaveProperty("flags");
     });
 
     it("sends to a private chat through a DM with that person", async () => {

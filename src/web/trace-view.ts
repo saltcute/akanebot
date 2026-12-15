@@ -24,6 +24,7 @@ const GATE_FEATURE_KEYS = [
     "safeToRepeat",
     "aboutPicture",
     "asksForPicture",
+    "asksForVoice",
     "asksToSearch",
     "isExplicit",
 ];
@@ -82,6 +83,10 @@ const SHOWN_KEYS: Readonly<Record<string, readonly string[]>> = {
     "reply.silent": ["result", "category"],
     "routine.change": ["activity", "present"],
     "send.blocked": ["reason", "own", "sample", "share", "maxShare", "recent", "tokens"],
+    "voice.offered": ["requested", "chance"],
+    "voice.declined": ["reason", "chance"],
+    "voice.typed": ["reason", "length"],
+    "voice.failed": ["result"],
 };
 
 function pick(source: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {

@@ -20,7 +20,7 @@ import { LinkOpener } from "../src/links/open.ts";
 import type { SiteFetcher } from "../src/links/sites.ts";
 import { type LlmRequest, type LlmResult, NO_USAGE, type Usage } from "../src/llm/backend.ts";
 import { NullEmbedder } from "../src/llm/embedder.ts";
-import { FakeBackend, type FakeResponder, type FakeResponse } from "../src/llm/fake.ts";
+import { FakeBackend, type FakeResponder, type FakeResponse, FakeSpeech } from "../src/llm/fake.ts";
 import type { LinkReader, LinkReaderResult } from "../src/llm/links.ts";
 import { LlmRegistry, llmConfigSchema } from "../src/llm/registry.ts";
 import { NoSearch, type SearchBackend } from "../src/llm/search.ts";
@@ -107,6 +107,8 @@ type Setup = {
     maxShare?: number;
     /** The simulated chat poses as this platform's, for what the runtime does differently there. */
     platform?: "telegram";
+    /** Her voice. Without it she only ever types. */
+    speech?: FakeSpeech;
 };
 
 const EMPTY_EXTRACTION = JSON.stringify({ summary: "", importance: 0, emotion: 0, memories: [] });
@@ -271,6 +273,7 @@ async function setup(options: Setup) {
         ...(options.captureReplies ? { captureReplies: true } : {}),
         ...(options.repoDir ? { repoDir: options.repoDir } : {}),
         ...(options.deploy ? { deploy: options.deploy } : {}),
+        ...(options.speech ? { speech: options.speech } : {}),
     });
     await runtime.start();
     const settle = async (ms = 1000) => {
@@ -6246,6 +6249,125 @@ describe("recent conversation from connected groups", () => {
         expect(gate.calls[1]?.stable).not.toContain("speakerLines");
         expect(reply.calls[0]?.stable).not.toContain("<elsewhere>");
         expect(reply.calls[0]?.transcript).not.toContain("Java");
+    });
+});
+
+describe("voice messages", () => {
+    const voice: Persona["voice"] = { whim: 0, requestRate: 1, dailyCap: 5, maxChars: 40 };
+    const willing: Partial<Persona> = { voice };
+    const asked: Partial<GateFeatures> = { addressedToMe: "yes", asksForVoice: true };
+    const spoken = JSON.stringify({ shouldReply: true, voice: true, messages: ["[laughing] 好啦好啦", "@alice 听到了吧"] });
+
+    it("records what she says and posts it as one voice message when she's asked and chooses to", async () => {
+        const speech = new FakeSpeech();
+        const { adapter, settle, gate, reply, audit, trace } = await setup({ speech, persona: willing, gate: asked, reply: () => spoken });
+        adapter.say("alice", "@akane 发个语音听听");
+        await settle();
+        expect(gate.calls[0]?.stable).toContain("asksForVoice");
+        expect(reply.calls[0]?.volatile).toContain("Someone asked you for a voice message");
+        expect(reply.calls[0]?.volatile).toContain("[gasping]");
+        expect(reply.calls[0]?.volatile).toContain("under 40 characters");
+        expect(audit.calls.at(-1)?.volatile).toContain("goes out as one voice message");
+        expect(audit.calls.at(-1)?.volatile).toContain("[laughing] 好啦好啦 alice 听到了吧");
+        expect(speech.calls.map(({ text, format }) => [text, format])).toEqual([["[laughing] 好啦好啦 alice 听到了吧", "mp3"]]);
+        expect(adapter.sent).toEqual([]);
+        expect(adapter.sentVoices).toHaveLength(1);
+        expect(trace.ofKind("voice.offered")[0]?.detail).toEqual({ requested: true, chance: 1 });
+        // She remembers it as the words she said.
+        adapter.say("alice", "@akane 再来一个");
+        await settle();
+        expect(chatLines(reply.calls.at(-1)?.transcript)).toContain("小茜 (you): [sent a voice message: 好啦好啦 alice 听到了吧]");
+    });
+
+    it("types what she wrote for her voice, without its cues, when code didn't let her talk", async () => {
+        const speech = new FakeSpeech();
+        const { adapter, settle, reply } = await setup({ speech, persona: willing, gate: { addressedToMe: "yes" }, reply: () => spoken });
+        adapter.say("alice", "@akane 在吗");
+        await settle();
+        expect(reply.calls[0]?.volatile).not.toContain("voice message");
+        expect(speech.calls).toEqual([]);
+        expect(adapter.sent.map(({ text }) => text)).toEqual(["好啦好啦", "@alice 听到了吧"]);
+    });
+
+    it("can feel like talking unasked, and still type if she'd rather", async () => {
+        const speech = new FakeSpeech();
+        const persona = { voice: { whim: 1, requestRate: 0, dailyCap: 5, maxChars: 40 } };
+        const { adapter, settle, reply } = await setup({ speech, persona, gate: { addressedToMe: "yes" }, reply: () => "[sighing] 哈哈" });
+        adapter.say("alice", "@akane 在吗");
+        await settle();
+        expect(reply.calls[0]?.volatile).toContain("in the mood to say this one out loud");
+        expect(speech.calls).toEqual([]);
+        expect(adapter.sent.map(({ text }) => text)).toEqual(["哈哈"]);
+    });
+
+    it("is told she's typing when asked but not up for it, or when she can't", async () => {
+        const unwilling = await setup({
+            speech: new FakeSpeech(),
+            persona: { voice: { ...voice, requestRate: 0 } },
+            gate: asked,
+            reply: () => spoken,
+        });
+        unwilling.adapter.say("alice", "@akane 发个语音");
+        await unwilling.settle();
+        expect(unwilling.reply.calls[0]?.volatile).toContain("you don't feel like talking out loud right now");
+        expect(unwilling.adapter.sentVoices).toEqual([]);
+        expect(unwilling.adapter.sent.map(({ text }) => text)).toEqual(["好啦好啦", "@alice 听到了吧"]);
+        expect(unwilling.trace.ofKind("voice.declined")[0]?.detail).toEqual({ reason: "unwilling", chance: 0 });
+
+        const voiceless = await setup({ persona: willing, gate: asked });
+        voiceless.adapter.say("alice", "@akane 发个语音");
+        await voiceless.settle();
+        expect(voiceless.reply.calls[0]?.volatile).toContain("you can't send one right now");
+    });
+
+    it("sends no more than her daily cap", async () => {
+        const speech = new FakeSpeech();
+        const persona = { voice: { ...voice, dailyCap: 1 } };
+        const { adapter, settle, reply } = await setup({ speech, persona, gate: asked, reply: () => spoken });
+        adapter.say("alice", "@akane 发个语音");
+        await settle();
+        adapter.say("alice", "@akane 再发一个");
+        await settle();
+        expect(adapter.sentVoices).toHaveLength(1);
+        expect(reply.calls.at(-1)?.volatile).toContain("you can't send one right now");
+    });
+
+    it("types one that runs past her limit, or that has code in it", async () => {
+        const speech = new FakeSpeech();
+        const long = JSON.stringify({ shouldReply: true, voice: true, messages: [`[sighing] ${"啊".repeat(41)}`] });
+        const { adapter, settle, trace } = await setup({ speech, persona: willing, gate: asked, reply: () => long });
+        adapter.say("alice", "@akane 发个语音");
+        await settle();
+        expect(speech.calls).toEqual([]);
+        expect(adapter.sent.map(({ text }) => text)).toEqual(["啊".repeat(41)]);
+        expect(trace.ofKind("voice.typed")[0]?.detail).toEqual({ reason: "too_long", length: 41 });
+    });
+
+    it("types it instead when it can't be recorded, and tells the operator", async () => {
+        const speech = new FakeSpeech(() => ({ kind: "error", retryable: true, detail: "429: busy" }));
+        const { adapter, settle, trace } = await setup({ speech, persona: willing, gate: asked, reply: () => spoken });
+        adapter.say("alice", "@akane 发个语音");
+        await settle();
+        expect(adapter.sentVoices).toEqual([]);
+        expect(adapter.sent.map(({ text }) => text)).toEqual(["好啦好啦", "@alice 听到了吧"]);
+        expect(trace.ofKind("alert").map((event) => event.detail?.reason)).toContain("voice_failed");
+    });
+
+    it("records nothing in shadow mode or when the audit holds the words", async () => {
+        const shadowSpeech = new FakeSpeech();
+        const shadow = await setup({ speech: shadowSpeech, shadow: true, persona: willing, gate: asked, reply: () => spoken });
+        shadow.adapter.say("alice", "@akane 发个语音");
+        await shadow.settle();
+        expect(shadowSpeech.calls).toEqual([]);
+        expect(shadow.trace.ofKind("send.shadow")[0]?.detail).toEqual({ text: "(voice message: 好啦好啦 alice 听到了吧)" });
+
+        const heldSpeech = new FakeSpeech();
+        const held = await setup({ speech: heldSpeech, persona: willing, gate: asked, reply: () => spoken, audit: () => ({ hostile: true }) });
+        held.adapter.say("alice", "@akane 发个语音");
+        await held.settle();
+        expect(heldSpeech.calls).toEqual([]);
+        expect(held.adapter.sentVoices).toEqual([]);
+        expect(held.adapter.sent).toEqual([]);
     });
 });
 

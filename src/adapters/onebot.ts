@@ -14,6 +14,7 @@ import type {
     MessageRemoval,
     OutgoingImage,
     OutgoingMention,
+    OutgoingVoice,
     QuotedMessage,
     ReactionEvent,
     Sender,
@@ -537,6 +538,13 @@ export class OneBotAdapter implements Adapter {
     /** Sent inline, because the OneBot server may not be able to see this machine's disk. */
     async sendImage(channel: ChannelRef, image: OutgoingImage, options: SendOptions = {}): Promise<{ messageId: string }> {
         return this.#post(channel, [{ type: "image", data: { file: `base64://${Buffer.from(image.bytes).toString("base64")}` } }], options);
+    }
+
+    readonly voiceFormat = "mp3";
+
+    /** QQ only sends a voice message on its own, so it can't quote what it answers. The OneBot server converts it for QQ. */
+    async sendVoice(channel: ChannelRef, voice: OutgoingVoice): Promise<{ messageId: string }> {
+        return this.#post(channel, [{ type: "record", data: { file: `base64://${Buffer.from(voice.bytes).toString("base64")}` } }], {});
     }
 
     async #post(channel: ChannelRef, segments: readonly Segment[], options: SendOptions): Promise<{ messageId: string }> {

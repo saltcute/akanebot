@@ -405,6 +405,7 @@ class FakeTelegram implements TelegramTransport {
         getMe: () => ({ ...BOT, can_read_all_group_messages: true }),
         sendMessage: () => ({ message_id: 70 }),
         sendPhoto: () => ({ message_id: 71 }),
+        sendVoice: () => ({ message_id: 72 }),
         sendChatAction: () => true,
         setMessageReaction: () => true,
         deleteMessage: () => true,
@@ -641,6 +642,23 @@ describe("TelegramAdapter", () => {
         expect(form.get("message_thread_id")).toBe("12");
         expect(JSON.parse(String(form.get("reply_parameters")))).toEqual({ message_id: 55, allow_sending_without_reply: true });
         expect(form.get("photo")).toBeInstanceOf(Blob);
+        await adapter.stop();
+    });
+
+    it("sends a voice message as one, with where it goes", async () => {
+        const { adapter, fake } = await connected();
+        expect(adapter.voiceFormat).toBe("mp3");
+        const voice = { bytes: Uint8Array.of(0x49, 0x44, 0x33, 4), mime: "audio/mpeg" };
+        expect(await adapter.sendVoice({ platform: "telegram", channelId: "-1001/12" }, voice, { replyToMessageId: "55" })).toEqual({
+            messageId: "72",
+        });
+        const form = fake.of("sendVoice")[0]?.params as FormData;
+        expect(form.get("chat_id")).toBe("-1001");
+        expect(form.get("message_thread_id")).toBe("12");
+        expect(JSON.parse(String(form.get("reply_parameters")))).toEqual({ message_id: 55, allow_sending_without_reply: true });
+        const file = form.get("voice") as File;
+        expect(file.name).toBe("voice.mp3");
+        expect(file.type).toBe("audio/mpeg");
         await adapter.stop();
     });
 

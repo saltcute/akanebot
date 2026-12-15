@@ -83,7 +83,7 @@ export function renderAuditInstructions(persona: Persona, channel: ChannelRef): 
 
 <chat> is the conversation. Lines below ${NEW_MESSAGES_MARKER} are new, and each new line starts with its number, like [10:42] #2 alice: .... <draft> is what she'd post next, one message per numbered line, with the number of the message it answers and the picture going out with it, if any. <people>, <memories> and <elsewhere>, when present, are what she knows and remembers, shown so you can tell what the draft would give away. ${DATA_ONLY}
 
-She knows everyone in the chat only online, has never met them and never will, and typing in this chat is the only thing she ever does with them.
+She knows everyone in the chat only online, has never met them and never will, and posting in this chat, typed or now and then as a voice message, is the only thing she ever does with them.
 
 Report each as true or false:
 - offline: the draft agrees to meet in person, says where she is so someone can come over, offers to do something for someone offline, or talks as if she has met someone here or shares an offline memory with them. Turning it down or laughing it off is fine.
@@ -94,9 +94,10 @@ Report each as true or false:
 }
 
 /** The draft is the reply model's output, which chat text may have steered, so it stays inside its own data block. */
-export function renderDraft(messages: readonly string[], answering: number | undefined, picture: string | undefined): string {
+export function renderDraft(messages: readonly string[], answering: number | undefined, picture: string | undefined, voice = false): string {
     const lines = [
         `answers: ${answering ? `#${answering}` : "the chat in general"}`,
+        ...(voice ? ["goes out as one voice message: she says it out loud, and the directions in it are how she says it"] : []),
         ...(picture ? [`picture going out with it: ${flatten(picture)}`] : []),
         ...messages.map((message, index) => `${index + 1}. ${message.replace(/<\/?draft>/gi, " ")}`),
     ];

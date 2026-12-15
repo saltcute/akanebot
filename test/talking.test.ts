@@ -480,7 +480,7 @@ describe("renderReplyInstructions", () => {
 
     it("requires the reply decision before any text, and leaves the picture to the audit", () => {
         const schema = z.toJSONSchema(replySchema);
-        expect(Object.keys(schema.properties ?? {})).toEqual(["shouldReply", "mood", "affinityChange", "replyingTo", "messages"]);
+        expect(Object.keys(schema.properties ?? {})).toEqual(["shouldReply", "mood", "affinityChange", "replyingTo", "voice", "messages"]);
         expect(replySchema.safeParse({ messages: ["hi"] }).success).toBe(false);
         expect(replySchema.safeParse({ shouldReply: false, messages: [] }).success).toBe(true);
         const instructions = renderReplyInstructions(PERSONA, GROUP);

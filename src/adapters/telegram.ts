@@ -16,6 +16,7 @@ import type {
     MessageRevision,
     OutgoingImage,
     OutgoingMention,
+    OutgoingVoice,
     QuotedMessage,
     ReactionEvent,
     Sender,
@@ -695,7 +696,18 @@ export class TelegramAdapter implements Adapter {
 
     /** Uploaded, since a file ID would have to have come from Telegram and a link would have Telegram fetch it. */
     async sendImage(channel: ChannelRef, image: OutgoingImage, options: SendOptions = {}): Promise<{ messageId: string }> {
-        const upload = await uploadFor(image);
+        return this.#upload(channel, await uploadFor(image), options);
+    }
+
+    readonly voiceFormat = "mp3";
+
+    /** MP3 is one of the formats Telegram shows as a voice message rather than as a file. */
+    async sendVoice(channel: ChannelRef, voice: OutgoingVoice, options: SendOptions = {}): Promise<{ messageId: string }> {
+        const name = `voice.${voice.mime === "audio/ogg" ? "ogg" : "mp3"}`;
+        return this.#upload(channel, { method: "sendVoice", field: "voice", bytes: voice.bytes, mime: voice.mime, name }, options);
+    }
+
+    async #upload(channel: ChannelRef, upload: Upload, options: SendOptions): Promise<{ messageId: string }> {
         const form = new FormData();
         for (const [key, value] of Object.entries({ ...destination(channel), ...replyParameters(options) })) {
             form.append(key, typeof value === "object" ? JSON.stringify(value) : String(value));

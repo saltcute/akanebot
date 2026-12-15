@@ -7,6 +7,7 @@ import {
     GatewayIntentBits,
     InteractionType,
     type Message,
+    MessageFlags,
     type MessageReaction,
     MessageReferenceType,
     type MessageSnapshot,
@@ -15,6 +16,7 @@ import {
     Partials,
     type User,
 } from "discord.js";
+import { oggOpusShape } from "./ogg.ts";
 import type {
     Adapter,
     ChannelRef,
@@ -27,6 +29,7 @@ import type {
     MessageRevision,
     OutgoingImage,
     OutgoingMention,
+    OutgoingVoice,
     QuotedMessage,
     ReactionEvent,
     SendOptions,
@@ -400,6 +403,26 @@ export class DiscordAdapter implements Adapter {
         const sent = await target.send({
             // The extension is what makes Discord play a GIF.
             files: [{ attachment: Buffer.from(image.bytes), name: `image.${image.mime.split("/")[1]}` }],
+            allowedMentions: { parse: [] },
+            ...(options.replyToMessageId ? { reply: { messageReference: options.replyToMessageId, failIfNotExists: false } } : {}),
+        });
+        return { messageId: sent.id };
+    }
+
+    readonly voiceFormat = "opus";
+
+    /** A voice message has to be Ogg Opus. Anything else goes as a sound file Discord can still play. */
+    async sendVoice(channel: ChannelRef, voice: OutgoingVoice, options: SendOptions = {}): Promise<{ messageId: string }> {
+        const target = await this.#sendable(channel);
+        const shape = voice.mime === "audio/ogg" ? oggOpusShape(voice.bytes) : undefined;
+        const attachment = Buffer.from(voice.bytes);
+        const sent = await target.send({
+            ...(shape
+                ? {
+                      files: [{ attachment, name: "voice-message.ogg", duration: shape.seconds, waveform: shape.waveform }],
+                      flags: MessageFlags.IsVoiceMessage,
+                  }
+                : { files: [{ attachment, name: `voice.${voice.mime.split("/")[1] ?? "audio"}` }] }),
             allowedMentions: { parse: [] },
             ...(options.replyToMessageId ? { reply: { messageReference: options.replyToMessageId, failIfNotExists: false } } : {}),
         });

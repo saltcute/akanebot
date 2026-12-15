@@ -9,6 +9,7 @@ import type {
     MessageRemoval,
     MessageRevision,
     OutgoingImage,
+    OutgoingVoice,
     QuotedMessage,
     ReactionEvent,
     SendOptions,
@@ -23,6 +24,8 @@ export class CliAdapter implements Adapter {
     readonly platform = "cli" as const;
     readonly sent: { channelId: string; text: string; messageId: string; replyToMessageId?: string }[] = [];
     readonly sentImages: { channelId: string; messageId: string; image: OutgoingImage }[] = [];
+    readonly sentVoices: { channelId: string; messageId: string; voice: OutgoingVoice; replyToMessageId?: string }[] = [];
+    readonly voiceFormat = "mp3";
     readonly reactions: { messageId: string; emoji: string }[] = [];
     readonly unsent: { channelId: string; messageId: string }[] = [];
     readonly #clock: Clock;
@@ -31,6 +34,7 @@ export class CliAdapter implements Adapter {
     readonly #idPrefix: string;
     readonly #ownNames: ReadonlySet<string>;
     readonly #print: (line: string) => void;
+    readonly #keepVoice: ((voice: OutgoingVoice, messageId: string) => string) | undefined;
     #onMessage: ((message: ChatMessage) => void) | undefined;
     #onReaction: ((event: ReactionEvent) => void) | undefined;
     #onGroupEvent: ((event: GroupEvent) => void) | undefined;
@@ -41,8 +45,17 @@ export class CliAdapter implements Adapter {
     #displayNames = new Map<string, string>();
     #nextId = 1;
 
-    constructor(options: { clock: Clock; selfName: string; aliases?: readonly string[]; print?: (line: string) => void; idPrefix?: string }) {
+    /** `keepVoice` saves a voice message she sends somewhere it can be played, and says where. */
+    constructor(options: {
+        clock: Clock;
+        selfName: string;
+        aliases?: readonly string[];
+        print?: (line: string) => void;
+        idPrefix?: string;
+        keepVoice?: (voice: OutgoingVoice, messageId: string) => string;
+    }) {
         this.#clock = options.clock;
+        this.#keepVoice = options.keepVoice;
         this.#selfName = options.selfName;
         this.#idPrefix = options.idPrefix ?? "";
         this.#ownNames = new Set([options.selfName, ...(options.aliases ?? [])].map((name) => name.toLowerCase()));
@@ -169,6 +182,20 @@ export class CliAdapter implements Adapter {
         this.sentImages.push({ channelId: channel.channelId, messageId, image });
         this.#print(`${this.#selfName}: [sends a ${image.mime} picture, ${image.bytes.length} bytes]`);
         this.#echo(channel, messageId, "[image]");
+        return { messageId };
+    }
+
+    async sendVoice(channel: ChannelRef, voice: OutgoingVoice, options: SendOptions = {}): Promise<{ messageId: string }> {
+        const messageId = `${this.#idPrefix}m${this.#nextId++}`;
+        this.sentVoices.push({
+            channelId: channel.channelId,
+            messageId,
+            voice,
+            ...(options.replyToMessageId ? { replyToMessageId: options.replyToMessageId } : {}),
+        });
+        const kept = this.#keepVoice?.(voice, messageId);
+        this.#print(`${this.#selfName}: [sends a voice message, ${voice.bytes.length} bytes${kept ? `, saved to ${kept}` : ""}]`);
+        this.#echo(channel, messageId, "[voice message]");
         return { messageId };
     }
 

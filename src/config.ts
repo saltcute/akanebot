@@ -8,6 +8,7 @@ import { linksConfigSchema } from "./links/config.ts";
 import { embedderConfigSchema } from "./llm/embedder.ts";
 import { llmConfigSchema, roleTargetSchema } from "./llm/registry.ts";
 import { searchConfigSchema } from "./llm/search.ts";
+import { speechConfigSchema } from "./llm/speech.ts";
 import { pacingSchema } from "./reply/timing.ts";
 
 const contextPoolSchema = z.union([contextPoolLabel, z.array(contextPoolLabel).min(1)]).optional();
@@ -82,6 +83,8 @@ const appConfigFields = z.strictObject({
         .prefault({}),
     embedder: embedderConfigSchema,
     search: searchConfigSchema,
+    /** The voice her voice messages are recorded in. Whether she ever talks is up to the persona's `voice`. */
+    speech: speechConfigSchema,
     /** How she opens links people post. Whether she does at all is up to the persona's `links`. */
     links: linksConfigSchema,
     memory: z.strictObject({

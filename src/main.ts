@@ -16,6 +16,7 @@ import { createLinkOpener } from "./links/config.ts";
 import { createEmbedder } from "./llm/embedder.ts";
 import { BACKEND_FACTORIES, createSearchBackend, missingKeys, toolsNeedAnthropicKey, unsupportedOptions } from "./llm/factories.ts";
 import { LlmRegistry } from "./llm/registry.ts";
+import { createSpeechBackend, missingSpeechKey } from "./llm/speech.ts";
 import { TRACE_DIRECTORY } from "./main-settings.ts";
 import { MemoryStore } from "./memory/store.ts";
 import { loadPersona } from "./persona/loader.ts";
@@ -46,6 +47,7 @@ const missing = [
     ...new Set([
         ...(toolsNeedAnthropicKey(config.search, config.links.reader) && !process.env.ANTHROPIC_API_KEY ? ["ANTHROPIC_API_KEY"] : []),
         ...missingKeys(config, process.env),
+        ...[missingSpeechKey(config.speech, process.env)].filter((key) => key !== undefined),
     ]),
 ];
 if (missing.length > 0) fail(`${missing.join(", ")} is empty. Add it to .env.`);
@@ -192,6 +194,7 @@ const runtime = new Runtime({
         youtubeApiKey: process.env.YOUTUBE_API_KEY || undefined,
     }),
     fetchImage,
+    speech: createSpeechBackend(config.speech, process.env, (usage, model) => cost.add(usage, model)),
     captureReplies: config.replay.capture,
 });
 

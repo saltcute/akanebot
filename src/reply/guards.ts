@@ -1,4 +1,4 @@
-import type { Adapter, ChannelRef, ChatMessage, OutgoingImage, SendOptions } from "../adapters/types.ts";
+import type { Adapter, ChannelRef, ChatMessage, OutgoingImage, OutgoingVoice, SendOptions } from "../adapters/types.ts";
 import { channelKey } from "../adapters/types.ts";
 import type { Clock } from "../lib/clock.ts";
 import type { DecisionTrace } from "../lib/trace.ts";
@@ -104,6 +104,25 @@ export class SendGuard {
         if (!post) return { kind: "failed", detail: "this platform can't send pictures" };
         const { skipShare, ...sendOptions } = options;
         return this.#checked(channel, `(sends a picture: ${description})`, sendOptions, skipShare === true, () => post(channel, image, sendOptions));
+    }
+
+    /**
+     * A voice message counts as talking, under the same limits. `spoken` stands in for it in the trace. `recording` is only asked
+     * for once the message may go out, so nothing is recorded for a channel in shadow mode or a send the limits block.
+     */
+    async sendVoice(
+        adapter: Adapter,
+        channel: ChannelRef,
+        spoken: string,
+        recording: () => Promise<OutgoingVoice>,
+        options: GuardedSendOptions = {},
+    ): Promise<SendOutcome> {
+        const post = adapter.sendVoice?.bind(adapter);
+        if (!post) return { kind: "failed", detail: "this platform can't send voice messages" };
+        const { skipShare, mention: _, ...sendOptions } = options;
+        return this.#checked(channel, `(voice message: ${spoken})`, sendOptions, skipShare === true, async () =>
+            post(channel, await recording(), sendOptions),
+        );
     }
 
     #checked(channel: ChannelRef, text: string, options: SendOptions, skipShare: boolean, post: () => Post): Promise<SendOutcome> | SendOutcome {

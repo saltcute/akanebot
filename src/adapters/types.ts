@@ -143,6 +143,12 @@ export type SendOptions = {
 /** A picture to post, already on disk. Only ever bytes, so nothing a model wrote can make the bot fetch or link anything. */
 export type OutgoingImage = { bytes: Uint8Array; mime: string };
 
+/** What a platform's voice messages are recorded as. */
+export type VoiceFormat = "mp3" | "opus";
+
+/** A recorded voice message. `mime` is what the recording turned out to hold, which may not be the format asked for. */
+export type OutgoingVoice = { bytes: Uint8Array; mime: string };
+
 export interface Adapter {
     readonly platform: Platform;
     start(
@@ -156,6 +162,10 @@ export interface Adapter {
     stop(): Promise<void>;
     send(channel: ChannelRef, text: string, options?: SendOptions): Promise<{ messageId: string }>;
     sendImage?(channel: ChannelRef, image: OutgoingImage, options?: SendOptions): Promise<{ messageId: string }>;
+    /** The format her voice is recorded in for this platform. Set whenever `sendVoice` is. */
+    readonly voiceFormat?: VoiceFormat;
+    /** Posts one voice message, never a mention. A platform that can't point it at a message ignores `replyToMessageId`. */
+    sendVoice?(channel: ChannelRef, voice: OutgoingVoice, options?: SendOptions): Promise<{ messageId: string }>;
     sendTyping(channel: ChannelRef): Promise<void>;
     react?(channel: ChannelRef, messageId: string, emoji: string): Promise<void>;
     /** Takes back a message she sent. Throws if the platform refuses, such as once QQ's time to recall has passed. */

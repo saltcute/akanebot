@@ -9,6 +9,9 @@ const MOOD_KEY = "moodSet";
 const DAY_ROLLOVER_MS = 5 * 3_600_000;
 const IGNORE_MEMORY_MS = 30 * 60_000;
 
+/** What she's used today: battery, and how many searches, links and voice messages. */
+type Today = { date: string; used: number; searches?: number; links?: number; voices?: number };
+
 /** Energy for socializing, which drains through the day and refills after sleep. Persisted across restarts. */
 export class Vitals {
     #clock: Clock;
@@ -33,7 +36,7 @@ export class Vitals {
         this.#store.setMeta(BATTERY_KEY, JSON.stringify({ ...today, used: today.used + amount }));
     }
 
-    /** An operator's correction, from 0 to 1. Today's search and link counts stay as they are. */
+    /** An operator's correction, from 0 to 1. Today's counts of searches, links and voice messages stay as they are. */
     setBattery(level: number): void {
         const today = this.#today();
         this.#store.setMeta(BATTERY_KEY, JSON.stringify({ ...today, used: (1 - level) * this.#persona().socialBattery }));
@@ -62,6 +65,15 @@ export class Vitals {
 
     linksToday(): number {
         return this.#today().links ?? 0;
+    }
+
+    voicesToday(): number {
+        return this.#today().voices ?? 0;
+    }
+
+    noteVoice(): void {
+        const today = this.#today();
+        this.#store.setMeta(BATTERY_KEY, JSON.stringify({ ...today, voices: (today.voices ?? 0) + 1 }));
     }
 
     /** Who posted each link she opened today is only kept in memory, so it goes with a restart and never outlives the day. */
@@ -98,10 +110,10 @@ export class Vitals {
         return localTime(this.#clock.now(), this.#persona().timezone).date;
     }
 
-    #today(): { date: string; used: number; searches?: number; links?: number } {
+    #today(): Today {
         const date = localTime(this.#clock.now() - DAY_ROLLOVER_MS, this.#persona().timezone).date;
         const saved = this.#store.getMeta(BATTERY_KEY);
-        const parsed = saved ? (JSON.parse(saved) as { date: string; used: number; searches?: number; links?: number }) : undefined;
+        const parsed = saved ? (JSON.parse(saved) as Today) : undefined;
         return parsed?.date === date ? parsed : { date, used: 0 };
     }
 }

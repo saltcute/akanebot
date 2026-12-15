@@ -64,6 +64,18 @@ export const personaSettingsSchema = z.strictObject({
             maxKept: z.number().int().positive().default(200),
         })
         .prefault({}),
+    /**
+     * Voice messages: how likely a reply could go out as one on a whim and when she's asked for one, how many a day, and the
+     * most she says in one. Off unless the persona says otherwise, and only where config has a voice and the platform takes them.
+     */
+    voice: z
+        .strictObject({
+            whim: unit.default(0),
+            requestRate: unit.default(0),
+            dailyCap: z.number().int().min(0).default(0),
+            maxChars: z.number().int().positive().default(150),
+        })
+        .prefault({}),
     dailyLife: z.array(z.string().min(1)).default([]),
     maxCodeLines: z.number().int().positive(),
 });

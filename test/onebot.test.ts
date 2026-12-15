@@ -495,6 +495,18 @@ describe("OneBotAdapter", () => {
         expect(await sending).toEqual({ messageId: "322" });
     });
 
+    it("sends a voice message on its own, since QQ won't quote with one", async () => {
+        const { adapter, socket } = await connected();
+        expect(adapter.voiceFormat).toBe("mp3");
+        const sending = adapter.sendVoice({ platform: "qq", channelId: "181" }, { bytes: Uint8Array.of(1, 2, 3), mime: "audio/mpeg" });
+        expect(socket.sent.at(-1)).toMatchObject({
+            action: "send_group_msg",
+            params: { group_id: 181, message: [{ type: "record", data: { file: "base64://AQID" } }] },
+        });
+        socket.reply({ message_id: 323 });
+        expect(await sending).toEqual({ messageId: "323" });
+    });
+
     const sendText = async (body: string, options: SendOptions) => {
         const { adapter, socket } = await connected();
         const sending = adapter.send({ platform: "qq", channelId: "181" }, body, options);

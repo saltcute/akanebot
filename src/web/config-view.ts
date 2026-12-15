@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { type AppConfig, loadConfig } from "../config.ts";
 import { describeLlmConfig } from "../llm/registry.ts";
+import { describeSpeechConfig } from "../llm/speech.ts";
 
 type DiskStatus = { state: "matches" } | { state: "differs"; sections: string[] } | { state: "unreadable" };
 
@@ -26,6 +27,7 @@ function describeConfig(config: AppConfig) {
         embedder: config.embedder,
         search: config.search,
         links: config.links,
+        speech: describeSpeechConfig(config.speech),
         timing: config.timing,
         pacing: config.pacing,
         pictures: config.pictures,

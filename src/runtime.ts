@@ -60,6 +60,7 @@ import { type LinkOpener, openChance, pickLink } from "./links/open.ts";
 import type { Embedder } from "./llm/embedder.ts";
 import type { LlmRegistry } from "./llm/registry.ts";
 import { NoSearch, type SearchBackend } from "./llm/search.ts";
+import type { SpeechBackend, SpeechResult } from "./llm/speech.ts";
 import type { LoggedMessage, LogQuery, MemoryStats, MemoryStore, ReplyCaptureDraft, SavedImageQuery, SavedImageView } from "./memory/store.ts";
 import { type MemorySettings, MemorySystem } from "./memory/system.ts";
 import {
@@ -96,6 +97,7 @@ import {
     renderLookup,
     renderOwnImage,
     renderOwnReaction,
+    renderOwnVoice,
     renderPeople,
     renderReplyInstructions,
     renderReplyState,
@@ -107,6 +109,7 @@ import {
 } from "./reply/prompt.ts";
 import { type ContextGroup, copiesExcerpt, RecentConversations } from "./reply/recent-context.ts";
 import { type Pacing, readingDelay, thinkingDelay, typingDelay, typingTime } from "./reply/timing.ts";
+import { forVoice, spokenLength, type VoiceDeclined, type VoiceOffer, voiceChance, voiceNote, voiceRequestNote, withoutCues } from "./reply/voice.ts";
 import { changeBranch, checkoutState, commitToBranch, fastForward, stackChange } from "./skills/apply.ts";
 import { type ActiveSkill, type Catalog, evaluate, type ProviderAction, type SkillAction } from "./skills/catalog.ts";
 import type { Verification } from "./skills/change.ts";
@@ -175,6 +178,8 @@ export type RuntimeOptions = {
     fetchImage?: ImageFetcher;
     /** Without it she never opens links, whatever the persona says. */
     links?: LinkOpener;
+    /** Records her voice messages. Without it she only ever types, whatever the persona says. */
+    speech?: SpeechBackend | undefined;
     /** Keeps each reply request and answer in the memory database, for trying other models on later. */
     captureReplies?: boolean;
 };
@@ -430,6 +435,7 @@ export class Runtime {
     #searchRng: Rng;
     #imageRng: Rng;
     #linkRng: Rng;
+    #voiceRng: Rng;
     #consideredLinks = new Map<string, number>();
     #fetchedImages = new WeakMap<ChatImage, Promise<FetchedImage>>();
     #lastImageSentAt = new Map<string, number>();
@@ -488,6 +494,7 @@ export class Runtime {
         this.#searchRng = options.rng.fork("search");
         this.#imageRng = options.rng.fork("images");
         this.#linkRng = options.rng.fork("links");
+        this.#voiceRng = options.rng.fork("voice");
         this.vitals = new Vitals({ clock: options.clock, persona: () => this.#persona, store: options.memoryStore });
         if (options.routine) {
             this.#routine = new Routine({
@@ -1827,6 +1834,11 @@ export class Runtime {
         const requested = features.asksForPicture && decision.addressed;
         const offerState = { requested, mood: day.mood, affinity: speakContext.affinity, battery };
         const { offered, declined } = technical || source ? NO_OFFER : await this.#offerImages(channel, newMessages, now, offerState);
+        const voice =
+            source || lesson
+                ? undefined
+                : this.#offerVoice(channel, { ...offerState, requested: features.asksForVoice && decision.addressed }, technical);
+        const speech = this.#options.speech;
         // Give her the platform's evidence, never the gate's guess about who is talking to her.
         const notifications = newMessages
             .filter((message) => !message.forced && (message.mentionsSelf || message.repliesToSelf))
@@ -1912,6 +1924,8 @@ export class Runtime {
                   ]
                 : []),
             ...(requested && !technical && !going ? [pictureRequestNote(declined)] : []),
+            ...(voice?.kind === "offered" && speech ? [voiceNote(voice.requested, persona.voice.maxChars, speech.cues.guidance)] : []),
+            ...(voice?.kind === "declined" ? [voiceRequestNote(voice.reason)] : []),
             ...(forced ? [forcedNote(persona)] : []),
             ...(explicit ? [EXPLICIT_NOTE] : []),
             ...(going?.program
@@ -2050,7 +2064,10 @@ export class Runtime {
         }
 
         // Choosing silence leaves a saved picture unsent too. A selected skill picture goes out even if she says nothing.
-        const bursts = shouldReply ? toBursts(result.data.messages, lowBattery ? 1 : undefined) : [];
+        const written = shouldReply ? toBursts(result.data.messages, lowBattery ? 1 : undefined) : [];
+        // She talks only when code offered it and she chose to. Whatever she wrote for her voice is otherwise typed, without its cues.
+        const spoken = voice?.kind === "offered" && speech && result.data.voice ? this.#spoken(key, idField, written, speech) : undefined;
+        const bursts = speech && (voice?.kind === "offered" || result.data.voice) ? withoutCues(written, speech.cues.strip) : written;
         const sent = shouldReply || going?.program ? going : undefined;
         const posting = sent?.program && sent.picture.post ? { ...sent.picture.post, description: sent.picture.description } : undefined;
         const picked = sent && !sent.program ? sent.image : undefined;
@@ -2082,7 +2099,12 @@ export class Runtime {
                     {
                         channel: channel.ref,
                         transcript: `${renderPeople(people)}${memories}${recent?.block ?? ""}${replyTranscript}`,
-                        draft: renderDraft(bursts, answered ? replyingTo : undefined, going?.description),
+                        draft: renderDraft(
+                            spoken === undefined ? bursts : [spoken],
+                            answered ? replyingTo : undefined,
+                            going?.description,
+                            spoken !== undefined,
+                        ),
                         context: { explicitAllowed: this.#everyoneAllowsExplicit(window) },
                     },
                     lease.signal,
@@ -2111,7 +2133,16 @@ export class Runtime {
         // The model says which message it answered. Without that, only someone who spoke to her is a safe guess.
         const answering = chosen ? answered : decision.addressed ? asker : undefined;
         lease.setState("sending");
-        for (const [index, { text, mention }] of resolveMentions(bursts, mentionablePeople(window)).entries()) {
+        // A voice message that couldn't be recorded is typed instead, the way anyone would.
+        let lines = bursts;
+        if (spoken !== undefined) {
+            const reply = { seenSeq, addressed: decision.addressed, lease, skipShare: forced !== undefined, lostContext, window, typed, chosen };
+            const said = await this.#sendVoice(channel, spoken, idField, { ...reply, ...(answering ? { answering } : {}) });
+            if (said === "stopped") return;
+            if (said === "said") lines = [];
+        }
+        const wordsOut = spoken !== undefined || lines.length > 0;
+        for (const [index, { text, mention }] of resolveMentions(lines, mentionablePeople(window)).entries()) {
             if (pacing) {
                 const delay = typingDelay(pacing, text, this.#pacingRng, index === 0, typed);
                 typed = Math.max(0, typed - typingTime(pacing, text));
@@ -2151,13 +2182,13 @@ export class Runtime {
             this.memory.recordOwn(own);
         }
         if (picked) {
-            const skipShare = forced !== undefined || bursts.length > 0;
-            const quoted = bursts.length === 0 ? answering : undefined;
+            const skipShare = forced !== undefined || wordsOut;
+            const quoted = wordsOut ? undefined : answering;
             await this.#sendSavedImage(channel, picked, seenSeq, decision.addressed, lease, skipShare, lostContext, quoted, chosen);
         }
         if (posting) {
-            const skipShare = forced !== undefined || bursts.length > 0;
-            const quoted = bursts.length === 0 ? answering : undefined;
+            const skipShare = forced !== undefined || wordsOut;
+            const quoted = wordsOut ? undefined : answering;
             const sent = await this.#sendPicture(
                 channel,
                 posting,
@@ -2313,6 +2344,122 @@ export class Runtime {
         const detail = { ids: offered.map(({ id }) => id).join(","), requested: state.requested, chance };
         trace.record("image.offered", { channel: key, detail });
         return { offered };
+    }
+
+    /**
+     * Rolled before she writes, so the reply model only hears she could talk when code agrees. Undefined when she types and
+     * nobody asked her not to. A technical answer is only ever spoken when someone asks to hear it.
+     */
+    #offerVoice(channel: Channel, state: OfferState, technical: boolean): VoiceOffer | undefined {
+        const { trace, speech } = this.#options;
+        const key = channelKey(channel.ref);
+        const settings = this.#persona.voice;
+        const decline = (reason: VoiceDeclined, chance?: number): VoiceOffer | undefined => {
+            if (!state.requested) return undefined;
+            const rolled = chance === undefined ? {} : { chance };
+            trace.record("voice.declined", { channel: key, detail: { reason, ...rolled } });
+            return { kind: "declined", reason, ...rolled };
+        };
+        const able = !!speech && !!channel.adapter.sendVoice && !!channel.adapter.voiceFormat;
+        if (!able || this.vitals.voicesToday() >= settings.dailyCap) return decline("unable");
+        if (technical && !state.requested) return undefined;
+        const chance = voiceChance(settings, state);
+        if (!this.#voiceRng.chance(chance)) return decline("unwilling", chance);
+        trace.record("voice.offered", { channel: key, detail: { requested: state.requested, chance } });
+        return { kind: "offered", requested: state.requested, chance };
+    }
+
+    /** Her lines as one voice message, or undefined when they're typed after all: code doesn't work out loud, and her limit holds. */
+    #spoken(key: string, idField: { messageId?: string }, written: readonly string[], speech: SpeechBackend): string | undefined {
+        const text = forVoice(written);
+        const length = spokenLength(text, speech.cues.strip);
+        const code = written.some((line) => line.startsWith("```"));
+        const reason = code ? "code" : length === 0 ? "no_words" : length > this.#persona.voice.maxChars ? "too_long" : undefined;
+        if (reason === undefined) return text;
+        this.#options.trace.record("voice.typed", { channel: key, ...idField, detail: { reason, length } });
+        return undefined;
+    }
+
+    /**
+     * Records what she says and posts it as one voice message, recording while she'd be talking. Nothing is recorded for a
+     * channel in shadow mode. "unrecorded" means nothing went out, so she can type it instead.
+     */
+    async #sendVoice(
+        channel: Channel,
+        spoken: string,
+        idField: { messageId?: string },
+        reply: {
+            seenSeq: number;
+            addressed: boolean;
+            lease: Lease;
+            skipShare: boolean;
+            lostContext: () => boolean;
+            window: readonly ChatMessage[];
+            typed: number;
+            answering?: ChatMessage;
+            chosen: boolean;
+        },
+    ): Promise<"said" | "unrecorded" | "stopped"> {
+        const { clock, pacing, trace, speech } = this.#options;
+        const { seenSeq, addressed, lease, skipShare, lostContext, window, typed, answering, chosen } = reply;
+        const format = channel.adapter.voiceFormat;
+        if (!speech || !format) return "unrecorded";
+        const key = channelKey(channel.ref);
+        const { perception } = channel;
+        const words = speech.cues.strip(spoken);
+        const recording = this.#shadowChannels.has(key)
+            ? undefined
+            : speech
+                  .synthesize({ text: spoken, format, signal: lease.signal })
+                  .catch((error): SpeechResult => ({ kind: "error", retryable: false, detail: String(error) }));
+        if (pacing && !(await this.#type(channel, typingDelay(pacing, words, this.#pacingRng, true, typed), lease.signal))) return "stopped";
+        const recorded = await recording;
+        if (lease.signal.aborted) return "stopped";
+        if (recorded && recorded.kind !== "ok") {
+            trace.record("voice.failed", {
+                channel: key,
+                ...idField,
+                detail: { result: recorded.kind, ...(recorded.detail ? { error: recorded.detail } : {}) },
+            });
+            this.#alert("voice_failed", { channel: key, ...idField, ...(recorded.detail ? { error: recorded.detail } : {}) });
+            return "unrecorded";
+        }
+        if (lostContext()) return "stopped";
+        const overtakenBy = perception.newSince(seenSeq);
+        if (overtakenBy.length >= ABANDON_AFTER_NEW_MESSAGES && !addressed) {
+            perception.settle(seenSeq);
+            trace.record("reply.abandoned", { channel: key, ...idField, detail: { overtakenBy: overtakenBy.length } });
+            return "stopped";
+        }
+        const quote = answering && interruptedSince(answering, [...window, ...overtakenBy], chosen) ? answering : undefined;
+        const audio = async () => {
+            if (recorded?.kind !== "ok") throw new Error("nothing was recorded");
+            return { bytes: recorded.audio, mime: recorded.mime };
+        };
+        const options = { signal: lease.signal, skipShare, ...(quote ? { replyToMessageId: quote.messageId } : {}) };
+        const outcome = await this.guard.sendVoice(channel.adapter, channel.ref, words, audio, options);
+        if (outcome.kind === "blocked" && outcome.reason === "shadow") {
+            perception.settle(seenSeq);
+            this.vitals.spend(1);
+            this.vitals.noteVoice();
+            return "said";
+        }
+        if (outcome.kind !== "sent") return "stopped";
+        perception.settle(seenSeq);
+        this.vitals.spend(1);
+        this.vitals.noteVoice();
+        // Written into its own view of the chat as the words she said, so it remembers saying them.
+        const own = ownMessage(
+            channel.ref,
+            outcome.messageId,
+            renderOwnVoice(words),
+            clock.now(),
+            this.#persona.name,
+            quote ? quoteOf(quote) : undefined,
+        );
+        perception.recordOwn(own);
+        this.memory.recordOwn(own);
+        return "said";
     }
 
     /** `answering` is the message a picture sent on its own answers, so it can be quoted like words would be. */
