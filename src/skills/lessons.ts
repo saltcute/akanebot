@@ -8,7 +8,7 @@ import type { LlmRegistry } from "../llm/registry.ts";
 import { isAddressed } from "../perception/channel.ts";
 import type { Persona } from "../persona/schema.ts";
 import { Conversations } from "./conversations.ts";
-import { acceptsInput, type SkillTask, skillInput, taskSchema, topicSchema } from "./research.ts";
+import { acceptsInput, adultInput, type SkillTask, skillInput, taskSchema, topicSchema } from "./research.ts";
 import type { SourceLearning } from "./scene.ts";
 import {
     activePhase,
@@ -358,9 +358,10 @@ export class Lessons {
             const mentionsMember = (text: string) => context.names.some((n) => n.length > 1 && text.toLowerCase().includes(n.toLowerCase()));
             if (guidance && !guidanceSchema.safeParse(guidance).success) return skip("invalid_guidance");
             if (request === "use") {
-                // The model names the skill and its input. Code checks both, and that the input says nothing about anyone here.
+                // The model names the skill and its input. Code checks both, and that the input says nothing about anyone here. Only
+                // the gate's input can keep a skill's adult flag.
                 const chosen = skills.find((skill) => skill.name.toLowerCase() === data.useSkill?.trim().toLowerCase());
-                const value = data.skillInput?.trim() ?? "";
+                const value = chosen ? adultInput(chosen, data.skillInput ?? "", false) : "";
                 if (
                     !chosen ||
                     !acceptsInput(chosen, value) ||
