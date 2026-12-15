@@ -152,6 +152,8 @@ export type RuntimeOptions = {
     clock: Clock;
     rng: Rng;
     trace: DecisionTrace;
+    /** Shadow sends kept on disk, for the operator scrolling back past what the trace in memory holds. */
+    shadowArchive?: { between(from: number, to: number): readonly TraceEvent[] };
     llm: LlmRegistry;
     cost: CostMeter;
     persona: Persona;
@@ -264,7 +266,14 @@ export type ConversationDetail = ConversationSummary & {
     messages: ConversationMessage[];
     /** Where the unread messages begin, or undefined if there are none. */
     firstNewIndex: number | undefined;
+    /** From the log, before what she can see now, when the operator asked to look further back. She sees none of it. */
+    earlier: ConversationMessage[];
+    /** Whether the log holds anything older than `earlier`. */
+    moreEarlier: boolean;
 };
+
+/** How far back the operator has scrolled: everything logged from `since` on, and `earlier` more lines before that. */
+export type EarlierQuery = { since?: number | undefined; earlier?: number | undefined };
 
 /** One person as the operator sees them, across all their accounts. */
 export type PersonSummary = {
@@ -806,7 +815,7 @@ export class Runtime {
             .sort((a, b) => (b.lastMessage?.sentAt ?? 0) - (a.lastMessage?.sentAt ?? 0));
     }
 
-    conversation(key: string): ConversationDetail | undefined {
+    conversation(key: string, query: EarlierQuery = {}): ConversationDetail | undefined {
         if (!this.hasConversation(key)) return undefined;
         const window = this.#visibleMessages(key);
         const messages = withShadowSends(
@@ -818,6 +827,47 @@ export class Runtime {
             ...this.#summarize(key, window),
             messages,
             firstNewIndex: firstNew === undefined ? undefined : messages.findIndex((message) => message.messageId === window[firstNew]?.messageId),
+            ...this.#earlier(key, window, query),
+        };
+    }
+
+    /** The log before her window, with what shadow mode held back in that time. Nothing here reaches the agent. */
+    #earlier(key: string, window: readonly ChatMessage[], query: EarlierQuery): { earlier: ConversationMessage[]; moreEarlier: boolean } {
+        const first = window[0];
+        const extra = query.earlier ?? 0;
+        if (query.since === undefined && extra === 0) {
+            const { more } = this.memory.store.logBefore(key, { before: first, since: undefined, extra: 0 });
+            return { earlier: [], moreEarlier: more };
+        }
+        const inWindow = new Set(window.map((message) => message.messageId));
+        const { messages: logged, more } = this.memory.store.logBefore(key, { before: first, since: query.since, extra });
+        const lines = logged.filter((message) => !inWindow.has(message.messageId));
+        const to = first?.sentAt ?? Number.POSITIVE_INFINITY;
+        const from = more ? Math.min(lines[0]?.sentAt ?? to, query.since ?? to) : Number.NEGATIVE_INFINITY;
+        const archived =
+            this.#options.shadowArchive?.between(from, to) ?? this.#options.trace.ofKind("send.shadow").filter((e) => e.at >= from && e.at < to);
+        const separator = key.indexOf(":");
+        const ref: ChannelRef = { platform: key.slice(0, separator) as Platform, channelId: key.slice(separator + 1) };
+        const held = archived.flatMap((event, index) => {
+            if (event.channel !== key) return [];
+            const target = lines.find((message) => message.messageId === event.detail?.replyToMessageId);
+            const own = ownMessage(
+                ref,
+                `shadow-earlier:${event.at}:${index}`,
+                String(event.detail?.text ?? ""),
+                event.at,
+                this.#persona.name,
+                target && quoteOf(target),
+            );
+            const spoken = event.detail?.spoken;
+            return [{ ...this.#view({ ...own, ...(typeof spoken === "string" ? { spoken } : {}) }), isShadow: true }];
+        });
+        return {
+            earlier: withShadowSends(
+                lines.map((message) => this.#view(message)),
+                held,
+            ),
+            moreEarlier: more,
         };
     }
 

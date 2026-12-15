@@ -27,6 +27,9 @@ import {
 } from "./ui.tsx";
 
 const STICK_TO_BOTTOM_PX = 40;
+/** How close to the top scrolling has to come before earlier lines are fetched. */
+const LOAD_EARLIER_PX = 200;
+const EARLIER_PAGE = 50;
 const MUTE_CHOICES: Option[] = [
     ["15", "15 minutes"],
     ["60", "1 hour"],
@@ -53,13 +56,21 @@ function useConversations() {
     const [state, setState] = useState<Conversations>({ conversations: undefined, selected: undefined, conversation: undefined });
     const selected = useRef<string | undefined>(undefined);
     const latest = useRef("");
+    /** How far back the operator has scrolled, kept as a time so the lines shown don't shift while her window moves on. */
+    const since = useRef<number | undefined>(undefined);
 
-    const load = async () => {
+    const load = async (earlier = 0) => {
         const { conversations } = await api<{ conversations: ConversationSummary[] }>("/conversations");
         selected.current ??= conversations[0]?.key;
         const key = selected.current;
-        const conversation = key ? await api<ConversationDetail>(`/conversations/${encodeURIComponent(key)}`) : undefined;
+        const params = new URLSearchParams();
+        if (since.current !== undefined) params.set("since", String(since.current));
+        if (earlier > 0) params.set("earlier", String(earlier));
+        const query = params.size > 0 ? `?${params}` : "";
+        const conversation = key ? await api<ConversationDetail>(`/conversations/${encodeURIComponent(key)}${query}`) : undefined;
         if (key !== selected.current) return;
+        const oldest = conversation?.earlier[0]?.sentAt;
+        if (oldest !== undefined && (since.current === undefined || oldest < since.current)) since.current = oldest;
         const next = { conversations, selected: key, conversation };
         const serialized = JSON.stringify(next);
         if (serialized === latest.current) return;
@@ -74,10 +85,12 @@ function useConversations() {
 
     return {
         ...state,
-        load: () => act(load),
+        load: () => act(() => load()),
+        loadEarlier: () => act(() => load(EARLIER_PAGE)),
         select(key: string) {
+            if (key !== selected.current) since.current = undefined;
             selected.current = key;
-            act(load);
+            act(() => load());
         },
     };
 }
@@ -161,9 +174,18 @@ function bubbleClass(message: ConversationMessage): string {
     return classes.join(" ");
 }
 
-function Message({ message, onRecall }: { message: ConversationMessage; onRecall: (message: ConversationMessage) => void }) {
+function Message({
+    message,
+    onRecall,
+    earlier = false,
+}: {
+    message: ConversationMessage;
+    onRecall: (message: ConversationMessage) => void;
+    /** From the log before her window, so she can't see it and it can't be recalled from here. */
+    earlier?: boolean;
+}) {
     return (
-        <article class={`chat ${message.isSelf ? "chat-end" : "chat-start"}`}>
+        <article class={`chat ${message.isSelf ? "chat-end" : "chat-start"} ${earlier ? "opacity-60" : ""}`}>
             <div class="chat-header flex-wrap items-baseline gap-x-2">
                 {message.isSelf || message.isEvent ? (
                     <b>{message.senderName}</b>
@@ -175,7 +197,7 @@ function Message({ message, onRecall }: { message: ConversationMessage; onRecall
                 </span>
                 {message.isShadow ? <Pill tone="warn">Shadow, not sent</Pill> : undefined}
                 {message.isShadow ? undefined : <SmallButton onClick={() => showDecisions(message.messageId)}>Why?</SmallButton>}
-                {message.isSelf && !message.isShadow && !message.isEvent ? (
+                {message.isSelf && !message.isShadow && !message.isEvent && !earlier ? (
                     <SmallButton title="Take it back in the chat, and out of what she can see" onClick={() => onRecall(message)}>
                         Recall
                     </SmallButton>
@@ -197,35 +219,85 @@ function Message({ message, onRecall }: { message: ConversationMessage; onRecall
     );
 }
 
-/** Follows new messages while scrolled to the bottom, and stays put while the operator reads further up. Keyed by conversation, so it starts at the bottom. */
-function Transcript({ conversation, onRecall }: { conversation: ConversationDetail; onRecall: (message: ConversationMessage) => void }) {
+/**
+ * Follows new messages while scrolled to the bottom, and stays put while the operator reads further up. Scrolling near the
+ * top fetches earlier lines from the log, keeping the view where it was. Keyed by conversation, so it starts at the bottom.
+ */
+function Transcript({
+    conversation,
+    onRecall,
+    onEarlier,
+}: {
+    conversation: ConversationDetail;
+    onRecall: (message: ConversationMessage) => void;
+    onEarlier: () => Promise<unknown>;
+}) {
     const log = useRef<HTMLDivElement>(null);
     const stuck = useRef(true);
+    const loading = useRef(false);
+    /** Where the view was before earlier lines went in above it. */
+    const anchor = useRef<{ height: number; top: number; count: number } | undefined>(undefined);
     useLayoutEffect(() => {
-        if (log.current && stuck.current) log.current.scrollTop = log.current.scrollHeight;
+        const element = log.current;
+        if (!element) return;
+        const held = anchor.current;
+        if (held && conversation.earlier.length !== held.count) {
+            element.scrollTop = held.top + (element.scrollHeight - held.height);
+            anchor.current = undefined;
+        } else if (stuck.current) element.scrollTop = element.scrollHeight;
     });
+    const loadEarlier = () => {
+        const element = log.current;
+        if (!element || loading.current || !conversation.moreEarlier) return;
+        loading.current = true;
+        anchor.current = { height: element.scrollHeight, top: element.scrollTop, count: conversation.earlier.length };
+        onEarlier().finally(() => {
+            loading.current = false;
+        });
+    };
     const onScroll = () => {
         const element = log.current;
-        if (element) stuck.current = element.scrollHeight - element.scrollTop - element.clientHeight < STICK_TO_BOTTOM_PX;
+        if (!element) return;
+        stuck.current = element.scrollHeight - element.scrollTop - element.clientHeight < STICK_TO_BOTTOM_PX;
+        if (element.scrollTop < LOAD_EARLIER_PX) loadEarlier();
     };
+    const hasEarlier = conversation.earlier.length > 0 || conversation.moreEarlier;
+    if (conversation.messages.length === 0 && !hasEarlier)
+        return (
+            <div class="scroll" ref={log}>
+                <div class="empty">Nothing here yet.</div>
+            </div>
+        );
     return (
         <div class="scroll" ref={log} onScroll={onScroll}>
-            {conversation.messages.length === 0 ? (
-                <div class="empty">Nothing here yet.</div>
-            ) : (
-                <div class="flex flex-col p-4">
-                    {conversation.messages.flatMap((message, index) => [
-                        ...(index === conversation.firstNewIndex
-                            ? [
-                                  <div class="divider divider-primary my-1 text-xs font-semibold text-primary" key="unread">
-                                      Unread
-                                  </div>,
-                              ]
-                            : []),
-                        <Message key={message.messageId} message={message} onRecall={onRecall} />,
-                    ])}
-                </div>
-            )}
+            <div class="flex flex-col p-4">
+                {conversation.moreEarlier ? (
+                    <div class="flex justify-center pb-2">
+                        <SmallButton onClick={loadEarlier}>Load earlier</SmallButton>
+                    </div>
+                ) : hasEarlier ? (
+                    <div class="pb-2 text-center text-xs text-base-content/60">Start of the log</div>
+                ) : undefined}
+                {conversation.earlier.map((message) => (
+                    <Message key={message.messageId} message={message} onRecall={onRecall} earlier />
+                ))}
+                {hasEarlier ? (
+                    <div class="divider my-1 text-xs text-base-content/60" title="Everything above is only in the log. She can't see it.">
+                        Her context starts here
+                    </div>
+                ) : undefined}
+                {conversation.messages.length === 0 ? <div class="empty">She can't see anything here right now.</div> : undefined}
+                {conversation.messages.flatMap((message, index) => [
+                    ...(index === conversation.firstNewIndex
+                        ? [
+                              <div class="divider divider-primary my-1 text-xs font-semibold text-primary" key="unread">
+                                  Unread
+                              </div>,
+                          ]
+                        : []),
+                    <Message key={message.messageId} message={message} onRecall={onRecall} />,
+                ])}
+            </div>
         </div>
     );
 }
@@ -338,7 +410,7 @@ function ConversationPane({ state, detail }: { state: ConversationsState; detail
                     <Actions {...actions} />
                 </Menu>
             </div>
-            <Transcript key={conversation.key} conversation={conversation} onRecall={recall} />
+            <Transcript key={conversation.key} conversation={conversation} onRecall={recall} onEarlier={state.loadEarlier} />
         </>
     );
 }

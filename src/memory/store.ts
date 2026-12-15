@@ -204,6 +204,9 @@ const MEMORY_STATE_CLAUSES: Record<MemoryState, string> = {
     archived: "status = 'archived' AND supersededBy IS NULL",
     replaced: "supersededBy IS NOT NULL",
 };
+/** However far back the operator scrolls, one answer holds at most this many earlier lines. */
+const MAX_EARLIER_LINES = 5000;
+
 const MEMORY_VIEW_COLUMNS =
     "id, scope, reach, kind, subject, attributedTo, gist, detail, importance, salience, confidence, strength, createdAt, lastRecalledAt, recallCount, status, supersededBy, embedding IS NOT NULL AS indexed";
 
@@ -374,6 +377,40 @@ export class MemoryStore {
 
     markSegmented(channel: string, messageIds: readonly string[]): void {
         for (const id of messageIds) this.#run("UPDATE rawLog SET segmented = 1 WHERE channel = ? AND messageId = ?", channel, id);
+    }
+
+    /**
+     * For the operator, scrolling back past what she can see: logged lines before `before` (the first line of her window,
+     * or all of them when it's empty), oldest first. Everything from `since` on, plus `extra` more before that. `more` says
+     * whether anything older is left. Operator tooling only: this never reaches the agent.
+     */
+    logBefore(
+        channel: string,
+        query: { before: { messageId: string; sentAt: number } | undefined; since: number | undefined; extra: number },
+    ): { messages: ChatMessage[]; more: boolean } {
+        const beforeClause = query.before
+            ? "AND (sentAt < ? OR (sentAt = ? AND rowid < COALESCE((SELECT rowid FROM rawLog WHERE channel = ? AND messageId = ?), -1)))"
+            : "";
+        const beforeParameters: SQLInputValue[] = query.before ? [query.before.sentAt, query.before.sentAt, channel, query.before.messageId] : [];
+        const kept =
+            query.since === undefined
+                ? []
+                : this.#all<LoggedRow>(
+                      `SELECT * FROM rawLog WHERE channel = ? ${beforeClause} AND sentAt >= ? ORDER BY sentAt DESC, rowid DESC LIMIT ?`,
+                      channel,
+                      ...beforeParameters,
+                      query.since,
+                      MAX_EARLIER_LINES,
+                  );
+        const older = this.#all<LoggedRow>(
+            `SELECT * FROM rawLog WHERE channel = ? ${beforeClause} ${query.since === undefined ? "" : "AND sentAt < ?"} ORDER BY sentAt DESC, rowid DESC LIMIT ?`,
+            channel,
+            ...beforeParameters,
+            ...(query.since === undefined ? [] : [query.since]),
+            query.extra + 1,
+        );
+        const more = older.length > query.extra;
+        return { messages: [...kept, ...older.slice(0, query.extra)].reverse().map(toChatMessage), more };
     }
 
     /** One page of the raw log, newest first. Operator tooling only: this never reaches the agent. */

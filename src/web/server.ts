@@ -104,6 +104,12 @@ const historyQuerySchema = z.object({
     offset: z.coerce.number().int().min(0).default(0),
 });
 
+/** How far back the operator has scrolled in a conversation. */
+const conversationQuerySchema = z.object({
+    since: z.coerce.number().int().optional(),
+    earlier: z.coerce.number().int().min(0).max(MAX_PAGE_SIZE).optional(),
+});
+
 const imageQuerySchema = z.object({
     scope: z.string().min(1).optional(),
     user: z.string().min(1).optional(),
@@ -427,7 +433,11 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
         },
 
         { method: "GET", path: /^\/api\/conversations$/, handle: () => ({ conversations: runtime.conversations() }) },
-        { method: "GET", path: /^\/api\/conversations\/([^/]+)$/, handle: (request) => runtime.conversation(conversationKey(request)) },
+        {
+            method: "GET",
+            path: /^\/api\/conversations\/([^/]+)$/,
+            handle: (request) => runtime.conversation(conversationKey(request), conversationQuerySchema.parse(Object.fromEntries(request.query))),
+        },
         {
             method: "POST",
             path: /^\/api\/conversations\/([^/]+)\/mute$/,

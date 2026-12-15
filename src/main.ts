@@ -11,7 +11,7 @@ import { SystemClock } from "./lib/clock.ts";
 import { CostMeter } from "./lib/cost.ts";
 import { Rng } from "./lib/rng.ts";
 import { DecisionTrace } from "./lib/trace.ts";
-import { appendTraceEvent, deleteTracesBefore } from "./lib/trace-file.ts";
+import { appendTraceEvent, deleteTracesBefore, TraceArchive } from "./lib/trace-file.ts";
 import { createLinkOpener } from "./links/config.ts";
 import { createEmbedder } from "./llm/embedder.ts";
 import { BACKEND_FACTORIES, createSearchBackend, missingKeys, toolsNeedAnthropicKey, unsupportedOptions } from "./llm/factories.ts";
@@ -160,6 +160,7 @@ const runtime = new Runtime({
     clock,
     rng: new Rng(clock.now()),
     trace,
+    shadowArchive: new TraceArchive(TRACE_DIRECTORY, "send.shadow"),
     llm,
     cost,
     persona,

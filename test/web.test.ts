@@ -520,6 +520,25 @@ describe("web console conversations", () => {
         expect(adapter.unsent).toEqual([]);
     });
 
+    it("scrolls back through the log before her context, keeping what was loaded as the window moves on", async () => {
+        const { adapter, store, json } = await setup();
+        const first = adapter.say("alice", "long ago");
+        const second = adapter.say("bob", "a bit later");
+        store.markAttended(CHANNEL, [first, second]);
+        await json(`/api/conversations/${CHANNEL_PATH}/clear`, { method: "POST" });
+        adapter.say("alice", "now");
+        const closed = await json(`/api/conversations/${CHANNEL_PATH}`);
+        expect(closed).toMatchObject({ earlier: [], moreEarlier: true });
+        const page = await json(`/api/conversations/${CHANNEL_PATH}?earlier=1`);
+        expect(page.earlier.map((message: { text: string }) => message.text)).toEqual(["a bit later"]);
+        expect(page.moreEarlier).toBe(true);
+        const since = page.earlier[0].sentAt;
+        const all = await json(`/api/conversations/${CHANNEL_PATH}?since=${since}&earlier=50`);
+        expect(all.earlier.map((message: { text: string }) => message.text)).toEqual(["long ago", "a bit later"]);
+        expect(all.moreEarlier).toBe(false);
+        expect(all.messages.map((message: { text: string }) => message.text)).toEqual(["now"]);
+    });
+
     it("keeps the message and says why when the platform won't take it back", async () => {
         const { adapter, store, runtime, call, errors } = await setup();
         logOwn(store, "own1", "too late now");

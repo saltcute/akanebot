@@ -1,7 +1,11 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ManualClock, sleep } from "../src/lib/clock.ts";
 import { Rng } from "../src/lib/rng.ts";
 import { DecisionTrace } from "../src/lib/trace.ts";
+import { appendTraceEvent, TraceArchive } from "../src/lib/trace-file.ts";
 
 describe("ManualClock", () => {
     it("fires timers in due order and only when advanced", async () => {
@@ -109,5 +113,21 @@ describe("DecisionTrace", () => {
         trace.record("b");
         trace.record("c");
         expect(trace.all().map((event) => event.kind)).toEqual(["b", "c"]);
+    });
+});
+
+describe("TraceArchive", () => {
+    it("reads one kind of event in a time range, picking up lines appended since the last read", () => {
+        const directory = mkdtempSync(join(tmpdir(), "akanebot-trace-"));
+        const day = Date.parse("2026-12-14");
+        appendTraceEvent(directory, { at: day + 1000, kind: "send.shadow", channel: "qq:1", detail: { text: "first" } });
+        appendTraceEvent(directory, { at: day + 2000, kind: "gate.decided", channel: "qq:1" });
+        const archive = new TraceArchive(directory, "send.shadow");
+        expect(archive.between(day, day + 86_400_000).map((event) => event.detail?.text)).toEqual(["first"]);
+        appendTraceEvent(directory, { at: day + 3000, kind: "send.shadow", channel: "qq:1", detail: { text: "second" } });
+        appendTraceEvent(directory, { at: day + 86_400_000 + 5, kind: "send.shadow", channel: "qq:1", detail: { text: "next day" } });
+        expect(archive.between(day + 1500, day + 86_400_000).map((event) => event.detail?.text)).toEqual(["second"]);
+        expect(archive.between(Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY)).toHaveLength(3);
+        rmSync(directory, { recursive: true });
     });
 });
