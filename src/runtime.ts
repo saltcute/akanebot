@@ -2694,6 +2694,7 @@ export class Runtime {
         const { search, links, learning } = this.#options;
         const reading = linkAbility(links);
         return [
+            "Sending a voice message in the current chat when asked is built in. It depends on speech settings and platform support.",
             ...(search && !(search instanceof NoSearch) ? ["Searching the web for a short summary of a topic."] : []),
             ...(reading ? [reading] : []),
             ...(learning?.review?.run ? ["Posting a picture one of your learned programs brought back, when someone asks for one."] : []),

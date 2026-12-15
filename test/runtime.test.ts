@@ -709,6 +709,23 @@ describe("Runtime", () => {
             };
             return { links: new LinkOpener({ clock: new ManualClock(), sites: { fetcher, options: {} } }), asked };
         }
+        it("lists voice replies as built in when reading an operator's request and sends one in the same chat", async () => {
+            const { adapter, settle, intentModel, catalog, calls } = await skilled({
+                gate: { addressedToMe: "yes", asksForVoice: true },
+                intentRole: true,
+                speech: new FakeSpeech(),
+                persona: { voice: { whim: 0, requestRate: 1, dailyCap: 1, maxChars: 40 } },
+                reply: () => JSON.stringify({ shouldReply: true, voice: true, messages: ["好呀"] }),
+            });
+            adapter.say("admin", "@akane 发个语音听听");
+            await settle();
+            expect(intentModel.calls[0]?.volatile).toContain("Sending a voice message in the current chat");
+            expect(calls).toEqual([]);
+            expect(adapter.sentVoices.map((sent) => sent.channelId)).toEqual(["group"]);
+            expect(adapter.sent).toEqual([]);
+            catalog.close();
+        });
+
         it("reads an operator's link with a learned skill ahead of the built-in reader, and shows her what it brought back", async () => {
             const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
                 .png()
