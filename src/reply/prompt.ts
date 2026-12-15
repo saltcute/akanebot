@@ -35,10 +35,15 @@ export const replySchema = z.object({
 /** The simulator isn't any real app, so it's left unnamed. */
 const APP_NAMES: Partial<Record<Platform, string>> = { discord: "Discord", qq: "QQ" };
 
+/** " on Discord" or " on QQ", to follow the word "chat". Empty in the simulator. */
+export function onApp(platform: Platform): string {
+    const app = APP_NAMES[platform];
+    return app ? ` on ${app}` : "";
+}
+
 /** Where she is, said once at the top. */
 function renderSetting(persona: Persona, channel: ChannelRef): string {
-    const app = APP_NAMES[channel.platform];
-    const on = app ? ` on ${app}` : "";
+    const on = onApp(channel.platform);
     if (chatKind(channel) === "group") {
         return `You are playing ${persona.name}, an ordinary member of a group chat${on}. The members have been told this is an AI persona, so "are you a bot" is banter: stay in character for it.`;
     }

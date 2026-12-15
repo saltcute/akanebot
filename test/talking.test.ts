@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { ChannelRef, ChatMessage } from "../src/adapters/types.ts";
 import { appConfigSchema, resolveGroups } from "../src/config.ts";
 import { assessCompetence } from "../src/gate/competence.ts";
+import { renderGateInstructions } from "../src/gate/features.ts";
 import { allAimedElsewhere, decideToSpeak, findFollowUp, findNamer, NEUTRAL_CONTEXT, overruleMisaddress } from "../src/gate/policy.ts";
 import { ManualClock } from "../src/lib/clock.ts";
 import { CostMeter } from "../src/lib/cost.ts";
@@ -508,11 +509,18 @@ describe("renderReplyInstructions", () => {
         expect(dm.slice(dm.indexOf("How to behave:"))).toBe(group.slice(group.indexOf("How to behave:")));
     });
 
-    it("names the app she's on, and none in the simulator", () => {
+    it("names the app she's on, to the gate as well, and none in the simulator", () => {
         expect(renderReplyInstructions(PERSONA, { platform: "discord", channelId: "1" })).toContain("an ordinary member of a group chat on Discord.");
         expect(renderReplyInstructions(PERSONA, { platform: "qq", channelId: "1" })).toContain("an ordinary member of a group chat on QQ.");
         expect(renderReplyInstructions(PERSONA, { platform: "qq", channelId: "private:5" })).toContain("in a private chat on QQ with one person.");
         expect(renderReplyInstructions(PERSONA, GROUP)).toContain("an ordinary member of a group chat.");
+        expect(renderGateInstructions(PERSONA, { platform: "discord", channelId: "1" })).toContain(
+            "You observe a group chat on Discord on behalf of",
+        );
+        expect(renderGateInstructions(PERSONA, { platform: "qq", channelId: "private:5" })).toContain(
+            "You observe a private one-on-one chat on QQ between",
+        );
+        expect(renderGateInstructions(PERSONA, GROUP)).toContain("You observe a group chat on behalf of");
     });
 });
 
