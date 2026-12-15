@@ -2,7 +2,6 @@ import type {
     Adapter,
     ChannelRef,
     ChatImage,
-    ChatKind,
     ChatMessage,
     ForwardedLine,
     GroupEvent,
@@ -1863,7 +1862,6 @@ export class Runtime {
             now,
         });
         if (lease.signal.aborted) return;
-        const kind = chatKind(channel.ref);
         const replyTranscript = renderTranscript(window, persona, firstNewIndex, new Map(), replyNumbers);
         // The audit picks the picture, if any, before she writes, so she can write around it. She never picks from the lists herself.
         const candidates: Candidate[] = [
@@ -1874,7 +1872,15 @@ export class Runtime {
                 : []),
             ...offered.map((image) => ({ program: false as const, image, description: image.description, useFor: image.useFor })),
         ];
-        const going = await this.#pickPicture(key, messageId, kind, `${renderPeople(people)}${replyTranscript}`, candidates, requested, lease.signal);
+        const going = await this.#pickPicture(
+            key,
+            messageId,
+            channel.ref,
+            `${renderPeople(people)}${replyTranscript}`,
+            candidates,
+            requested,
+            lease.signal,
+        );
         if (lease.signal.aborted) return;
         const situation = [
             ...day.notes,
@@ -2066,7 +2072,7 @@ export class Runtime {
                     key,
                     messageId,
                     {
-                        kind,
+                        channel: channel.ref,
                         transcript: `${renderPeople(people)}${memories}${recent?.block ?? ""}${replyTranscript}`,
                         draft: renderDraft(bursts, answered ? replyingTo : undefined, going?.description),
                         context: { explicitAllowed: this.#everyoneAllowsExplicit(window) },
@@ -2167,7 +2173,7 @@ export class Runtime {
     async #pickPicture(
         key: string,
         messageId: string | undefined,
-        kind: ChatKind,
+        channel: ChannelRef,
         transcript: string,
         candidates: readonly Candidate[],
         requested: boolean,
@@ -2183,7 +2189,7 @@ export class Runtime {
             return picked;
         }
         const result = await llm.generate("audit", {
-            stable: renderPictureInstructions(this.#persona, kind),
+            stable: renderPictureInstructions(this.#persona, channel),
             transcript,
             volatile: renderPictureCandidates(candidates, requested),
             schema: pictureChoiceSchema,
@@ -2209,7 +2215,7 @@ export class Runtime {
     async #audit(
         key: string,
         messageId: string | undefined,
-        request: { kind: ChatKind; transcript: string; draft: string; context: AuditContext },
+        request: { channel: ChannelRef; transcript: string; draft: string; context: AuditContext },
         signal: AbortSignal,
     ): Promise<string[] | undefined> {
         const { llm, trace } = this.#options;
@@ -2219,7 +2225,7 @@ export class Runtime {
             return [];
         }
         const result = await llm.generate("audit", {
-            stable: renderAuditInstructions(this.#persona, request.kind),
+            stable: renderAuditInstructions(this.#persona, request.channel),
             transcript: request.transcript,
             volatile: request.draft,
             schema: auditSchema,
