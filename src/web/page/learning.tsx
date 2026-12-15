@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ActivityEvent, LearningAction, LearningReview, LearningWorker } from "../api-types.ts";
 import type { Tab } from "./app.tsx";
@@ -221,22 +222,68 @@ function RecentLearning({ refreshId }: { refreshId: number }) {
             <div class="card-body">
                 <h2 class="card-title">Recent learning decisions</h2>
                 {events.length === 0 && <p>No learning decisions recorded since startup.</p>}
-                {events.map((event) => (
-                    <div key={event.seq} class="flex items-center gap-3 border-t border-base-300 py-2">
-                        <div class="flex-1 min-w-0 break-words">
-                            <div class="text-xs text-base-content/70">
-                                <Time at={event.at} /> · {event.channelName ?? event.channel} · {event.kind}
+                <div class="max-h-80 overflow-auto min-w-0">
+                    {events.map((event) => (
+                        <div key={event.seq} class="flex items-center gap-3 border-t border-base-300 py-2">
+                            <div class="flex-1 min-w-0 break-words">
+                                <div class="text-xs text-base-content/70">
+                                    <Time at={event.at} /> · {event.channelName ?? event.channel} · {event.kind}
+                                </div>
+                                <p>{learningSummary(event)}</p>
                             </div>
-                            <p>{learningSummary(event)}</p>
+                            <button type="button" class="btn btn-sm" onClick={() => event.messageId && showDecisions(event.messageId)}>
+                                Why?
+                            </button>
                         </div>
-                        <button type="button" class="btn btn-sm" onClick={() => event.messageId && showDecisions(event.messageId)}>
-                            Why?
-                        </button>
-                    </div>
-                ))}
+                    ))}
+                </div>
             </div>
         </section>
     );
+}
+
+/**
+ * One item of a list at a time, newest first, with arrows and a picker to move through the rest, so a long history doesn't
+ * stretch the tab. The choice follows the item's ID, so a refresh that adds a newer one doesn't move what the operator is reading.
+ */
+function usePager<T extends { id: number }>(items: readonly T[], noun: string, describe: (item: T) => string): [T | undefined, ComponentChildren] {
+    const [selected, setSelected] = useState<number>();
+    const index = Math.max(
+        0,
+        items.findIndex((item) => item.id === selected),
+    );
+    const current = items[index];
+    if (items.length < 2 || !current) return [current, null];
+    const go = (next: number) => setSelected(items[next]?.id);
+    const nav = (
+        <nav class="join max-w-full" aria-label={`${noun} pages`}>
+            <button type="button" class="btn btn-sm join-item" disabled={index === 0} aria-label={`Newer ${noun}`} onClick={() => go(index - 1)}>
+                ‹
+            </button>
+            <select
+                class="select select-sm join-item w-auto min-w-0"
+                aria-label={`Choose ${noun}`}
+                value={String(current.id)}
+                onChange={(event) => setSelected(Number(event.currentTarget.value))}
+            >
+                {items.map((item, i) => (
+                    <option key={item.id} value={String(item.id)}>
+                        {i + 1} of {items.length} · {describe(item)}
+                    </option>
+                ))}
+            </select>
+            <button
+                type="button"
+                class="btn btn-sm join-item"
+                disabled={index === items.length - 1}
+                aria-label={`Older ${noun}`}
+                onClick={() => go(index + 1)}
+            >
+                ›
+            </button>
+        </nav>
+    );
+    return [current, nav];
 }
 
 type Skill = Review["skills"][number];
@@ -277,7 +324,7 @@ function Diff({ diff }: { diff: string }) {
     );
 }
 
-function ChangeCard({ item, review, refresh }: { item: Change; review: Review; refresh: () => Promise<void> }) {
+function ChangeCard({ item, review, refresh, nav }: { item: Change; review: Review; refresh: () => Promise<void>; nav?: ComponentChildren }) {
     const { id, revision, state } = item;
     const [busy, setBusy] = useState(false);
     const decide = async (action: "commit" | "reject") => {
@@ -307,6 +354,7 @@ function ChangeCard({ item, review, refresh }: { item: Change; review: Review; r
     return (
         <article class="card card-border bg-base-100">
             <div class="card-body gap-3 min-w-0">
+                {nav}
                 <div class="flex flex-wrap items-center gap-2">
                     <h3 class="card-title break-words">
                         <bdi>{item.title || "Untitled change"}</bdi>
@@ -434,7 +482,7 @@ function ChangeCard({ item, review, refresh }: { item: Change; review: Review; r
     );
 }
 
-function SkillCard({ item, review, refresh }: { item: Skill; review: Review; refresh: () => Promise<void> }) {
+function SkillCard({ item, review, refresh, nav }: { item: Skill; review: Review; refresh: () => Promise<void>; nav?: ComponentChildren }) {
     const { id, revision, state, skill, checks } = item;
     const [busy, setBusy] = useState(false);
     const decide = async (action: "approve" | "reject" | "revoke") => {
@@ -455,6 +503,7 @@ function SkillCard({ item, review, refresh }: { item: Skill; review: Review; ref
     return (
         <article class="card card-border bg-base-100">
             <div class="card-body gap-3 min-w-0">
+                {nav}
                 <div class="flex flex-wrap items-center gap-2">
                     <h3 class="card-title break-words">
                         <bdi>{skill?.name ?? "No skill"}</bdi>
@@ -560,6 +609,73 @@ function SkillCard({ item, review, refresh }: { item: Skill; review: Review; ref
     );
 }
 
+/**
+ * Versions of one skill, newest first. A version belongs with the others from its research, or with any that share its name,
+ * since putting one in use replaces both.
+ */
+function skillGroups(skills: readonly Skill[]): Skill[][] {
+    const groups: Skill[][] = [];
+    for (const item of skills) {
+        const name = item.skill?.name.toLowerCase();
+        const group = groups.find((g) => g.some((other) => other.session === item.session || (!!name && other.skill?.name.toLowerCase() === name)));
+        if (group) group.push(item);
+        else groups.push([item]);
+    }
+    return groups;
+}
+
+function SkillVersions({ versions, review, refresh }: { versions: Skill[]; review: Review; refresh: () => Promise<void> }) {
+    const [item, nav] = usePager(versions, "version", (v) => `#${v.id} · ${v.state}`);
+    return item ? <SkillCard item={item} review={review} refresh={refresh} nav={nav} /> : null;
+}
+
+function Changes({ review, refresh }: { review: Review; refresh: () => Promise<void> }) {
+    const [item, nav] = usePager(review.changes, "change", (c) => `#${c.id} · ${c.state} · ${c.title || "Untitled"}`);
+    return item ? <ChangeCard item={item} review={review} refresh={refresh} nav={nav} /> : null;
+}
+
+type Recipe = Review["recipes"][number];
+
+function Recipes({ recipes, decide }: { recipes: Recipe[]; decide: Decide }) {
+    const [r, nav] = usePager(recipes, "recipe", (v) => `Version ${v.id}${v.active ? " · active" : ""}`);
+    if (!r) return null;
+    return (
+        <article class="card card-border bg-base-100">
+            <div class="card-body gap-2">
+                {nav}
+                <h3 class="font-semibold">
+                    Version {r.id} {r.active && <span class="badge badge-success">Active</span>}
+                </h3>
+                <p>
+                    Crop {r.recipe.crop.replaceAll("_", " ")} · Minimum {r.recipe.minimum}% · Lead {r.recipe.margin} points
+                </p>
+                <p class="break-words">{r.rationale}</p>
+                <p class="text-sm">
+                    Synthetic tests · {r.hits} of 2 matches · {r.falseCredits} false credits
+                </p>
+                {!r.active && (
+                    <div>
+                        <button
+                            type="button"
+                            class="btn btn-sm"
+                            onClick={() =>
+                                decide(
+                                    r.id,
+                                    "approveRecipe",
+                                    "Approve recipe",
+                                    `Use version ${r.id} for anime scene lookups. Upload permissions stay unchanged.`,
+                                )
+                            }
+                        >
+                            Approve recipe
+                        </button>
+                    </div>
+                )}
+            </div>
+        </article>
+    );
+}
+
 function View() {
     const [review, setReview] = useState<LearningReview | undefined>(undefined);
     const [refreshId, setRefreshId] = useState(0);
@@ -635,8 +751,8 @@ function View() {
                                 : "Approve a version that passes to put it in use."}
                         </p>
                         {review.skills.length === 0 && <p>No skills yet. Ask Akane in chat to do something she can't do yet.</p>}
-                        {review.skills.map((item) => (
-                            <SkillCard key={item.id} item={item} review={review} refresh={refresh} />
+                        {skillGroups(review.skills).map((versions) => (
+                            <SkillVersions key={versions.at(-1)?.id} versions={versions} review={review} refresh={refresh} />
                         ))}
                         <h2 class="text-lg font-semibold">Proposed changes</h2>
                         <p class="text-sm">
@@ -647,9 +763,7 @@ function View() {
                                 : "Nothing is applied until you commit it to a branch and merge it yourself."}
                         </p>
                         {review.changes.length === 0 && <p>No proposed changes yet.</p>}
-                        {review.changes.map((item) => (
-                            <ChangeCard key={item.id} item={item} review={review} refresh={refresh} />
-                        ))}
+                        <Changes review={review} refresh={refresh} />
                         <h2 class="text-lg font-semibold">Image source tools</h2>
                         <p>
                             Only one service can receive images. Revoke its access before switching. Review the destination and provider terms
@@ -678,40 +792,7 @@ function View() {
                                 No recipes yet. Run <code>pnpm learn train</code> to propose one.
                             </p>
                         )}
-                        {review.recipes.map((r) => (
-                            <article key={r.id} class="card card-border bg-base-100">
-                                <div class="card-body gap-2">
-                                    <h3 class="font-semibold">
-                                        Version {r.id} {r.active && <span class="badge badge-success">Active</span>}
-                                    </h3>
-                                    <p>
-                                        Crop {r.recipe.crop.replaceAll("_", " ")} · Minimum {r.recipe.minimum}% · Lead {r.recipe.margin} points
-                                    </p>
-                                    <p class="break-words">{r.rationale}</p>
-                                    <p class="text-sm">
-                                        Synthetic tests · {r.hits} of 2 matches · {r.falseCredits} false credits
-                                    </p>
-                                    {!r.active && (
-                                        <div>
-                                            <button
-                                                type="button"
-                                                class="btn btn-sm"
-                                                onClick={() =>
-                                                    decide(
-                                                        r.id,
-                                                        "approveRecipe",
-                                                        "Approve recipe",
-                                                        `Use version ${r.id} for anime scene lookups. Upload permissions stay unchanged.`,
-                                                    )
-                                                }
-                                            >
-                                                Approve recipe
-                                            </button>
-                                        </div>
-                                    )}
-                                </div>
-                            </article>
-                        ))}
+                        <Recipes recipes={review.recipes} decide={decide} />
                     </>
                 )}
             </div>
