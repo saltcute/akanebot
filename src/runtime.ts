@@ -1720,8 +1720,6 @@ export class Runtime {
             const skill = !skillRun && decision.speak ? this.#options.learning?.catalog.activeSkills().find((s) => s.id === id) : undefined;
             const input = skill && (await this.#skillInput(key, skill, draft, skillContext, usedFor, lease.signal));
             if (skill && input) skillRun = await this.#runSkill(key, skill.id, input, usedFor, perception, lease.signal);
-            else if (skill && !lease.signal.aborted)
-                trace.record("learning.skipped", { channel: key, messageId: usedFor.messageId, detail: { reason: "invalid_skill_choice" } });
             lesson = undefined;
         }
         if (lease.signal.aborted || this.#state.killed || this.#state.isMuted(key)) return;
@@ -2579,20 +2577,21 @@ export class Runtime {
         // It runs for the person she's answering.
         const source = asker && !asker.forwarded && !asker.sender.isBot && this.#mayUseSkills(userKey(asker)) ? asker : undefined;
         const skill = namedSkill(skills, features.useSkill);
-        const input = skill && source ? await this.#skillInput(key, skill, features.skillInput, context, source, signal) : undefined;
-        if (signal.aborted) return;
-        if (!skill || !source || !input) {
+        if (!skill || !source) {
             trace.record("learning.skipped", { channel: key, detail: { reason: "invalid_skill_choice" } });
             return;
         }
-        return this.#runSkill(key, skill.id, input, source, perception, signal);
+        const input = await this.#skillInput(key, skill, features.skillInput, context, source, signal);
+        return input ? this.#runSkill(key, skill.id, input, source, perception, signal) : undefined;
     }
 
     /**
-     * The input for a skill she's about to run. The model that will write her reply writes it from the chat as the gate read it,
-     * never from what she knows about anyone. `draft`, from the gate or her reading of an operator's line, is the fallback. Either
-     * has to fit the skill's format and say nothing about anyone in the chat. The skill's adult flag stays only when the explicit
-     * role wrote it, and code picks that role only when everyone in the window is marked for explicit chat.
+     * The input for a skill she's about to run, or none, and why is traced. The model that will write her reply writes it from the
+     * chat as the gate read it, never from what she knows about anyone. When that model fails or its input doesn't fit, `draft`, from
+     * the gate or her reading of an operator's line, is the fallback. When it refuses, nothing runs: a refusal judges what was asked,
+     * and the draft asks the same thing. Either input has to fit the skill's format and say nothing about anyone in the chat. The
+     * skill's adult flag stays only when the explicit role wrote it, and code picks that role only when everyone in the window is
+     * marked for explicit chat.
      */
     async #skillInput(
         key: string,
@@ -2620,17 +2619,26 @@ export class Runtime {
             signal,
         });
         if (signal.aborted) return;
+        const fields = { channel: key, messageId: source.messageId };
+        const asked = { skill: skill.id, role: context.role };
+        if (result.kind === "refused") {
+            trace.record("learning.skipped", { ...fields, detail: { reason: "input_refused", ...asked } });
+            this.#alert("skill_input_refused", { ...fields, ...asked, ...describeFailure(result) });
+            return;
+        }
         const written = result.kind === "ok" ? fitInput(skill, result.data?.skillInput, adult, safe) : undefined;
         const input = written ?? fitInput(skill, draft, false, safe);
-        if (input) {
-            const detail = {
-                skill: skill.id,
-                by: written ? context.role : "draft",
-                adult: input !== adultInput(skill, input, false),
-                ...(result.kind === "ok" ? {} : { result: result.kind }),
-            };
-            trace.record("learning.input", { channel: key, messageId: source.messageId, detail });
+        if (!input) {
+            trace.record("learning.skipped", { ...fields, detail: { reason: "invalid_skill_choice", ...asked } });
+            return;
         }
+        const detail = {
+            ...asked,
+            adult: input !== adultInput(skill, input, false),
+            ...(written ? {} : { fallback: true }),
+            ...(result.kind === "ok" ? {} : { result: result.kind }),
+        };
+        trace.record("learning.input", { ...fields, detail });
         return input;
     }
 

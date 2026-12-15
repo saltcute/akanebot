@@ -550,14 +550,14 @@ describe("Runtime", () => {
             expect(asked?.transcript).not.toContain("Secretly likes trains.");
             expect(asked?.volatile).toContain('Name: "Video info"');
             expect(asked?.volatile).toContain("^(?:BV[0-9A-Za-z]{10})$");
-            expect(trace.ofKind("learning.input").at(-1)?.detail).toEqual({ skill: id, by: "reply", adult: false });
+            expect(trace.ofKind("learning.input").at(-1)?.detail).toEqual({ skill: id, role: "reply", adult: false });
             // An input that doesn't fit, or no answer at all, falls back to the gate's.
             for (const fails of [JSON.stringify({ skillInput: "BV123" }), { kind: "error" as const, retryable: false, detail: "down" }]) {
                 written = fails;
                 adapter.say("admin", "@akane 再看看");
                 await settle();
                 expect(calls.at(-1)).toEqual([id, "BV1xx411c7mD"]);
-                expect(trace.ofKind("learning.input").at(-1)?.detail).toMatchObject({ skill: id, by: "draft", adult: false });
+                expect(trace.ofKind("learning.input").at(-1)?.detail).toMatchObject({ skill: id, role: "reply", adult: false, fallback: true });
             }
             expect(trace.ofKind("learning.input").at(-1)?.detail).toMatchObject({ result: "error" });
             expect(JSON.stringify(trace.ofKind("learning.input"))).not.toContain("BV1xx");
@@ -630,7 +630,7 @@ describe("Runtime", () => {
                 await settle();
                 expect(runs).toEqual(["--allow-r18 百合 メイド"]);
                 expect(explicit.calls.find((call) => call.schema === skillInputSchema)?.volatile).toContain("Start the input with --allow-r18");
-                expect(trace.ofKind("learning.input").at(-1)?.detail).toEqual({ skill: id, by: "explicit", adult: true });
+                expect(trace.ofKind("learning.input").at(-1)?.detail).toEqual({ skill: id, role: "explicit", adult: true });
                 catalog.close();
             });
             it.each([
@@ -643,19 +643,54 @@ describe("Runtime", () => {
                 await settle();
                 expect(runs).toEqual(["百合 メイド"]);
                 expect(reply.calls.find((call) => call.schema === skillInputSchema)?.volatile).toContain("Never start the input with --allow-r18");
-                expect(trace.ofKind("learning.input").at(-1)?.detail).toEqual({ skill: id, by: "reply", adult: false });
+                expect(trace.ofKind("learning.input").at(-1)?.detail).toEqual({ skill: id, role: "reply", adult: false });
                 catalog.close();
             });
             it("never keeps the flag from the gate's input, even where the explicit role would", async () => {
-                const { adapter, settle, runs, catalog } = await pixiv({
+                const { adapter, settle, runs, trace, id, catalog } = await pixiv({
                     explicitRole: true,
                     people: flagged,
                     gate: { ...draft, isExplicit: true },
-                    skillInput: () => ({ kind: "refused", usage: NO_USAGE }),
+                    skillInput: () => ({ kind: "error", retryable: false, detail: "down" }),
                 });
                 adapter.say("admin", "@akane 来点色色的百合");
                 await settle();
                 expect(runs).toEqual(["百合"]);
+                expect(trace.ofKind("learning.input").at(-1)?.detail).toEqual({
+                    skill: id,
+                    role: "explicit",
+                    adult: false,
+                    fallback: true,
+                    result: "error",
+                });
+                catalog.close();
+            });
+            it.each(["gate", "operator"])("runs nothing when the model writing the input refuses what the %s picked", async (picker) => {
+                const refused = { kind: "refused" as const, usage: NO_USAGE, category: "content_filter", explanation: "blocked" };
+                const { adapter, settle, runs, trace, id, catalog } = await pixiv({
+                    explicitRole: true,
+                    people: flagged,
+                    gate: picker === "gate" ? { ...draft, isExplicit: true } : { isExplicit: true },
+                    intent: () =>
+                        JSON.stringify(
+                            picker === "gate"
+                                ? none
+                                : { request: "use", skill: "none", subject: "", interested: true, useSkill: draft.useSkill, skillInput: "百合" },
+                        ),
+                    skillInput: () => refused,
+                });
+                const asked = adapter.say("admin", "@akane 来点色色的百合");
+                await settle();
+                expect(runs).toEqual([]);
+                expect(trace.ofKind("learning.input")).toEqual([]);
+                const skipped = trace.ofKind("learning.skipped").find((event) => event.detail?.reason === "input_refused");
+                expect(skipped).toMatchObject({ messageId: asked, detail: { skill: id, role: "explicit" } });
+                expect(trace.ofKind("alert").find((event) => event.detail?.reason === "skill_input_refused")?.detail).toMatchObject({
+                    skill: id,
+                    role: "explicit",
+                    result: "refused",
+                    category: "content_filter",
+                });
                 catalog.close();
             });
             it("doesn't run on an input naming someone in the chat", async () => {
