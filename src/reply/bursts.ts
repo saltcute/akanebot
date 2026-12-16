@@ -16,6 +16,20 @@ export function toBursts(messages: readonly string[], maxBursts = MAX_BURSTS): s
         .slice(0, maxBursts);
 }
 
+/** Select by original message number before cleaning can drop or split entries. All parts share the burst budget. */
+export function replyParts(messages: readonly string[], voice: boolean | number[], remaining = MAX_BURSTS): { lines: string[]; voice: boolean }[] {
+    if (typeof voice === "boolean") return [{ lines: toBursts(messages, remaining), voice }];
+    const selected = new Set(voice);
+    const parts = [];
+    for (const [index, message] of messages.entries()) {
+        if (remaining <= 0) break;
+        const lines = toBursts([message], remaining);
+        if (lines.length) parts.push({ lines, voice: selected.has(index + 1) });
+        remaining -= lines.length;
+    }
+    return parts;
+}
+
 function splitLines(text: string): string[] {
     const trimmed = text.replace(REASONING_BLOCK, "").replace(STRAY_WRAPPER_TAG, "").trim();
     if (trimmed === "") return [];

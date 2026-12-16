@@ -31,7 +31,7 @@ For other messages, `talkativeness` and `ignoreDirectAsks` affect the gate's fir
 | `savedImages.useRate` | Chance a casual reply has its saved pictures to choose from, on an ordinary day with someone it's neutral about. A good mood and liking the person raise it, a bad mood, a grudge or a low battery lower it. It still sends one only if one fits | Active |
 | `savedImages.requestRate` | The same chance when someone asks it for a picture, moved by the same things. A request skips the wait between pictures | Active |
 | `savedImages.maxKept` | How many it holds at most. Past this, what it has never sent and likes least is deleted | Active |
-| `voice.dailyCap` | The reply model chooses whether to speak or type, even when asked for voice. This limits voice messages per day. Zero disables them | Active |
+| `voice.dailyCap` | The reply model can mix voice and text in one reply, even when asked for voice. Each recording counts toward the daily limit. Extra messages are typed. Zero disables them | Active |
 | `voice.maxChars` | The most it says in one, cues not counted. A longer one, or one with code in it, is typed instead | Active |
 | `reactions` | The only reactions it uses, per platform. `discord` and `telegram` list emoji, and Telegram takes only those in its own reaction set; `qq` maps each name to a QQ `emoji_id`, either a face ID or a decimal code point | Active |
 

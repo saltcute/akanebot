@@ -52,8 +52,7 @@ function resolveBurst(burst: string, people: readonly Mentionable[], mayPing: bo
 }
 
 /** The model only ever writes `@name`, and code decides what that becomes. The first one in a reply notifies someone and the rest turn into plain names. */
-export function resolveMentions(bursts: readonly string[], people: readonly Mentionable[]): ResolvedBurst[] {
-    let pinged = false;
+export function resolveMentions(bursts: readonly string[], people: readonly Mentionable[], pinged = false): ResolvedBurst[] {
     return bursts.map((burst) => {
         if (burst.startsWith("```")) return { text: burst };
         const resolved = resolveBurst(burst, people, !pinged);

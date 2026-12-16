@@ -6415,6 +6415,65 @@ describe("voice messages", () => {
         expect(again.runtime.conversation("cli:group")?.messages.find((message) => message.isSelf)?.spoken).toEqual(said);
     });
 
+    it("audits and sends text, voice and text in order with one ping across the reply", async () => {
+        const speech = new FakeSpeech();
+        const mixed = JSON.stringify({ shouldReply: true, voice: [2], messages: ["@alice 听听", "[laughing] 好啦", "@alice 怎么样"] });
+        const { adapter, settle, audit, runtime, trace } = await setup({ speech, persona: willing, gate: asked, reply: () => mixed });
+        adapter.say("alice", "@akane 发个语音");
+        await settle();
+        expect(audit.calls.at(-1)?.volatile).toContain("1. @alice 听听\n2. [voice] [laughing] 好啦\n3. @alice 怎么样");
+        expect(speech.calls.map(({ text }) => text)).toEqual(["[laughing] 好啦"]);
+        expect(
+            runtime
+                .conversation("cli:group")
+                ?.messages.filter((m) => m.isSelf)
+                .map((m) => m.text),
+        ).toEqual(["@alice 听听", "[sent a voice message: 好啦]", "alice 怎么样"]);
+        expect(trace.ofKind("send.sent").filter((event) => event.detail?.mention)).toHaveLength(1);
+    });
+
+    it("keeps original message numbers through cleaning and caps recordings within a reply", async () => {
+        const speech = new FakeSpeech();
+        const mixed = JSON.stringify({ shouldReply: true, voice: [2, 3, 4], messages: [" ", "你好", "[sighing] 还有", "最后"] });
+        const { adapter, settle } = await setup({ speech, persona: { voice: { ...voice, dailyCap: 2 } }, gate: asked, reply: () => mixed });
+        adapter.say("alice", "@akane 发个语音");
+        await settle();
+        expect(speech.calls.map(({ text }) => text)).toEqual(["你好", "[sighing] 还有"]);
+        expect(adapter.sentVoices).toHaveLength(2);
+        expect(adapter.sent.map(({ text }) => text)).toEqual(["最后"]);
+    });
+
+    it("types only the failed recording and keeps the following voice and code in order", async () => {
+        const speech = new FakeSpeech(({ text }) =>
+            text.includes("等等")
+                ? { kind: "error", retryable: true, detail: "busy" }
+                : { kind: "ok", audio: new Uint8Array([1]), mime: "audio/ogg" },
+        );
+        const code = "```ts\nconst a = 1;\n```";
+        const mixed = JSON.stringify({ shouldReply: true, voice: [1, 2, 3], messages: ["[sighing] 等等", "这样写", code] });
+        const { adapter, settle, runtime } = await setup({ speech, persona: willing, gate: asked, reply: () => mixed });
+        adapter.say("alice", "@akane 发个语音");
+        await settle();
+        expect(speech.calls.map(({ text }) => text)).toEqual(["[sighing] 等等", "这样写"]);
+        expect(
+            runtime
+                .conversation("cli:group")
+                ?.messages.filter((m) => m.isSelf)
+                .map((m) => m.text),
+        ).toEqual(["等等", "[sent a voice message: 这样写]", code]);
+    });
+
+    it("holds the entire mixed reply before sending or recording its first part", async () => {
+        const speech = new FakeSpeech();
+        const mixed = JSON.stringify({ shouldReply: true, voice: [2], messages: ["听听", "好啦"] });
+        const { adapter, settle } = await setup({ speech, persona: willing, gate: asked, reply: () => mixed, audit: () => ({ hostile: true }) });
+        adapter.say("alice", "@akane 发个语音");
+        await settle();
+        expect(speech.calls).toEqual([]);
+        expect(adapter.sent).toEqual([]);
+        expect(adapter.sentVoices).toEqual([]);
+    });
+
     it("can choose voice without being asked", async () => {
         const speech = new FakeSpeech();
         const { adapter, settle, reply, trace } = await setup({ speech, persona: willing, gate: { addressedToMe: "yes" }, reply: () => spoken });

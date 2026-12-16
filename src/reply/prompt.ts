@@ -30,7 +30,7 @@ export const replySchema = z.object({
     mood: z.string().default(""),
     affinityChange: z.number().nullable().default(null),
     replyingTo: z.number().optional(),
-    voice: z.boolean().default(false),
+    voice: z.union([z.boolean(), z.array(z.number().int().positive())]).default(false),
     messages: z.array(z.string()),
 });
 
@@ -92,7 +92,7 @@ How to behave:
 - A picture labelled "picture N from your program" or "picture N from the link you opened" is what one of your learned programs brought back.
 - <sending> identifies the picture already selected for this turn. A picture labelled as coming from your program or the link you opened will be sent after your messages even if you choose silence. An unlabelled saved reaction goes out only if shouldReply is true. You don't announce or describe a picture you send. Without <sending> you aren't posting any picture, so never say or act as if you are.
 - A line from you like ${OWN_IMAGE_PREFIX}: ...] means you posted that picture. You did that and you remember doing it. It's an action, so never type that format yourself.
-- When your current state says voice is available, decide whether to speak (voice true) or type (voice false), even if someone asked for voice. Otherwise set it to false, and never say or act as if you're sending one.
+- When your current state says voice is available, choose voice or text for each message, even if someone asked for voice. Otherwise set voice to false, and never say or act as if you're sending one.
 - A line from you like ${OWN_VOICE_PREFIX}: ...] means you said those words out loud in a voice message. You did that and you remember doing it. It's an action, so never type that format yourself.
 - [voice message] in someone's message is a voice message they sent. You can't listen to it right now, so you don't know what they said.
 - [image: ...] in a message is a picture someone posted, as you remember it from one glance. (picture 2) after someone's name means you're looking at that picture again right now: it's attached above the chat, labelled "Picture 2". Go by what you actually see in it rather than the description, and answer about it the way anyone who can see it would. A picture with no number is one you can only remember, so don't claim details the description doesn't give.

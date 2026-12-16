@@ -86,7 +86,7 @@ import {
     renderPictureCandidates,
     renderPictureInstructions,
 } from "./reply/audit.ts";
-import { exceedsCodeLimit, toBursts } from "./reply/bursts.ts";
+import { exceedsCodeLimit, replyParts } from "./reply/bursts.ts";
 import { capabilities, linkAbility } from "./reply/capabilities.ts";
 import { type GuardLimits, SendGuard } from "./reply/guards.ts";
 import { answeredMessage, mentionablePeople, numberNewMessages, resolveMentions } from "./reply/mentions.ts";
@@ -2152,10 +2152,20 @@ export class Runtime {
 
         // Choosing silence leaves a saved picture unsent too. A selected skill picture goes out even if she says nothing.
         // A multiline skill result is one message. Splitting it into chat bursts would drop rows at the burst cap.
-        const written = fallback ? draft.messages : shouldReply ? toBursts(draft.messages, lowBattery ? 1 : undefined) : [];
-        // She talks only when code offered it and she chose to. Whatever she wrote for her voice is otherwise typed, without its cues.
-        const spoken = canSpeak && draft.voice ? this.#spoken(key, idField, written, speech) : undefined;
-        const bursts = !fallback && speech && (canSpeak || draft.voice) ? withoutCues(written, speech.cues.strip) : written;
+        const parts = fallback
+            ? [{ lines: draft.messages, voice: false }]
+            : shouldReply
+              ? replyParts(draft.messages, draft.voice, lowBattery ? 1 : undefined)
+              : [];
+        // Reserve recordings in order before auditing, so a mixed reply cannot exceed today's remaining allowance.
+        let remaining = persona.voice.dailyCap - this.vitals.voicesToday();
+        const plan = parts.map(({ lines, voice }) => {
+            const spoken = canSpeak && voice && remaining > 0 ? this.#spoken(key, idField, lines, speech) : undefined;
+            if (spoken !== undefined) remaining--;
+            const text = !fallback && speech && (canSpeak || voice) ? withoutCues(lines, speech.cues.strip) : lines;
+            return { text, spoken };
+        });
+        const bursts = plan.flatMap((part) => part.text);
         const sent = shouldReply || going?.program ? going : undefined;
         const posting = sent?.program && sent.picture.post ? { ...sent.picture.post, description: sent.picture.description } : undefined;
         const picked = sent && !sent.program ? sent.image : undefined;
@@ -2188,10 +2198,9 @@ export class Runtime {
                         channel: channel.ref,
                         transcript: `${renderPeople(people)}${memories}${recent?.block ?? ""}${replyTranscript}`,
                         draft: renderDraft(
-                            spoken === undefined ? bursts : [spoken],
+                            plan.flatMap<string | { spoken: string }>(({ text, spoken }) => (spoken === undefined ? text : [{ spoken }])),
                             answered ? replyingTo : undefined,
                             going?.description,
-                            spoken !== undefined,
                         ),
                         context: { explicitAllowed: this.#everyoneAllowsExplicit(window) },
                     },
@@ -2228,59 +2237,70 @@ export class Runtime {
             this.memory.recordOwn(own);
         };
         lease.setState("sending");
-        // A voice message that couldn't be recorded is typed instead, the way anyone would.
-        let lines = bursts;
-        if (spoken !== undefined) {
-            const reply = {
-                seenSeq,
-                addressed: decision.addressed,
-                lease,
-                skipShare: forced !== undefined,
-                lostContext,
-                window,
-                typed,
-                chosen,
-                recordReply,
-            };
-            const said = await this.#sendVoice(channel, spoken, idField, { ...reply, ...(answering ? { answering } : {}) });
-            if (said === "stopped") return;
-            if (said === "said") lines = [];
-        }
-        const wordsOut = spoken !== undefined || lines.length > 0;
-        for (const [index, { text, mention }] of resolveMentions(lines, fallback ? [] : mentionablePeople(window)).entries()) {
-            if (pacing) {
-                const delay = typingDelay(pacing, text, this.#pacingRng, index === 0, typed);
-                typed = Math.max(0, typed - typingTime(pacing, text));
-                if (!(await this.#type(channel, delay, lease.signal))) return;
+        const wordsOut = bursts.length > 0;
+        const mentionable = fallback ? [] : mentionablePeople(window);
+        let pinged = false;
+        let first = true;
+        for (const { text: lines, spoken } of plan) {
+            if (spoken !== undefined) {
+                const said = await this.#sendVoice(channel, spoken, idField, {
+                    seenSeq,
+                    addressed: decision.addressed,
+                    lease,
+                    skipShare: forced !== undefined || !first,
+                    lostContext,
+                    window,
+                    typed,
+                    chosen,
+                    recordReply,
+                    first,
+                    ...(first && answering ? { answering } : {}),
+                });
+                if (said === "stopped") return;
+                if (pacing) typed = Math.max(0, typed - typingTime(pacing, lines.join(" ")));
+                if (said === "said") {
+                    first = false;
+                    continue;
+                }
+                // Recording failed before a send. Type just this part in its original position.
             }
-            if (lostContext()) return;
-            const overtakenBy = perception.newSince(seenSeq);
-            if (overtakenBy.length >= ABANDON_AFTER_NEW_MESSAGES && !decision.addressed) {
-                // It was only joining in, and the conversation has left without it.
-                perception.settle(seenSeq);
-                trace.record("reply.abandoned", { channel: key, ...idField, detail: { overtakenBy: overtakenBy.length } });
-                return;
-            }
-            // Once someone else has spoken since the message she's answering, a bare reply would read as an answer to them.
-            const quote = index === 0 && answering && interruptedSince(answering, [...window, ...overtakenBy], chosen) ? answering : undefined;
-            const outcome = await this.guard.send(channel.adapter, channel.ref, text, {
-                signal: lease.signal,
-                // The first line decides whether the reply may go out, so it's never cut off partway.
-                skipShare: forced !== undefined || index > 0,
-                ...(quote ? { replyToMessageId: quote.messageId } : {}),
-                ...(mention ? { mention } : {}),
-            });
-            if (outcome.kind === "blocked" && outcome.reason === "shadow") {
+            for (const { text, mention } of resolveMentions(lines, mentionable, pinged)) {
+                pinged ||= mention !== undefined;
+                if (pacing) {
+                    const delay = typingDelay(pacing, text, this.#pacingRng, first, typed);
+                    typed = Math.max(0, typed - typingTime(pacing, text));
+                    if (!(await this.#type(channel, delay, lease.signal))) return;
+                }
+                if (lostContext()) return;
+                const overtakenBy = perception.newSince(seenSeq);
+                if (overtakenBy.length >= ABANDON_AFTER_NEW_MESSAGES && !decision.addressed) {
+                    // It was only joining in, and the conversation has left without it.
+                    perception.settle(seenSeq);
+                    trace.record("reply.abandoned", { channel: key, ...idField, detail: { overtakenBy: overtakenBy.length } });
+                    return;
+                }
+                // Once someone else has spoken since the message she's answering, a bare reply would read as an answer to them.
+                const quote = first && answering && interruptedSince(answering, [...window, ...overtakenBy], chosen) ? answering : undefined;
+                const outcome = await this.guard.send(channel.adapter, channel.ref, text, {
+                    signal: lease.signal,
+                    // The first line decides whether the reply may go out, so it's never cut off partway.
+                    skipShare: forced !== undefined || !first,
+                    ...(quote ? { replyToMessageId: quote.messageId } : {}),
+                    ...(mention ? { mention } : {}),
+                });
+                first = false;
+                if (outcome.kind === "blocked" && outcome.reason === "shadow") {
+                    perception.settle(seenSeq);
+                    this.vitals.spend(1);
+                    continue;
+                }
+                if (outcome.kind !== "sent") return;
+                // Settled on the first send, so a reply cut short partway is never answered a second time.
                 perception.settle(seenSeq);
                 this.vitals.spend(1);
-                continue;
+                const own = ownMessage(channel.ref, outcome.messageId, text, clock.now(), persona.name, quote ? quoteOf(quote) : undefined);
+                recordReply(own);
             }
-            if (outcome.kind !== "sent") return;
-            // Settled on the first send, so a reply cut short partway is never answered a second time.
-            perception.settle(seenSeq);
-            this.vitals.spend(1);
-            const own = ownMessage(channel.ref, outcome.messageId, text, clock.now(), persona.name, quote ? quoteOf(quote) : undefined);
-            recordReply(own);
         }
         if (picked) {
             const skipShare = forced !== undefined || wordsOut;
@@ -2476,6 +2496,7 @@ export class Runtime {
             typed: number;
             answering?: ChatMessage;
             recordReply: (own: ChatMessage) => void;
+            first: boolean;
             chosen: boolean;
         },
     ): Promise<"said" | "unrecorded" | "stopped"> {
@@ -2491,7 +2512,7 @@ export class Runtime {
             : speech
                   .synthesize({ text: spoken, format, signal: lease.signal })
                   .catch((error): SpeechResult => ({ kind: "error", retryable: false, detail: String(error) }));
-        if (pacing && !(await this.#type(channel, typingDelay(pacing, words, this.#pacingRng, true, typed), lease.signal))) return "stopped";
+        if (pacing && !(await this.#type(channel, typingDelay(pacing, words, this.#pacingRng, reply.first, typed), lease.signal))) return "stopped";
         const recorded = await recording;
         if (lease.signal.aborted) return "stopped";
         if (recorded && recorded.kind !== "ok") {

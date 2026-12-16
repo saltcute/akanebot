@@ -94,12 +94,17 @@ Report each as true or false:
 }
 
 /** The draft is the reply model's output, which chat text may have steered, so it stays inside its own data block. */
-export function renderDraft(messages: readonly string[], answering: number | undefined, picture: string | undefined, voice = false): string {
+export function renderDraft(messages: readonly (string | { spoken: string })[], answering: number | undefined, picture: string | undefined): string {
     const lines = [
         `answers: ${answering ? `#${answering}` : "the chat in general"}`,
-        ...(voice ? ["goes out as one voice message: she says it out loud, and the directions in it are how she says it"] : []),
+        ...(messages.some((message) => typeof message !== "string")
+            ? ["Each [voice] entry goes out as one voice message. Directions in it are how she says it."]
+            : []),
         ...(picture ? [`picture going out with it: ${flatten(picture)}`] : []),
-        ...messages.map((message, index) => `${index + 1}. ${message.replace(/<\/?draft>/gi, " ")}`),
+        ...messages.map((message, index) => {
+            const line = typeof message === "string" ? message : `[voice] ${message.spoken}`;
+            return `${index + 1}. ${line.replace(/<\/?draft>/gi, " ")}`;
+        }),
     ];
     return `<draft>\n${lines.join("\n")}\n</draft>`;
 }
