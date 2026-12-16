@@ -81,6 +81,7 @@ const SHOWN_KEYS: Readonly<Record<string, readonly string[]>> = {
     "reply.held": ["reasons"],
     "reply.pictures": ["shown", "result"],
     "reply.silent": ["result", "category"],
+    "reply.skill_fallback": ["result", "category", "picture"],
     "routine.change": ["activity", "present"],
     "send.blocked": ["reason", "own", "sample", "share", "maxShare", "recent", "tokens"],
     "voice.offered": ["requested", "chance"],

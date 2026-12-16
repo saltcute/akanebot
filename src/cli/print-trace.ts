@@ -9,6 +9,7 @@ const PLAIN_KINDS = new Set([
     "control.opted_out",
     "gate.silent",
     "reply.silent",
+    "reply.skill_fallback",
     "reply.chose_silence",
     "reply.code_too_long",
     "reply.held",

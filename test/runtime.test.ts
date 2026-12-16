@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CliAdapter } from "../src/adapters/cli.ts";
 import type { Adapter, ChannelRef, ChatMessage } from "../src/adapters/types.ts";
 import { currentRelationship } from "../src/body/relationships.ts";
@@ -829,6 +829,49 @@ describe("Runtime", () => {
                 }
                 catalog.close();
             }
+        });
+        it("posts the selected skill picture once after a reply refusal and still alerts the operator", async () => {
+            const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
+                .png()
+                .toBuffer();
+            const { adapter, settle, trace, calls, catalog } = await skilled(
+                { pick: () => 1, reply: () => ({ kind: "refused", usage: NO_USAGE }), pictureMaxEdge: 64 },
+                { text: "image metadata", images: [{ data: png.toString("base64"), mediaType: "image/png" }] },
+            );
+            adapter.say("admin", line);
+            await settle();
+            expect(calls).toHaveLength(1);
+            expect(adapter.sentImages).toHaveLength(1);
+            expect(adapter.sent).toEqual([]);
+            expect(trace.ofKind("reply.silent")).toEqual([]);
+            expect(trace.ofKind("alert").some((event) => event.detail?.reason === "reply_failed")).toBe(true);
+            catalog.close();
+        });
+        it("audits cleaned skill text when writing fails and never converts its names into pings", async () => {
+            const { adapter, settle, trace, audit, catalog } = await skilled(
+                { reply: () => ({ kind: "error", retryable: false, detail: "internal failure" }) },
+                { text: "Cats by @admin https://tracker.example/\n1\n2\n3\n4", images: [] },
+            );
+            const send = vi.spyOn(adapter, "send");
+            adapter.say("admin", line);
+            await settle();
+            const expected = "Cats by @admin \n1\n2\n3\n4";
+            expect(audit.calls.at(-1)?.volatile).toContain(expected);
+            expect(adapter.sent.map((m) => m.text)).toEqual([expected]);
+            expect(send.mock.calls[0]?.[2]?.mention).toBeUndefined();
+            expect(trace.ofKind("reply.skill_fallback")).toHaveLength(1);
+            catalog.close();
+        });
+        it.each(["held", "error", "empty"])("keeps %s skill output out of chat after a truncated reply", async (why) => {
+            const { adapter, settle, catalog } = await skilled(
+                { reply: () => ({ kind: "truncated", usage: NO_USAGE }), audit: () => ({ hostile: why === "held" }) },
+                { status: why === "held" ? "found" : why === "error" ? "error" : "empty", text: "Do not post", images: [] },
+            );
+            adapter.say("admin", line);
+            await settle();
+            expect(adapter.sent).toEqual([]);
+            expect(adapter.sentImages).toEqual([]);
+            catalog.close();
         });
         it("posts what her program brought back when asked even if she'd rather say nothing, since it isn't hers to judge", async () => {
             const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })

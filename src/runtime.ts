@@ -1965,7 +1965,7 @@ export class Runtime {
                 : []),
             ...offered.map((image) => ({ program: false as const, image, description: image.description, useFor: image.useFor })),
         ];
-        const going = await this.#pickPicture(
+        let going = await this.#pickPicture(
             key,
             messageId,
             channel.ref,
@@ -2106,28 +2106,37 @@ export class Runtime {
                 sawPictures = false;
             }
         }
-        if (result.kind !== "ok" || !result.data) {
-            // Failures never reach the chat. The trace is where the operator finds them.
-            trace.record("reply.silent", { channel: key, ...idField, detail: describeFailure(result) });
-            if (!lease.signal.aborted) this.#alert("reply_failed", { channel: key, ...describeFailure(result) });
-            return;
+        let draft = result.kind === "ok" ? result.data : undefined;
+        const fallback = !draft;
+        if (!draft) {
+            const failure = describeFailure(result);
+            if (!lease.signal.aborted) this.#alert("reply_failed", { channel: key, ...failure });
+            // A finished skill can stand on its own. Never substitute a saved reaction, a partial draft or a diagnostic.
+            if (!going?.program || (going.index < programCount && skillRun?.output?.status !== "found")) going = undefined;
+            const text = !going && skillRun?.output?.status === "found" ? plainResult(skillRun.output.text) : "";
+            if (lease.signal.aborted || (!going && !text)) {
+                trace.record("reply.silent", { channel: key, ...idField, detail: failure });
+                return;
+            }
+            trace.record("reply.skill_fallback", { channel: key, ...idField, detail: { ...failure, picture: !!going } });
+            draft = replySchema.parse({ shouldReply: !!text, messages: text ? [text] : [] });
         }
-        const { replyingTo } = result.data;
+        const { replyingTo } = draft;
         const chosen = replyingTo !== undefined;
         const answered = chosen ? answeredMessage(replyingTo, newMessages) : undefined;
         // The speaker's context was selected before the model picked a target. It cannot follow a reply to someone else.
-        if (recent && result.data.shouldReply && answered && !recent.samePerson(answered)) {
+        if (recent && draft.shouldReply && answered && !recent.samePerson(answered)) {
             perception.settle(seenSeq);
             trace.record("reply.context_mismatch", { channel: key, ...idField });
             return;
         }
-        if (result.data.mood) trace.record("reply.mood", { channel: key, ...idField, detail: { mood: result.data.mood } });
-        if (result.data.affinityChange !== null) {
+        if (draft.mood) trace.record("reply.mood", { channel: key, ...idField, detail: { mood: draft.mood } });
+        if (draft.affinityChange !== null) {
             // She knows whose message she answered better than the gate did. Anyone else is no change.
-            feeling.reply = { change: result.data.affinityChange, user: answered ? userKey(answered) : askerKey };
+            feeling.reply = { change: draft.affinityChange, user: answered ? userKey(answered) : askerKey };
         }
-        const shouldReply = forced !== undefined || result.data.shouldReply;
-        if (this.#options.captureReplies && !source && !lesson && !skillRun && !access.tools) {
+        const shouldReply = forced !== undefined || draft.shouldReply;
+        if (result.kind === "ok" && result.data && this.#options.captureReplies && !source && !lesson && !skillRun && !access.tools) {
             this.#captureReply(key, messageId, window, {
                 role,
                 stable,
@@ -2135,7 +2144,7 @@ export class Runtime {
                 volatile,
                 maxOutput: technical ? TECHNICAL_MAX_OUTPUT : REPLY_MAX_OUTPUT,
                 sawPictures,
-                output: { ...result.data, shouldReply },
+                output: { ...draft, shouldReply },
                 usage: result.usage,
                 memories: recalled.map(({ memory }) => memory.id),
                 images: going && !going.program ? [going.image.id] : [],
@@ -2144,10 +2153,11 @@ export class Runtime {
         }
 
         // Choosing silence leaves a saved picture unsent too. A selected skill picture goes out even if she says nothing.
-        const written = shouldReply ? toBursts(result.data.messages, lowBattery ? 1 : undefined) : [];
+        // A multiline skill result is one message. Splitting it into chat bursts would drop rows at the burst cap.
+        const written = fallback ? draft.messages : shouldReply ? toBursts(draft.messages, lowBattery ? 1 : undefined) : [];
         // She talks only when code offered it and she chose to. Whatever she wrote for her voice is otherwise typed, without its cues.
-        const spoken = voice?.kind === "offered" && speech && result.data.voice ? this.#spoken(key, idField, written, speech) : undefined;
-        const bursts = speech && (voice?.kind === "offered" || result.data.voice) ? withoutCues(written, speech.cues.strip) : written;
+        const spoken = voice?.kind === "offered" && speech && draft.voice ? this.#spoken(key, idField, written, speech) : undefined;
+        const bursts = !fallback && speech && (voice?.kind === "offered" || draft.voice) ? withoutCues(written, speech.cues.strip) : written;
         const sent = shouldReply || going?.program ? going : undefined;
         const posting = sent?.program && sent.picture.post ? { ...sent.picture.post, description: sent.picture.description } : undefined;
         const picked = sent && !sent.program ? sent.image : undefined;
@@ -2222,7 +2232,7 @@ export class Runtime {
             if (said === "said") lines = [];
         }
         const wordsOut = spoken !== undefined || lines.length > 0;
-        for (const [index, { text, mention }] of resolveMentions(lines, mentionablePeople(window)).entries()) {
+        for (const [index, { text, mention }] of resolveMentions(lines, fallback ? [] : mentionablePeople(window)).entries()) {
             if (pacing) {
                 const delay = typingDelay(pacing, text, this.#pacingRng, index === 0, typed);
                 typed = Math.max(0, typed - typingTime(pacing, text));
