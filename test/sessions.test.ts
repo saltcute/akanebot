@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
+import { People } from "../src/control/people.ts";
 import { ManualClock } from "../src/lib/clock.ts";
 import { DecisionTrace } from "../src/lib/trace.ts";
 import { checkIn, checkInServer } from "../src/llm/check-in.ts";
 import { Catalog } from "../src/skills/catalog.ts";
 import { Conversations } from "../src/skills/conversations.ts";
 import { learnSkill, serveLearning } from "../src/skills/practice.ts";
-import { type LiveJob, origin, publicSession, sessionTask } from "../src/skills/sessions.ts";
+import { type LiveJob, origin, publicSession, sessionScope, sessionTask } from "../src/skills/sessions.ts";
 import { reportFixture } from "./fixtures.ts";
 
 const task = { task: "Search public artworks by keyword." };
@@ -113,6 +114,29 @@ it("feeds a new run only its own session's last version, never another operator'
     const other = catalog.sessions.add(next, "resume", "");
     if (!other) throw Error();
     expect(catalog.sessions.connect(other).context).not.toContain("Draft from the first run");
+    catalog.close();
+});
+
+it("focuses QQ work after a linked Telegram skill use only while the accounts are linked", () => {
+    const catalog = new Catalog(":memory:", new ManualClock());
+    const people = new People([{ name: "operator", ids: ["discord:one", "qq:two", "telegram:three"] }]);
+    const account = "telegram:three";
+    const channel = "telegram:private:three";
+    const s = catalog.sessions.create(origin("qq:room", "qq:two", "first"), "program", "artwork search", task);
+    const skill = catalog.storeSkill(s, reportFixture);
+    catalog.sessions.finish(s, "completed", "Works");
+    const scope = sessionScope(channel, account, people);
+    expect(catalog.sessions.list(scope).map((entry) => entry.id)).toEqual([s.id]);
+    expect(catalog.sessions.list(sessionScope("telegram:room", account, people))).toEqual([]);
+    expect(catalog.sessions.list(sessionScope(channel, "discord:one", people))).toEqual([]);
+    catalog.noteUse(skill, { channel, account, messageId: "use", input: "landscape", outcome: "found" }, people);
+    expect(catalog.sessions.get(s.id)?.entries.at(-1)?.kind).toBe("used");
+    expect(catalog.sessions.focused(scope)?.id).toBe(s.id);
+    const unlinked = sessionScope(channel, account);
+    expect(catalog.sessions.focused(unlinked)).toBeUndefined();
+    expect(catalog.sessions.list(unlinked)).toEqual([]);
+    catalog.forgetResearchSource(channel, "use");
+    expect(catalog.sessions.focused(scope)).toBeUndefined();
     catalog.close();
 });
 

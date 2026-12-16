@@ -470,8 +470,10 @@ export class Runtime {
 
     constructor(options: RuntimeOptions) {
         this.#options = options;
+        this.#people = options.people ?? NO_LINKS;
         if (options.learning?.review) {
             this.#lessons = new Lessons({
+                people: this.#people,
                 learning: options.learning,
                 llm: options.llm,
                 trace: options.trace,
@@ -487,7 +489,6 @@ export class Runtime {
         const attend: Attend = (lease) => this.#attendAndFeel(lease);
         this.body = new BodyActor({ clock: options.clock, trace: options.trace, attend });
         this.#persona = options.persona;
-        this.#people = options.people ?? NO_LINKS;
         this.#state = new ControlState({ clock: options.clock, store: options.controlStore, people: this.#people });
         this.#allowedChannels = new Set(options.control.groups.filter((group) => group.disclosed).map(channelKey));
         const sharing = new Set(options.control.groups.filter((group) => group.disclosed && group.shareMemory !== false).map(channelKey));
@@ -2761,7 +2762,9 @@ export class Runtime {
         const learning = this.#options.learning;
         if (!learning?.review || !this.#isOperator(account)) return [];
         const since = this.#options.clock.now() - 30 * 60_000;
-        return learning.catalog.sessions.list(sessionScope(key, account)).filter((session) => activePhase(session.state) || session.updated > since);
+        return learning.catalog.sessions
+            .list(sessionScope(key, account, this.#people))
+            .filter((session) => activePhase(session.state) || session.updated > since);
     }
 
     /**
@@ -2823,14 +2826,18 @@ export class Runtime {
             perception.window().some((message) => message.messageId === source.messageId && !message.edited);
         const note = (outcome: UseOutcome, output?: SkillOutput) => {
             if (!this.#isOperator(account)) return;
-            learning.catalog.noteUse(skill, {
-                ...fields,
-                account,
-                input,
-                outcome,
-                ...(output?.reason ? { reason: output.reason } : {}),
-                ...(output?.text ? { text: output.text } : {}),
-            });
+            learning.catalog.noteUse(
+                skill,
+                {
+                    ...fields,
+                    account,
+                    input,
+                    outcome,
+                    ...(output?.reason ? { reason: output.reason } : {}),
+                    ...(output?.text ? { text: output.text } : {}),
+                },
+                this.#people,
+            );
         };
         const timeout = new AbortController();
         const stop = clock.setTimer(SKILL_TIMEOUT_MS, () => timeout.abort());

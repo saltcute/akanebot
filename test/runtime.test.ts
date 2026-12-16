@@ -2302,6 +2302,26 @@ describe("Runtime", () => {
             expect(runtime.researchSessions()[0]?.entries).toContainEqual(expect.objectContaining({ text: guidance }));
             catalog.close();
         });
+        it("saves a private preference on the exact task started by a linked account", async () => {
+            const people = new People([{ name: "operator", ids: ["cli:admin", "qq:original"] }]);
+            const guidance = "Prefer landscape images";
+            const { adapter, settle, catalog, trace } = await school(
+                {},
+                {
+                    people,
+                    intent: () => JSON.stringify({ request: "remember", skill: "none", guidance, session: 0, subject: "", interested: false }),
+                },
+            );
+            const task = catalog.sessions.create(origin("qq:group", "qq:original", "first"), "program", "pixiv artwork search");
+            catalog.sessions.finish(task, "completed", "Works");
+            const other = catalog.sessions.create(origin("cli:group", "cli:admin", "second"), "program", "game prices");
+            catalog.sessions.finish(other, "completed", "Works");
+            adapter.say("admin", "记住以后使用 pixiv artwork search 的时候优先横图", "private:admin");
+            await settle();
+            expect(trace.ofKind("learning.control").at(-1)?.detail).toMatchObject({ action: "remember", session: task.id, selection: "topic" });
+            expect(catalog.sessions.get(task.id)?.entries).toContainEqual(expect.objectContaining({ kind: "remember", text: guidance }));
+            catalog.close();
+        });
         it("reaches the operator's work from any chat in a private chat with them, but never from another group", async () => {
             const guidance = "Swap the Pixiv data source for the operator's API";
             let target = 0;
@@ -2319,7 +2339,7 @@ describe("Runtime", () => {
             if (learning.review) learning.review.build = async () => reportFixture;
             const elsewhere = adapter.say("admin", "@akane 把 pixiv 搜图换成这个", "other");
             await settle();
-            expect(runtime.decisionsAbout(elsewhere).find((e) => e.kind === "learning.skipped")?.detail?.reason).toBe("ambiguous_session");
+            expect(runtime.decisionsAbout(elsewhere).find((e) => e.kind === "learning.skipped")?.detail?.reason).toBe("no_session");
             expect(catalog.sessions.get(target)?.run).toBe(1);
             const dm = adapter.say("admin", "把 pixiv 搜图换成这个", "private:admin");
             await settle();

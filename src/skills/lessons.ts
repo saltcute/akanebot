@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { type ChatMessage, channelKey, chatKind, privatePartnerKey } from "../adapters/types.ts";
+import type { People } from "../control/people.ts";
 import { userKey } from "../control/state.ts";
 import { findNamer } from "../gate/policy.ts";
 import type { Clock } from "../lib/clock.ts";
@@ -10,17 +11,7 @@ import type { Persona } from "../persona/schema.ts";
 import { Conversations } from "./conversations.ts";
 import { acceptsInput, adultInput, type SkillTask, skillInput, taskSchema, topicSchema } from "./research.ts";
 import type { SourceLearning } from "./scene.ts";
-import {
-    activePhase,
-    controlSchema,
-    guidanceSchema,
-    inScope,
-    lastUse,
-    origin as lessonOrigin,
-    RECENT_USE_MS,
-    type SessionKey,
-    sessionScope,
-} from "./sessions.ts";
+import { activePhase, controlSchema, guidanceSchema, inScope, lastUse, origin as lessonOrigin, RECENT_USE_MS, type SessionKey } from "./sessions.ts";
 import { type CheckIn, statusEvidence, type Updates } from "./updates.ts";
 
 export const intentSchema = z.strictObject({
@@ -77,7 +68,14 @@ type Input = {
     controller: AbortController;
     claimed: boolean;
 };
-type Options = { learning: SourceLearning; llm: LlmRegistry; trace: DecisionTrace; background: (work: Promise<void>) => void; updates?: Updates };
+type Options = {
+    people: People;
+    learning: SourceLearning;
+    llm: LlmRegistry;
+    trace: DecisionTrace;
+    background: (work: Promise<void>) => void;
+    updates?: Updates;
+};
 type LessonContext = {
     clock: Clock;
     persona: Persona;
@@ -120,7 +118,7 @@ export class Lessons {
     #options: Options;
     constructor(options: Options) {
         this.#options = options;
-        this.conversations = new Conversations(options.learning, options.trace, options.background, options.updates);
+        this.conversations = new Conversations(options.learning, options.trace, options.background, options.updates, options.people);
     }
 
     offer(
@@ -279,7 +277,7 @@ export class Lessons {
         try {
             if (!current()) return cancelled();
             const ref = lessonOrigin(channel, input.account, input.id);
-            const scope = sessionScope(channel, input.account);
+            const scope = this.conversations.scope(input);
             const store = learning.catalog.sessions;
             const last = store.focused(scope);
             const quoted = input.checkIn && store.get(input.checkIn.id);
@@ -415,6 +413,10 @@ export class Lessons {
                             id: input.id,
                             note: "The task is identified but the instruction could not be applied. Ask for the specific change they want.",
                         };
+                    }
+                    if (!sessions.length) {
+                        skip("no_session");
+                        return { id: input.id, note: "No research task is available here. No instruction was applied or saved." };
                     }
                     skip("ambiguous_session");
                     const choices = [...new Set(sessions.map((s) => s.topic))].slice(0, 4);

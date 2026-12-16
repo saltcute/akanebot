@@ -1,3 +1,4 @@
+import { NO_LINKS, type People } from "../control/people.ts";
 import type { DecisionTrace } from "../lib/trace.ts";
 import type { ChangeReport } from "./change.ts";
 import { finding } from "./checkpoints.ts";
@@ -50,13 +51,21 @@ type Running = { controller: AbortController; session: Session };
 type Trigger = { channel: string; account: string; id: string };
 
 export class Conversations {
+    #people: People;
     #learning: SourceLearning;
     #background: (promise: Promise<void>) => void;
     #running = new Map<number, Running>();
     #trace: DecisionTrace;
     #updates: Updates | undefined;
 
-    constructor(learning: SourceLearning, trace: DecisionTrace, background: (promise: Promise<void>) => void, updates?: Updates) {
+    constructor(
+        learning: SourceLearning,
+        trace: DecisionTrace,
+        background: (promise: Promise<void>) => void,
+        updates?: Updates,
+        people: People = NO_LINKS,
+    ) {
+        this.#people = people;
         this.#updates = updates;
         this.#learning = learning;
         this.#background = background;
@@ -64,8 +73,11 @@ export class Conversations {
         learning.catalog.sessions.recover();
     }
 
+    scope(trigger: Trigger) {
+        return sessionScope(trigger.channel, trigger.account, this.#people);
+    }
     forChat(trigger: Trigger) {
-        return this.#learning.catalog.sessions.list(sessionScope(trigger.channel, trigger.account));
+        return this.#learning.catalog.sessions.list(this.scope(trigger));
     }
     cancel(channel?: string, id?: string, account?: string) {
         for (const { controller, session } of this.#running.values()) {
@@ -84,7 +96,7 @@ export class Conversations {
         const s = catalog.sessions.get(key.id);
         if (!s || s.run !== key.run) return;
         const ref = trigger ? origin(trigger.channel, trigger.account, trigger.id) : undefined;
-        if (trigger && !inScope(sessionScope(trigger.channel, trigger.account), s)) return;
+        if (trigger && !inScope(this.scope(trigger), s)) return;
         if (action === "status") {
             const recent = s.entries.findLast((e) => e.run === s.run && progressSchema.safeParse(e.kind).success);
             const count = s.entries.filter((e) => e.run === s.run && (e.kind === "ran" || e.kind === "searched")).length;

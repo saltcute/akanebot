@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { NO_LINKS, type People } from "../control/people.ts";
 import type { Clock } from "../lib/clock.ts";
 import { type ChangeReport, changeReportSchema, checkDiff, needsInstall, verifiedChange } from "./change.ts";
 import type { Discovery } from "./discovery.ts";
@@ -127,12 +128,13 @@ export class Catalog {
     noteUse(
         skill: number,
         use: { channel: string; messageId: string; account: string; input: string; outcome: UseOutcome; reason?: string; text?: string },
+        people: People = NO_LINKS,
     ) {
         const record = this.skillRecord(skill);
         const session = record && this.sessions.get(record.session);
         const ref = origin(use.channel, use.account, use.messageId);
-        const scope = sessionScope(use.channel, use.account);
-        if (!session || session.owner !== ref.owner) return;
+        const scope = sessionScope(use.channel, use.account, people);
+        if (!session || (session.owner !== ref.owner && !inScope(scope, session))) return;
         const noted = this.sessions.used(session.id, use.outcome, describeUse(use), ref.source);
         if (noted && inScope(scope, session)) this.sessions.focus({ ...scope, source: ref.source }, noted);
     }

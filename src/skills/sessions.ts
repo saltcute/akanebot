@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { privatePartnerKey } from "../adapters/types.ts";
+import { NO_LINKS, type People } from "../control/people.ts";
 import type { Clock } from "../lib/clock.ts";
 import { checkpoints, finding } from "./checkpoints.ts";
 import { type KeyValues, keyName, keyValue, MAX_KEYS, plainResult, type SkillStatus, type SkillTask, taskSchema, topicSchema } from "./research.ts";
@@ -35,12 +36,19 @@ export function origin(channel: string, account: string, id: string): Origin {
  * Which sessions a line can reach. A group reaches only what its author started there. A private chat reaches all they started
  * anywhere, as memories about someone come with them there. Nothing started in one chat is ever reachable from another group.
  */
-export type SessionScope = Pick<Origin, "room" | "owner"> & { everywhere?: boolean };
-export function sessionScope(channel: string, account: string): SessionScope {
-    return { room: reference(channel), owner: reference(account), everywhere: privatePartnerKey(channel) === account };
+export type SessionScope = Pick<Origin, "room" | "owner"> & { privateOwners?: readonly string[] };
+export function sessionScope(channel: string, account: string, people: People = NO_LINKS): SessionScope {
+    const scope = { room: reference(channel), owner: reference(account) };
+    if (privatePartnerKey(channel) !== account) return scope;
+    return { ...scope, privateOwners: people.accountsOf(account).map((id) => reference(id)) };
 }
 export function inScope(scope: SessionScope, s: Pick<Origin, "room" | "owner">): boolean {
-    return s.owner === scope.owner && (!!scope.everywhere || s.room === scope.room);
+    return scope.privateOwners ? scope.privateOwners.includes(s.owner) : s.owner === scope.owner && s.room === scope.room;
+}
+
+// Keep the original account on each session. Resolve linked owners before ordering and limiting the results.
+function scopeParams(scope: SessionScope) {
+    return [JSON.stringify(scope.privateOwners ?? [scope.owner]), scope.room, scope.privateOwners ? 1 : 0] as const;
 }
 /**
  * How a use of the program a session built went: a skill's own status, or crashed when it never reported back, as when the
@@ -181,13 +189,14 @@ export class SessionStore {
     focus(ref: SessionScope & Pick<Origin, "source">, key: SessionKey) {
         this.#db
             .prepare(`INSERT OR REPLACE INTO learningFocus(room,owner,session,run,source,at)
-            SELECT ?,owner,id,?,?,? FROM learningSessions WHERE id=? AND owner=? AND (room=? OR ?) AND json_extract(body,'$.run')=?`)
-            .run(ref.room, key.run, ref.source, this.#clock.now(), key.id, ref.owner, ref.room, ref.everywhere ? 1 : 0, key.run);
+            SELECT ?,?,id,?,?,? FROM learningSessions WHERE id=? AND owner IN (SELECT value FROM json_each(?))
+            AND (room=? OR ?) AND json_extract(body,'$.run')=?`)
+            .run(ref.room, ref.owner, key.run, ref.source, this.#clock.now(), key.id, ...scopeParams(ref), key.run);
     }
     focused(scope: SessionScope): Session | undefined {
         const row = this.#db
             .prepare(`SELECT s.body FROM learningFocus f JOIN learningSessions s
-            ON s.id=f.session AND s.owner=f.owner AND json_extract(s.body,'$.run')=f.run
+            ON s.id=f.session AND json_extract(s.body,'$.run')=f.run
             WHERE f.room=? AND f.owner=? AND f.at>?`)
             .get(scope.room, scope.owner, this.#clock.now() - 30 * 60_000);
         const s = row ? decode(row.body) : undefined;
@@ -209,8 +218,10 @@ export class SessionStore {
     list(scope?: SessionScope): Session[] {
         const rows = scope
             ? this.#db
-                  .prepare("SELECT body FROM learningSessions WHERE owner=? AND (room=? OR ?) ORDER BY updated DESC,id DESC LIMIT 12")
-                  .all(scope.owner, scope.room, scope.everywhere ? 1 : 0)
+                  .prepare(
+                      "SELECT body FROM learningSessions WHERE owner IN (SELECT value FROM json_each(?)) AND (room=? OR ?) ORDER BY updated DESC,id DESC LIMIT 12",
+                  )
+                  .all(...scopeParams(scope))
             : this.#db.prepare("SELECT body FROM learningSessions ORDER BY updated DESC,id DESC LIMIT 40").all();
         return rows.map((row) => decode(row.body));
     }

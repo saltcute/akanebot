@@ -5,6 +5,7 @@ import { act, api, confirm, count, Events, forgotten, ModalTitle, showModal, tic
 const reasons = new Map<string, string>([
     ["stale_session", "The quoted run has ended or is unavailable to this account. Reply to the latest update."],
     ["inapplicable_control", "Akane identified the task but could not apply the instruction."],
+    ["no_session", "No research task is available to this operator in this chat."],
     ["ambiguous_session", "Name the research task, or choose a conversation on the Learning tab."],
     ["lookup_unavailable", "No approved lookup matched this request, or this message was ineligible."],
     ["invalid_identifier", "The supplied public identifier does not fit this lookup."],
