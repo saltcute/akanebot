@@ -1400,7 +1400,6 @@ export class Runtime {
                 checkIn,
                 recent,
                 accounts,
-                window,
             );
         }
     }
@@ -1761,6 +1760,15 @@ export class Runtime {
                 ? await this.#lessons?.attend(key, newMessages, {
                       clock,
                       meantForHer,
+                      conversation: (account, id) => {
+                          // Mark only this operator's earlier lines, even when someone else uses the same display name.
+                          const earlier = window.slice(
+                              0,
+                              window.findIndex((m) => m.messageId === id),
+                          );
+                          const own = earlier.filter((m) => isSpoken(m) && !m.isSelf && !m.forwarded && userKey(m) === account);
+                          return renderTranscript(window, persona, firstNewIndex, undefined, numberNewMessages(own));
+                      },
                       explicit: features.isExplicit,
                       abilities: this.#abilities(),
                       persona,

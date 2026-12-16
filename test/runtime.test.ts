@@ -1559,7 +1559,7 @@ describe("Runtime", () => {
                     },
                     intent: (req) =>
                         JSON.stringify(
-                            req.transcript.includes("Steam")
+                            JSON.parse(req.transcript).line.includes("Steam")
                                 ? intent
                                 : {
                                       request: "guide",
@@ -1625,7 +1625,7 @@ describe("Runtime", () => {
                 {
                     intent: (req) =>
                         JSON.stringify(
-                            req.transcript.includes("Steam")
+                            JSON.parse(req.transcript).line.includes("Steam")
                                 ? intent
                                 : { request: "guide", skill: "none", guidance: direction, interested: true, subject: "" },
                         ),
@@ -1697,7 +1697,7 @@ describe("Runtime", () => {
                         },
                         intent: (req) =>
                             JSON.stringify(
-                                req.transcript.includes("Steam")
+                                JSON.parse(req.transcript).line.includes("Steam")
                                     ? intent
                                     : { request: "guide", skill: "none", guidance: "Scrape the public page", interested: true, subject: "" },
                             ),
@@ -1775,7 +1775,9 @@ describe("Runtime", () => {
                 {
                     intent: (req) =>
                         JSON.stringify(
-                            req.transcript.includes("Steam") ? intent : { request: "status", subject: "", skill: "none", interested: true },
+                            JSON.parse(req.transcript).line.includes("Steam")
+                                ? intent
+                                : { request: "status", subject: "", skill: "none", interested: true },
                         ),
                     update: (req) => {
                         const { findings } = JSON.parse(req.volatile);
@@ -1807,7 +1809,7 @@ describe("Runtime", () => {
             const none = { request: "none", skill: "none", subject: "", interested: true };
             const { adapter, settle, reply, learning, catalog, runtime } = await school(
                 {},
-                { intent: (req) => JSON.stringify(req.transcript.includes("Steam") ? intent : none) },
+                { intent: (req) => JSON.stringify(JSON.parse(req.transcript).line.includes("Steam") ? intent : none) },
             );
             const asked = { name: "STEAM_API_KEY", purpose: "A free Steam Web API key from the Steam developer page" };
             if (learning.review) learning.review.build = async () => ({ ...blockedFixture, keys: [asked], blocker: "Needs a Steam API key." });
@@ -1835,7 +1837,9 @@ describe("Runtime", () => {
                 {
                     intent: (req) =>
                         JSON.stringify(
-                            req.transcript.includes("Steam") ? intent : { request: "status", skill: "none", subject: "", interested: true },
+                            JSON.parse(req.transcript).line.includes("Steam")
+                                ? intent
+                                : { request: "status", skill: "none", subject: "", interested: true },
                         ),
                 },
             );
@@ -1997,7 +2001,9 @@ describe("Runtime", () => {
                 {
                     intent: (req) =>
                         JSON.stringify(
-                            req.transcript.includes("Steam") ? intent : { request: "none", skill: "none", subject: "", interested: false },
+                            JSON.parse(req.transcript).line.includes("Steam")
+                                ? intent
+                                : { request: "none", skill: "none", subject: "", interested: false },
                         ),
                 },
             );
@@ -2107,15 +2113,22 @@ describe("Runtime", () => {
             expect(topics).toEqual(["artwork search"]);
             catalog.close();
         });
-        it("shows the intent model what she just said, and nobody else's lines", async () => {
+        it("shows intent the working window and marks only the requesting account’s earlier lines", async () => {
             const { adapter, settle, reply, catalog } = await multipleSessions();
+            adapter.say("admin", "@akane show me landscapes");
+            await settle();
             adapter.say("guest", "@akane my secret plan");
             await settle();
             adapter.say("admin", "@akane use English then");
             await settle();
             const call = reply.calls.filter((r) => r.schema === intentSchema).at(-1);
-            expect(JSON.parse(call?.transcript ?? "{}").said).toEqual(["哈哈"]);
-            expect(call?.transcript).not.toContain("secret");
+            const { conversation, line } = JSON.parse(call?.transcript ?? "{}");
+            expect(line).toBe("@akane use English then");
+            expect(conversation).toContain("#1 admin: @akane show me landscapes");
+            expect(conversation).toContain("guest: @akane my secret plan");
+            expect(conversation).toContain("(you): 哈哈");
+            expect(conversation).not.toContain("#2");
+            expect(conversation).not.toContain("cli:admin");
             catalog.close();
         });
         it("resumes a completed task from chat, keeps only requested preferences and forgets derived work", async () => {
@@ -2425,7 +2438,9 @@ describe("Runtime", () => {
             adapter.say("admin", "@akane who drew this? [img:https://example.com/p.png]");
             adapter.say("guest", "@akane secret other request");
             await settle();
-            expect(reply.calls[0]?.transcript).toBe(JSON.stringify({ line: "@akane who drew this?" }));
+            const { line, conversation } = JSON.parse(reply.calls[0]?.transcript ?? "{}");
+            expect(line).toBe("@akane who drew this?");
+            expect(conversation).toContain("guest: @akane secret other request");
             expect(reply.calls[0]?.images).toBeUndefined();
             expect(topics).toEqual(["discover"]);
             expect(catalog.selected()).toBeUndefined();
