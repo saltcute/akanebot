@@ -109,7 +109,7 @@ import {
 } from "./reply/prompt.ts";
 import { type ContextGroup, copiesExcerpt, RecentConversations } from "./reply/recent-context.ts";
 import { type Pacing, readingDelay, thinkingDelay, typingDelay, typingTime } from "./reply/timing.ts";
-import { forVoice, spokenLength, type VoiceDeclined, type VoiceOffer, voiceChance, voiceNote, voiceRequestNote, withoutCues } from "./reply/voice.ts";
+import { forVoice, spokenLength, VOICE_UNAVAILABLE, voiceNote, withoutCues } from "./reply/voice.ts";
 import { changeBranch, checkoutState, commitToBranch, fastForward, stackChange } from "./skills/apply.ts";
 import { type ActiveSkill, type Catalog, evaluate, type ProviderAction, type SkillAction } from "./skills/catalog.ts";
 import type { Verification } from "./skills/change.ts";
@@ -446,7 +446,6 @@ export class Runtime {
     #searchRng: Rng;
     #imageRng: Rng;
     #linkRng: Rng;
-    #voiceRng: Rng;
     #consideredLinks = new Map<string, number>();
     #fetchedImages = new WeakMap<ChatImage, Promise<FetchedImage>>();
     #lastImageSentAt = new Map<string, number>();
@@ -506,7 +505,6 @@ export class Runtime {
         this.#searchRng = options.rng.fork("search");
         this.#imageRng = options.rng.fork("images");
         this.#linkRng = options.rng.fork("links");
-        this.#voiceRng = options.rng.fork("voice");
         this.vitals = new Vitals({ clock: options.clock, persona: () => this.#persona, store: options.memoryStore });
         if (options.routine) {
             this.#routine = new Routine({
@@ -1914,11 +1912,11 @@ export class Runtime {
         const requested = features.asksForPicture && decision.addressed;
         const offerState = { requested, mood: day.mood, affinity: speakContext.affinity, battery };
         const { offered, declined } = technical || source ? NO_OFFER : await this.#offerImages(channel, newMessages, now, offerState);
-        const voice =
-            source || lesson
-                ? undefined
-                : this.#offerVoice(channel, { ...offerState, requested: features.asksForVoice && decision.addressed }, technical);
         const speech = this.#options.speech;
+        const voiceRequested = features.asksForVoice && decision.addressed;
+        const canSpeak = speech && channel.adapter.sendVoice && channel.adapter.voiceFormat && this.vitals.voicesToday() < persona.voice.dailyCap;
+        if (canSpeak) trace.record("voice.offered", { channel: key, detail: { requested: voiceRequested } });
+        else if (voiceRequested) trace.record("voice.declined", { channel: key, detail: { reason: "unable" } });
         // Give her the platform's evidence, never the gate's guess about who is talking to her.
         const notifications = newMessages
             .filter((message) => !message.forced && (message.mentionsSelf || message.repliesToSelf))
@@ -2004,8 +2002,8 @@ export class Runtime {
                   ]
                 : []),
             ...(requested && !technical && !going ? [pictureRequestNote(declined)] : []),
-            ...(voice?.kind === "offered" && speech ? [voiceNote(voice.requested, persona.voice.maxChars, speech.cues.guidance)] : []),
-            ...(voice?.kind === "declined" ? [voiceRequestNote(voice.reason)] : []),
+            ...(canSpeak ? [voiceNote(voiceRequested, persona.voice.maxChars, speech.cues.guidance)] : []),
+            ...(voiceRequested && !canSpeak ? [VOICE_UNAVAILABLE] : []),
             ...(forced ? [forcedNote(persona)] : []),
             ...(explicit ? [EXPLICIT_NOTE] : []),
             ...(going?.program
@@ -2156,8 +2154,8 @@ export class Runtime {
         // A multiline skill result is one message. Splitting it into chat bursts would drop rows at the burst cap.
         const written = fallback ? draft.messages : shouldReply ? toBursts(draft.messages, lowBattery ? 1 : undefined) : [];
         // She talks only when code offered it and she chose to. Whatever she wrote for her voice is otherwise typed, without its cues.
-        const spoken = voice?.kind === "offered" && speech && draft.voice ? this.#spoken(key, idField, written, speech) : undefined;
-        const bursts = !fallback && speech && (voice?.kind === "offered" || draft.voice) ? withoutCues(written, speech.cues.strip) : written;
+        const spoken = canSpeak && draft.voice ? this.#spoken(key, idField, written, speech) : undefined;
+        const bursts = !fallback && speech && (canSpeak || draft.voice) ? withoutCues(written, speech.cues.strip) : written;
         const sent = shouldReply || going?.program ? going : undefined;
         const posting = sent?.program && sent.picture.post ? { ...sent.picture.post, description: sent.picture.description } : undefined;
         const picked = sent && !sent.program ? sent.image : undefined;
@@ -2222,11 +2220,28 @@ export class Runtime {
 
         // The model says which message it answered. Without that, only someone who spoke to her is a safe guess.
         const answering = chosen ? answered : decision.addressed ? asker : undefined;
+        const recordReply = (own: ChatMessage) => {
+            if (lesson?.session && (answering?.messageId === lesson.id || (!answering && newMessages.length === 1))) {
+                channel.checkIns.set(own.messageId, { ...lesson.session, stage: "conversation" });
+            }
+            perception.recordOwn(own);
+            this.memory.recordOwn(own);
+        };
         lease.setState("sending");
         // A voice message that couldn't be recorded is typed instead, the way anyone would.
         let lines = bursts;
         if (spoken !== undefined) {
-            const reply = { seenSeq, addressed: decision.addressed, lease, skipShare: forced !== undefined, lostContext, window, typed, chosen };
+            const reply = {
+                seenSeq,
+                addressed: decision.addressed,
+                lease,
+                skipShare: forced !== undefined,
+                lostContext,
+                window,
+                typed,
+                chosen,
+                recordReply,
+            };
             const said = await this.#sendVoice(channel, spoken, idField, { ...reply, ...(answering ? { answering } : {}) });
             if (said === "stopped") return;
             if (said === "said") lines = [];
@@ -2265,11 +2280,7 @@ export class Runtime {
             perception.settle(seenSeq);
             this.vitals.spend(1);
             const own = ownMessage(channel.ref, outcome.messageId, text, clock.now(), persona.name, quote ? quoteOf(quote) : undefined);
-            if (lesson?.session && (answering?.messageId === lesson.id || (!answering && newMessages.length === 1))) {
-                channel.checkIns.set(own.messageId, { ...lesson.session, stage: "conversation" });
-            }
-            perception.recordOwn(own);
-            this.memory.recordOwn(own);
+            recordReply(own);
         }
         if (picked) {
             const skipShare = forced !== undefined || wordsOut;
@@ -2436,29 +2447,6 @@ export class Runtime {
         return { offered };
     }
 
-    /**
-     * Rolled before she writes, so the reply model only hears she could talk when code agrees. Undefined when she types and
-     * nobody asked her not to. A technical answer is only ever spoken when someone asks to hear it.
-     */
-    #offerVoice(channel: Channel, state: OfferState, technical: boolean): VoiceOffer | undefined {
-        const { trace, speech } = this.#options;
-        const key = channelKey(channel.ref);
-        const settings = this.#persona.voice;
-        const decline = (reason: VoiceDeclined, chance?: number): VoiceOffer | undefined => {
-            if (!state.requested) return undefined;
-            const rolled = chance === undefined ? {} : { chance };
-            trace.record("voice.declined", { channel: key, detail: { reason, ...rolled } });
-            return { kind: "declined", reason, ...rolled };
-        };
-        const able = !!speech && !!channel.adapter.sendVoice && !!channel.adapter.voiceFormat;
-        if (!able || this.vitals.voicesToday() >= settings.dailyCap) return decline("unable");
-        if (technical && !state.requested) return undefined;
-        const chance = voiceChance(settings, state);
-        if (!this.#voiceRng.chance(chance)) return decline("unwilling", chance);
-        trace.record("voice.offered", { channel: key, detail: { requested: state.requested, chance } });
-        return { kind: "offered", requested: state.requested, chance };
-    }
-
     /** Her lines as one voice message, or undefined when they're typed after all: code doesn't work out loud, and her limit holds. */
     #spoken(key: string, idField: { messageId?: string }, written: readonly string[], speech: SpeechBackend): string | undefined {
         const text = forVoice(written);
@@ -2487,6 +2475,7 @@ export class Runtime {
             window: readonly ChatMessage[];
             typed: number;
             answering?: ChatMessage;
+            recordReply: (own: ChatMessage) => void;
             chosen: boolean;
         },
     ): Promise<"said" | "unrecorded" | "stopped"> {
@@ -2543,8 +2532,7 @@ export class Runtime {
             ...ownMessage(channel.ref, outcome.messageId, renderOwnVoice(words), clock.now(), this.#persona.name, quote ? quoteOf(quote) : undefined),
             spoken,
         };
-        perception.recordOwn(own);
-        this.memory.recordOwn(own);
+        reply.recordReply(own);
         return "said";
     }
 

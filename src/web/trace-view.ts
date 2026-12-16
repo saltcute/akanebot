@@ -84,8 +84,8 @@ const SHOWN_KEYS: Readonly<Record<string, readonly string[]>> = {
     "reply.skill_fallback": ["result", "category", "picture"],
     "routine.change": ["activity", "present"],
     "send.blocked": ["reason", "own", "sample", "share", "maxShare", "recent", "tokens"],
-    "voice.offered": ["requested", "chance"],
-    "voice.declined": ["reason", "chance"],
+    "voice.offered": ["requested"],
+    "voice.declined": ["reason"],
     "voice.typed": ["reason", "length"],
     "voice.failed": ["result"],
 };

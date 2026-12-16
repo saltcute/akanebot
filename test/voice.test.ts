@@ -9,7 +9,7 @@ import { createSpeechBackend, describeSpeechConfig, missingSpeechKey, speechConf
 import { toBursts } from "../src/reply/bursts.ts";
 import { SendGuard } from "../src/reply/guards.ts";
 import { renderOwnVoice } from "../src/reply/prompt.ts";
-import { forVoice, spokenLength, voiceChance, voiceNote, voiceRequestNote, withoutCues } from "../src/reply/voice.ts";
+import { forVoice, spokenLength, VOICE_UNAVAILABLE, voiceNote, withoutCues } from "../src/reply/voice.ts";
 import { oggOpus, oggPage, opusHeaders } from "./fixtures.ts";
 
 const FISH = fishSpeechConfigSchema.parse({ type: "fish", model: "s3-pro", voice: "voice-id" });
@@ -189,15 +189,6 @@ describe("what she says out loud", () => {
         expect(toBursts(["[sent a voice message: 好吧]", "嗯"])).toEqual(["嗯"]);
     });
 
-    it("comes to mind as often as her persona and her day say, and more when she's asked", () => {
-        const settings = { whim: 0.1, requestRate: 0.8, dailyCap: 5, maxChars: 100 };
-        const day = { mood: 0, affinity: 0, battery: 1 };
-        expect(voiceChance(settings, { ...day, requested: false })).toBeCloseTo(0.1);
-        expect(voiceChance(settings, { ...day, requested: true })).toBeCloseTo(0.8);
-        expect(voiceChance({ ...settings, whim: 0 }, { ...day, mood: 1, requested: false })).toBe(0);
-        expect(voiceChance(settings, { ...day, battery: 0, requested: true })).toBe(0);
-    });
-
     it("is explained to her with how her voice reads cues, and declining says she's typing", () => {
         const note = voiceNote(true, 120, FISH_CUES.guidance);
         expect(note).toContain("Someone asked you for a voice message");
@@ -205,9 +196,9 @@ describe("what she says out loud", () => {
         expect(note).toContain("under 120 characters");
         expect(note).toContain("[laughing]");
         expect(note).toContain("what's going on with you right now");
-        expect(voiceNote(false, 120, "")).toContain("in the mood to say this one out loud");
-        expect(voiceRequestNote("unwilling")).toContain("don't act as if you sent one");
-        expect(voiceRequestNote("unable")).toContain("can't send one right now");
+        expect(voiceNote(false, 120, "")).toContain("You can send a voice message or type");
+        expect(VOICE_UNAVAILABLE).toContain("don't act as if you sent one");
+        expect(VOICE_UNAVAILABLE).toContain("can't send one right now");
     });
 });
 

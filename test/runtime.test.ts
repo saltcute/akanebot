@@ -714,7 +714,7 @@ describe("Runtime", () => {
                 gate: { addressedToMe: "yes", asksForVoice: true },
                 intentRole: true,
                 speech: new FakeSpeech(),
-                persona: { voice: { whim: 0, requestRate: 1, dailyCap: 1, maxChars: 40 } },
+                persona: { voice: { dailyCap: 1, maxChars: 40 } },
                 reply: () => JSON.stringify({ shouldReply: true, voice: true, messages: ["好呀"] }),
             });
             adapter.say("admin", "@akane 发个语音听听");
@@ -6371,7 +6371,7 @@ describe("recent conversation from connected groups", () => {
 });
 
 describe("voice messages", () => {
-    const voice: Persona["voice"] = { whim: 0, requestRate: 1, dailyCap: 5, maxChars: 40 };
+    const voice: Persona["voice"] = { dailyCap: 5, maxChars: 40 };
     const willing: Partial<Persona> = { voice };
     const asked: Partial<GateFeatures> = { addressedToMe: "yes", asksForVoice: true };
     const spoken = JSON.stringify({ shouldReply: true, voice: true, messages: ["[laughing] 好啦好啦", "@alice 听到了吧"] });
@@ -6390,7 +6390,7 @@ describe("voice messages", () => {
         expect(speech.calls.map(({ text, format }) => [text, format])).toEqual([["[laughing] 好啦好啦 alice 听到了吧", "mp3"]]);
         expect(adapter.sent).toEqual([]);
         expect(adapter.sentVoices).toHaveLength(1);
-        expect(trace.ofKind("voice.offered")[0]?.detail).toEqual({ requested: true, chance: 1 });
+        expect(trace.ofKind("voice.offered")[0]?.detail).toEqual({ requested: true });
         // She remembers it as the words she said.
         adapter.say("alice", "@akane 再来一个");
         await settle();
@@ -6415,41 +6415,46 @@ describe("voice messages", () => {
         expect(again.runtime.conversation("cli:group")?.messages.find((message) => message.isSelf)?.spoken).toEqual(said);
     });
 
-    it("types what she wrote for her voice, without its cues, when code didn't let her talk", async () => {
+    it("can choose voice without being asked", async () => {
         const speech = new FakeSpeech();
-        const { adapter, settle, reply } = await setup({ speech, persona: willing, gate: { addressedToMe: "yes" }, reply: () => spoken });
+        const { adapter, settle, reply, trace } = await setup({ speech, persona: willing, gate: { addressedToMe: "yes" }, reply: () => spoken });
         adapter.say("alice", "@akane 在吗");
         await settle();
-        expect(reply.calls[0]?.volatile).not.toContain("voice message");
-        expect(speech.calls).toEqual([]);
-        expect(adapter.sent.map(({ text }) => text)).toEqual(["好啦好啦", "@alice 听到了吧"]);
+        expect(reply.calls[0]?.volatile).toContain("You can send a voice message or type");
+        expect(trace.ofKind("voice.offered")[0]?.detail).toEqual({ requested: false });
+        expect(adapter.sentVoices).toHaveLength(1);
+        expect(adapter.sent).toEqual([]);
     });
 
-    it("can feel like talking unasked, and still type if she'd rather", async () => {
-        const speech = new FakeSpeech();
-        const persona = { voice: { whim: 1, requestRate: 0, dailyCap: 5, maxChars: 40 } };
-        const { adapter, settle, reply } = await setup({ speech, persona, gate: { addressedToMe: "yes" }, reply: () => "[sighing] 哈哈" });
-        adapter.say("alice", "@akane 在吗");
+    it("can speak a technical answer without a voice request", async () => {
+        const { adapter, settle } = await setup({
+            speech: new FakeSpeech(),
+            persona: willing,
+            gate: { addressedToMe: "yes", isTechnical: true, domain: "web", difficulty: 2 },
+            technical: () => JSON.stringify({ shouldReply: true, voice: true, messages: ["依赖变了就会再跑一次"] }),
+        });
+        adapter.say("alice", "@akane useEffect 依赖数组干嘛的");
         await settle();
-        expect(reply.calls[0]?.volatile).toContain("in the mood to say this one out loud");
+        expect(adapter.sentVoices).toHaveLength(1);
+        expect(adapter.sent).toEqual([]);
+    });
+
+    it.each([true, false])("can choose text (voice requested = %s)", async (requested) => {
+        const speech = new FakeSpeech();
+        const { adapter, settle, reply } = await setup({
+            speech,
+            persona: willing,
+            gate: { addressedToMe: "yes", asksForVoice: requested },
+            reply: () => JSON.stringify({ shouldReply: true, voice: false, messages: ["[sighing] 哈哈"] }),
+        });
+        adapter.say("alice", requested ? "@akane 发个语音" : "@akane 在吗");
+        await settle();
+        expect(reply.calls[0]?.volatile).toContain("You can send a voice message or type");
         expect(speech.calls).toEqual([]);
         expect(adapter.sent.map(({ text }) => text)).toEqual(["哈哈"]);
     });
 
-    it("is told she's typing when asked but not up for it, or when she can't", async () => {
-        const unwilling = await setup({
-            speech: new FakeSpeech(),
-            persona: { voice: { ...voice, requestRate: 0 } },
-            gate: asked,
-            reply: () => spoken,
-        });
-        unwilling.adapter.say("alice", "@akane 发个语音");
-        await unwilling.settle();
-        expect(unwilling.reply.calls[0]?.volatile).toContain("you don't feel like talking out loud right now");
-        expect(unwilling.adapter.sentVoices).toEqual([]);
-        expect(unwilling.adapter.sent.map(({ text }) => text)).toEqual(["好啦好啦", "@alice 听到了吧"]);
-        expect(unwilling.trace.ofKind("voice.declined")[0]?.detail).toEqual({ reason: "unwilling", chance: 0 });
-
+    it("is told she's typing when asked without a speech backend", async () => {
         const voiceless = await setup({ persona: willing, gate: asked });
         voiceless.adapter.say("alice", "@akane 发个语音");
         await voiceless.settle();
@@ -6466,6 +6471,7 @@ describe("voice messages", () => {
         await settle();
         expect(adapter.sentVoices).toHaveLength(1);
         expect(reply.calls.at(-1)?.volatile).toContain("you can't send one right now");
+        expect(adapter.sent.map(({ text }) => text)).toEqual(["好啦好啦", "@alice 听到了吧"]);
     });
 
     it("types one that runs past her limit, or that has code in it", async () => {

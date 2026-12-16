@@ -57,9 +57,7 @@ savedImages:
   requestRate: 0.95 # the same chance when someone asks her for a picture. Otherwise she can't be bothered and says so
   maxKept: 200 # past this, the ones she's never used and likes least get deleted
 
-voice: # voice messages, only where config has a speech voice and the app takes them
-  whim: 0.06 # chance a casual reply could go out as a voice message, on an ordinary day with someone she's neutral about. Mood, liking the person and energy move it; she still only talks when she feels like it
-  requestRate: 0.8 # the same chance when someone asks her for a voice message. Otherwise she types and says no
+voice: # the reply model chooses whether to speak or type whenever the app and speech settings support voice
   dailyCap: 500 # most voice messages a day
   maxChars: 500 # most she says in one, cues not counted. A longer one is typed instead
 
