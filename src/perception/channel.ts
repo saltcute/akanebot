@@ -1,4 +1,4 @@
-import { type ChatImage, type ChatMessage, chatKind, type ForwardedLine, type MessageReaction } from "../adapters/types.ts";
+import { type ChatImage, type ChatMessage, chatKind, type ForwardedLine, isPassiveBot, type MessageReaction } from "../adapters/types.ts";
 import type { Candidate } from "../body/actor.ts";
 import type { CancelTimer, Clock } from "../lib/clock.ts";
 
@@ -13,6 +13,7 @@ export type PerceptionTiming = {
 };
 
 const NORMAL_PRIORITY = 1;
+export const MAX_BOTS_IN_WINDOW = 5;
 const MAX_EVENTS_IN_WINDOW = 5;
 export const ADDRESSED_PRIORITY = 10;
 export const IMAGE_PLACEHOLDER = "[image]";
@@ -46,6 +47,7 @@ function withImageDescribed(lines: readonly ForwardedLine[], image: ChatImage, d
 
 /** In a private chat everything the other person says is said to her. */
 export function isAddressed(message: ChatMessage): boolean {
+    if (isPassiveBot(message)) return false;
     return message.mentionsSelf || message.repliesToSelf || (chatKind(message) === "private" && !message.isSelf && !message.groupEvent);
 }
 
@@ -88,6 +90,12 @@ export class ChannelPerception {
 
     /** Keeps a message as context without it ever counting as new or waking the agent. */
     recordSeen(message: ChatMessage): void {
+        if (isPassiveBot(message)) {
+            const bots = this.#window.filter((entry) => isPassiveBot(entry.message));
+            const limit = Math.min(MAX_BOTS_IN_WINDOW, this.#timing.windowSize - 1);
+            if (limit === 0) return;
+            if (bots.length >= limit) this.#window = this.#window.filter((entry) => entry !== bots[0]);
+        }
         this.#window.push({ message, seq: 0 });
         if (this.#window.length > this.#timing.windowSize) this.#window.shift();
     }

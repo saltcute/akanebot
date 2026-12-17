@@ -91,6 +91,9 @@ control:
   commandPrefix: /akanebot
   # platform:userId of each admin. These can run mute, unmute, kill, resume and status.
   admins: []
+  # Additional bot accounts across groups, e.g. ["qq:123456789"]. Platform bot flags also apply.
+  # Their last five messages provide context when a person speaks. They never trigger a reply.
+  bots: []
   # Default for labels without their own setting. Use none, speakerOnly or filtered.
   contextPoolDefault: filtered
   # To keep two circles separate, allow their own excerpts and disable the common pool by default.

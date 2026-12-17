@@ -284,6 +284,66 @@ async function setup(options: Setup) {
 }
 
 describe("Runtime", () => {
+    describe("passive group bots", () => {
+        const control = { bots: ["cli:weather"] };
+
+        it("keeps a bot mention as background without waking, answering or remembering it", async () => {
+            const { adapter, gate, reply, memoryStore, settle } = await setup({ control });
+            const bot = adapter.say("weather", "@akane snow");
+            await settle(6000);
+            expect(gate.calls).toHaveLength(0);
+            expect(adapter.sent).toHaveLength(0);
+            adapter.say("alice", "@akane cold?");
+            await settle();
+            for (const model of [gate, reply]) expect(model.calls[0]?.transcript).toContain("[bot] weather: @akane snow");
+            expect(memoryStore.openSegment("cli:group").map((m) => m.messageId)).not.toContain(bot);
+        });
+
+        it("doesn't postpone a human turn or give a trailing bot a reply number", async () => {
+            const { adapter, clock, reply, settle, trace, vision } = await setup({ control });
+            const human = adapter.say("alice", "@akane cold?");
+            await clock.advance(900);
+            const bot = adapter.say("weather", "@akane snow [img:https://example.com/snow.png]");
+            await settle(100);
+            expect(reply.calls[0]?.transcript).toContain("#1 alice");
+            expect(reply.calls[0]?.transcript).toContain("[bot] weather");
+            expect(reply.calls[0]?.transcript).not.toContain("#2");
+            expect(adapter.sent[0]?.replyToMessageId).toBe(human);
+            expect(runtimeDecisions(trace, bot)).not.toContain("gate.decision");
+            expect(vision.calls).toHaveLength(0);
+        });
+
+        it("keeps muted bot posts out of memory and respects withdrawal", async () => {
+            const { adapter, gate, settle, memoryStore } = await setup({ control });
+            adapter.say("admin", "/akanebot mute 5");
+            const removed = adapter.say("weather", "old forecast");
+            adapter.say("weather", "new forecast");
+            adapter.remove([removed]);
+            adapter.say("admin", "/akanebot unmute");
+            adapter.say("alice", "@akane cold?");
+            await settle();
+            expect(gate.calls[0]?.transcript).toContain("[bot] weather: new forecast");
+            expect(gate.calls[0]?.transcript).not.toContain("old forecast");
+            expect(memoryStore.openSegment("cli:group").some((m) => m.sender.id === "weather")).toBe(false);
+            expect(memoryStore.getRelationship("cli:group", "cli:weather")).toBeUndefined();
+        });
+
+        it("keeps five automated posts across a restart without crowding out the human or digesting the posts", async () => {
+            const first = await setup({ control });
+            first.adapter.say("alice", "forecast please");
+            await first.settle();
+            for (let i = 0; i < 50; i++) first.adapter.say("weather", `update ${i}`);
+            const second = await setup({ memoryStore: first.memoryStore });
+            second.adapter.say("alice", "@akane cold?");
+            await second.settle();
+            const transcript = second.gate.calls[0]?.transcript;
+            expect(transcript).toContain("forecast please");
+            expect(transcript?.match(/\[bot\]/g)).toHaveLength(5);
+            expect(transcript).toContain("update 49");
+            expect(second.memoryStore.openSegment("cli:group").some((m) => m.sender.id === "weather")).toBe(false);
+        });
+    });
+
     describe("learned skills", () => {
         const line = "@akane 这个视频讲啥 BV1xx411c7mD";
         const choice = { useSkill: "Video info", skillInput: "BV1xx411c7mD" };

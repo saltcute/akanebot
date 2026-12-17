@@ -2,9 +2,10 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { ChatMessage, MessageReaction, Platform, QuotedMessage } from "../adapters/types.ts";
-import { channelKey } from "../adapters/types.ts";
+import { channelKey, chatKind } from "../adapters/types.ts";
 import { NO_LINKS, type People } from "../control/people.ts";
 import type { Usage } from "../llm/backend.ts";
+import { MAX_BOTS_IN_WINDOW } from "../perception/channel.ts";
 
 export type MemoryKind = "episode" | "fact" | "claim" | "event";
 
@@ -188,6 +189,7 @@ type LoggedRow = {
     displayName: string;
     accountName: string | null;
     isSelf: number;
+    isBot: number;
     text: string;
     sentAt: number;
     reactions: string | null;
@@ -216,7 +218,7 @@ const SAVED_IMAGE_VIEW_COLUMNS =
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS rawLog (
     channel TEXT NOT NULL, messageId TEXT NOT NULL, userKey TEXT NOT NULL, displayName TEXT NOT NULL,
-    isSelf INTEGER NOT NULL, text TEXT NOT NULL, sentAt INTEGER NOT NULL,
+    isSelf INTEGER NOT NULL, isBot INTEGER NOT NULL DEFAULT 0, text TEXT NOT NULL, sentAt INTEGER NOT NULL,
     attended INTEGER NOT NULL DEFAULT 0, segmented INTEGER NOT NULL DEFAULT 0, reactions TEXT, replyTo TEXT, accountName TEXT,
     seen INTEGER NOT NULL DEFAULT 0, cleared INTEGER NOT NULL DEFAULT 0, spoken TEXT,
     PRIMARY KEY (channel, messageId)
@@ -286,10 +288,10 @@ export class MemoryStore {
         this.#db.close();
     }
 
-    /** `seen` is for a message that went by while she was muted: on her screen, but not read until she next looks. */
+    /** `seen` keeps muted messages and passive bot posts on screen across restarts without marking them attended. */
     logMessage(message: ChatMessage, userKey: string, attended: boolean, seen = false): void {
         this.#run(
-            "INSERT OR IGNORE INTO rawLog (channel, messageId, userKey, displayName, isSelf, text, sentAt, attended, replyTo, accountName, seen, spoken) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO rawLog (channel, messageId, userKey, displayName, isSelf, text, sentAt, attended, replyTo, accountName, seen, spoken, isBot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             channelKey(message),
             message.messageId,
             userKey,
@@ -302,6 +304,7 @@ export class MemoryStore {
             message.sender.accountName ?? null,
             seen ? 1 : 0,
             message.spoken ?? null,
+            message.sender.isBot ? 1 : 0,
         );
     }
 
@@ -313,6 +316,7 @@ export class MemoryStore {
         if (!columns.includes("accountName")) this.#db.exec("ALTER TABLE rawLog ADD COLUMN accountName TEXT");
         if (!columns.includes("seen")) this.#db.exec("ALTER TABLE rawLog ADD COLUMN seen INTEGER NOT NULL DEFAULT 0");
         if (!columns.includes("cleared")) this.#db.exec("ALTER TABLE rawLog ADD COLUMN cleared INTEGER NOT NULL DEFAULT 0");
+        if (!columns.includes("isBot")) this.#db.exec("ALTER TABLE rawLog ADD COLUMN isBot INTEGER NOT NULL DEFAULT 0");
         if (!columns.includes("spoken")) this.#db.exec("ALTER TABLE rawLog ADD COLUMN spoken TEXT");
         // Everything remembered before sharing existed stays in its own group.
         const memoryColumns = this.#all<{ name: string }>("PRAGMA table_info(memories)").map((column) => column.name);
@@ -352,8 +356,15 @@ export class MemoryStore {
     /** What was on her screen: what she read, plus what went by while she was muted and is still waiting to be read. */
     recentVisible(channel: string, limit: number): { message: ChatMessage; attended: boolean }[] {
         const rows = this.#all<LoggedRow>(
-            "SELECT * FROM rawLog WHERE channel = ? AND (attended = 1 OR seen = 1) AND cleared = 0 ORDER BY sentAt DESC, rowid DESC LIMIT ?",
+            `SELECT * FROM rawLog WHERE channel = ? AND (attended = 1 OR seen = 1) AND cleared = 0
+             AND (isBot = 0 OR isSelf = 1 OR rowid IN (
+                SELECT rowid FROM rawLog WHERE channel = ? AND isBot = 1 AND isSelf = 0 AND cleared = 0 AND (attended = 1 OR seen = 1)
+                ORDER BY sentAt DESC, rowid DESC LIMIT ?
+             ))
+             ORDER BY sentAt DESC, rowid DESC LIMIT ?`,
             channel,
+            channel,
+            chatKind(channel) === "group" ? Math.min(MAX_BOTS_IN_WINDOW, limit - 1) : limit,
             limit,
         );
         return rows.reverse().map((row) => ({ message: toChatMessage(row), attended: row.attended === 1 }));
@@ -1115,7 +1126,7 @@ function toChatMessage(row: LoggedRow): ChatMessage {
             id: row.userKey.slice(row.userKey.indexOf(":") + 1),
             displayName: row.displayName,
             ...(row.accountName ? { accountName: row.accountName } : {}),
-            isBot: false,
+            isBot: row.isBot === 1,
         },
         text: row.text,
         ...(row.reactions ? { reactions: JSON.parse(row.reactions) as MessageReaction[] } : {}),

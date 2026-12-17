@@ -2,7 +2,7 @@
 
 Every setting in the persona file, and whether code acts on it yet. "Validated" means the value is checked when the file loads but nothing uses it so far.
 
-When she reads a new message that @-mentions her or calls her by name, the reply model always decides whether to speak. This skips both the gate's random choice and the chance of just reacting with an emoji. The model can still choose silence. Only an admin's `/akanebot do` request requires an answer. Either way, the audit holds a reply whose content breaks a limit.
+When she reads a new message from a person that @-mentions her or calls her by name, the reply model always decides whether to speak. This skips both the gate's random choice and the chance of just reacting with an emoji. The model can still choose silence. Only an admin's `/akanebot do` request requires an answer. Either way, the audit holds a reply whose content breaks a limit.
 
 For other messages, `talkativeness` and `ignoreDirectAsks` affect the gate's first decision. Whenever the reply model gets a turn, it reads the conversation before deciding whether to draft anything.
 
@@ -52,6 +52,12 @@ people:
 For each of the person's other private chats, Akane considers the last 20 messages she attended within the past hour. Only the person's own eligible lines can appear as background in a private reply. Akane's replies, unread lines, sensitive content and requests for secrecy stay out. Only live messages approved by the gate qualify. Restarting clears those approvals.
 
 This works with `shareMemory: false` and no `contextPool`. Private excerpts never go to groups or other people. Each private chat keeps its own group pool settings, so giving one account access to a group leaves the others unchanged.
+
+## Other bots in groups
+
+Akane sees up to five recent bot posts in the working window, marked `[bot]`. She can discuss them when a person speaks. Even a direct mention from a bot leaves her attention and reply timing alone. Bot posts stay out of reply targets, reactions, relationship updates and memory extraction. The usual raw log retention applies.
+
+Discord and Telegram supply bot flags. Telegram posts sent as a channel or anonymous admin also count as bot posts. For QQ or other unmarked accounts, list platform account IDs under `control.bots` in `config.yaml`, for example `bots: ["qq:123456789"]`. Restart to apply the list across groups. Private chats keep their usual rules.
 
 ## Recent group context
 

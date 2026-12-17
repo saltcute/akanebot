@@ -12,7 +12,7 @@ import type {
     QuotedMessage,
     ReactionEvent,
 } from "./adapters/types.ts";
-import { channelKey, chatKind, privatePartnerKey } from "./adapters/types.ts";
+import { channelKey, chatKind, isPassiveBot, privatePartnerKey } from "./adapters/types.ts";
 import { type Attend, BodyActor, type BodyState, type Lease } from "./body/actor.ts";
 import { type DayState, dayState } from "./body/life.ts";
 import {
@@ -134,6 +134,7 @@ import { chooseSkill, renderSkillChoices, skillChoiceSchema } from "./skills/use
 
 export type ControlOptions = {
     commandPrefix: string;
+    bots?: readonly string[];
     /** `platform:userId` of each person allowed to run admin commands. */
     admins: readonly string[];
     contextPoolDefault?: ContextPoolDefault;
@@ -585,7 +586,14 @@ export class Runtime {
         await Promise.all(this.#options.adapters.map((adapter) => adapter.stop()));
     }
 
-    #onMessage(message: ChatMessage): void {
+    #classifySender(message: ChatMessage): ChatMessage {
+        if (message.isSelf || message.sender.isBot || chatKind(message) !== "group" || !this.#options.control.bots?.includes(userKey(message)))
+            return message;
+        return { ...message, sender: { ...message.sender, isBot: true } };
+    }
+
+    #onMessage(incoming: ChatMessage): void {
+        const message = this.#classifySender(incoming);
         const { trace, control } = this.#options;
         const key = channelKey(message);
         if (!this.#allowedChannels.has(key)) {
@@ -597,9 +605,10 @@ export class Runtime {
         if (observation !== "new") return;
 
         const channel = this.#channel(message);
+        const passive = isPassiveBot(message);
         const command = runCommand(message, {
             prefix: control.commandPrefix,
-            admins: control.admins,
+            admins: passive ? [] : control.admins,
             state: this.#state,
             learningOperators: this.#options.learning?.review?.build ? this.#options.learning.operators : undefined,
         });
@@ -617,7 +626,7 @@ export class Runtime {
             if (command.bodyEffect === "stop") this.body.goAway(KILL_REASON);
             if (command.bodyEffect === "resume") this.body.comeBack(KILL_REASON);
             if (command.forgetUser) this.#forgetUser(command.forgetUser);
-            if (command.ack) this.#inBackground(this.#acknowledge(channel, command.ack, command.urgent));
+            if (command.ack && !passive) this.#inBackground(this.#acknowledge(channel, command.ack, command.urgent));
             if (command.force !== undefined) this.#force(channel, message, command.force);
             return;
         }
@@ -1372,7 +1381,12 @@ export class Runtime {
     #admit(channel: Channel, message: ChatMessage): void {
         // Muted means she doesn't speak. The chat still goes by on her screen, and she reads it when she next looks.
         const muted = this.#state.isMuted(channelKey(channel.ref));
-        this.memory.recordIncoming(message, muted);
+        const passive = isPassiveBot(message);
+        this.memory.recordIncoming(message, muted || passive);
+        if (passive) {
+            channel.perception.recordSeen(message);
+            return;
+        }
         if (muted) channel.perception.recordOverheard(message);
         else {
             channel.perception.ingest(message);
@@ -1529,8 +1543,9 @@ export class Runtime {
             checkIns: new Map(),
             noticeEpoch: 0,
         };
-        for (const { message, attended } of this.memory.restoreWindow(key, this.#options.timing.windowSize)) {
-            if (attended) perception.recordSeen(message);
+        for (const row of this.memory.restoreWindow(key, this.#options.timing.windowSize)) {
+            const message = this.#classifySender(row.message);
+            if (row.attended || isPassiveBot(message)) perception.recordSeen(message);
             else perception.recordOverheard(message);
             if (!message.isSelf && !message.sender.isBot) channel.names.set(userKey(message), message.sender.displayName);
         }
@@ -1671,9 +1686,9 @@ export class Runtime {
         if (firstNewIndex === undefined) return;
         const seenSeq = perception.seq;
         const window = perception.window();
-        const messageId = window.findLast(isSpoken)?.messageId;
+        const newMessages = window.slice(firstNewIndex).filter(isHumanMessage);
+        const messageId = newMessages.at(-1)?.messageId;
         const idField = messageId ? { messageId } : {};
-        const newMessages = window.slice(firstNewIndex).filter((message) => isSpoken(message) && !message.isSelf);
         const shareContext = this.#recent.isSource(key);
         const replyNumbers = numberNewMessages(newMessages);
         const transcript = renderTranscript(window, persona, firstNewIndex, undefined, shareContext ? replyNumbers : undefined);
@@ -2644,6 +2659,7 @@ export class Runtime {
 
     /** Goes by account through people in config, so a nickname never gets anyone in. A window with no humans in it doesn't qualify. */
     #everyoneAllowsExplicit(window: readonly ChatMessage[]): boolean {
+        // A bot flag can also mean an anonymous human posting as a channel. Keep the consent check conservative.
         const humans = window.filter((message) => !message.isSelf && !message.groupEvent);
         return humans.length > 0 && humans.every((message) => this.#people.allowsExplicit(userKey(message)));
     }
@@ -2697,7 +2713,7 @@ export class Runtime {
         const looked: LookedAt[] = [];
         // What went by while she was muted is being read for the first time too, so its pictures count, under the same cap.
         const overheard = new Set(perception.overheard());
-        const unread = perception.window().filter((message, index) => (index >= firstNew || overheard.has(message)) && !message.isSelf);
+        const unread = perception.window().filter((message, index) => (index >= firstNew || overheard.has(message)) && isHumanMessage(message));
         const withImages = unread
             .filter((message) => message.images?.length && message.text.includes(IMAGE_PLACEHOLDER))
             .slice(-MAX_IMAGES_PER_ATTEND);
@@ -3086,7 +3102,7 @@ export class Runtime {
         for (const [url, at] of this.#consideredLinks) if (now - at > LINK_MEMORY_MS) this.#consideredLinks.delete(url);
         const perPerson = Math.max(1, Math.ceil(dailyCap * LINK_SHARE_PER_PERSON));
         const candidate = pickLink(
-            perception.window().slice(firstNew),
+            perception.window().slice(firstNew).filter(isHumanMessage),
             persona.maxCharsRead,
             (url, message) => this.#consideredLinks.has(url) || this.vitals.linksFrom(this.#people.personOf(userKey(message))) >= perPerson,
         );
@@ -3401,6 +3417,10 @@ function withShadowSends(messages: readonly ConversationMessage[], shadowSends: 
         merged.splice(next === -1 ? merged.length : next, 0, shadow);
     }
     return merged;
+}
+
+function isHumanMessage(message: ChatMessage): boolean {
+    return isSpoken(message) && !message.isSelf && !isPassiveBot(message);
 }
 
 function isSpoken(message: ChatMessage): boolean {

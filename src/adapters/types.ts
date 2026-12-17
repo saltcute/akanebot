@@ -13,6 +13,11 @@ export type Sender = {
     isBot: boolean;
 };
 
+/** Automated group posts stay in the transcript but never take a turn. */
+export function isPassiveBot(message: ChatMessage): boolean {
+    return message.sender.isBot && !message.isSelf && chatKind(message) === "group";
+}
+
 export type MessageReaction = { emoji: string; by: string; byUser: string };
 
 export type ReactionEvent = ChannelRef & {

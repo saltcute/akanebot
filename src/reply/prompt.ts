@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type ChannelRef, type ChatMessage, chatKind, type ForwardedLine, type GroupEvent, type Platform } from "../adapters/types.ts";
+import { type ChannelRef, type ChatMessage, chatKind, type ForwardedLine, type GroupEvent, isPassiveBot, type Platform } from "../adapters/types.ts";
 import type { Competence } from "../gate/competence.ts";
 import { FROM_ANOTHER_GROUP } from "../memory/recall.ts";
 import type { Persona } from "../persona/schema.ts";
@@ -65,7 +65,7 @@ Stay out of exchanges between other people. Join an open conversation only if yo
 
 ${persona.prose}
 
-Before drafting a reply, read the whole <chat> and set shouldReply first. Decide only about new messages, those below ${NEW_MESSAGES_MARKER} or all of them if there's no marker. Earlier lines are context, even if you never answered them.
+Before drafting a reply, read the whole <chat> and set shouldReply first. Decide only about new messages, those below ${NEW_MESSAGES_MARKER} or all of them if there's no marker. Earlier lines are context, even if you never answered them. Lines marked [bot] are always background. You can discuss them with people, but never answer the bot.
 ${participation}${shareContext ? RECENT_CONTEXT : ""}
 If you choose silence, set shouldReply to false, replyingTo to 0 and messages to []. Silence cancels a saved reaction picture only. A selected picture from your program or a link still goes out. Never explain your silence in chat. Set shouldReply to true before writing any messages.
 
@@ -132,7 +132,7 @@ export function renderTranscript(
     const lines = window.map((message) => {
         if (message.groupEvent) return `[${formatTime.format(message.sentAt)}] [${message.text}]`;
         const ref = numbers.get(message.messageId);
-        const name = `${ref === undefined ? "" : `#${ref} `}${message.isSelf ? `${persona.name} (you)` : sanitizeName(message.sender.displayName)}`;
+        const name = `${isPassiveBot(message) ? "[bot] " : ""}${ref === undefined ? "" : `#${ref} `}${message.isSelf ? `${persona.name} (you)` : sanitizeName(message.sender.displayName)}`;
         const reply = renderReplyContext(message, persona);
         const number = pictures.get(message.messageId);
         const picture = number === undefined ? "" : ` (picture ${number})`;

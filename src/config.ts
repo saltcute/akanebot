@@ -97,6 +97,7 @@ const appConfigFields = z.strictObject({
     }),
     control: z.strictObject({
         commandPrefix: z.string().min(1).default("/akanebot"),
+        bots: z.array(z.string().regex(/^(qq|discord|telegram|cli):.+$/)).default([]),
         /** `platform:userId` of each person allowed to run admin commands. */
         admins: z.array(z.string().min(1)).default([]),
         /** Each pool inherits the global default unless named here. Full windows require an explicit personal rule. */

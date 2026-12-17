@@ -93,7 +93,7 @@ export class MemorySystem {
     }
 
     /** Reaches the raw log whether or not the agent ever reads it. */
-    /** `seen` marks one that went by while she was muted, which she reads the next time she looks at the chat. */
+    /** `seen` keeps muted messages and passive bot posts visible across restarts. */
     recordIncoming(message: ChatMessage, seen = false): void {
         this.store.logMessage(message, userKey(message), false, seen);
     }

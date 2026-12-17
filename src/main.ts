@@ -169,6 +169,7 @@ const runtime = new Runtime({
     limits: config.limits,
     control: {
         commandPrefix: config.control.commandPrefix,
+        bots: config.control.bots,
         admins,
         groups,
         contextPoolDefault: config.control.contextPoolDefault,
