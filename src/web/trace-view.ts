@@ -1,6 +1,7 @@
 import type { TraceEvent } from "../lib/trace.ts";
 
 const GATE_DECISION_KEYS = [
+    "turn",
     "speak",
     "probability",
     "addressed",
@@ -14,6 +15,8 @@ const GATE_DECISION_KEYS = [
 ];
 const GATE_FEATURE_KEYS = [
     "addressedToMe",
+    "focusLine",
+    "audience",
     "interest",
     "canFollow",
     "someoneAlreadyAnswered",
@@ -77,6 +80,7 @@ const SHOWN_KEYS: Readonly<Record<string, readonly string[]>> = {
     "message.revised": ["edited"],
     "reaction.seen": ["noted", "removed"],
     "reply.abandoned": ["overtakenBy", "repeat", "contextChanged"],
+    "reply.consider": ["role"],
     "reply.context": ["groups", "privateChats", "lines"],
     "reply.held": ["reasons"],
     "reply.pictures": ["shown", "result"],

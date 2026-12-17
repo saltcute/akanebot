@@ -7,8 +7,8 @@ import { z } from "zod";
 import type { ChannelRef, ChatMessage } from "../src/adapters/types.ts";
 import { appConfigSchema, resolveGroups } from "../src/config.ts";
 import { assessCompetence } from "../src/gate/competence.ts";
-import { renderGateInstructions } from "../src/gate/features.ts";
-import { allAimedElsewhere, decideToSpeak, findFollowUp, findNamer, NEUTRAL_CONTEXT, overruleMisaddress } from "../src/gate/policy.ts";
+import { type GateFeatures, renderGateInstructions } from "../src/gate/features.ts";
+import { decideToSpeak, directTurn, findNamer, inferTurn, NEUTRAL_CONTEXT } from "../src/gate/policy.ts";
 import { ManualClock } from "../src/lib/clock.ts";
 import { CostMeter } from "../src/lib/cost.ts";
 import { Rng } from "../src/lib/rng.ts";
@@ -55,177 +55,58 @@ describe("assessCompetence", () => {
 describe("decideToSpeak", () => {
     const rng = () => new Rng(1);
 
-    it("still rolls for a direct ask without a ping or name", () => {
-        const context = { ...NEUTRAL_CONTEXT, direct: true };
-        expect(decideToSpeak(features(), { ...PERSONA, ignoreDirectAsks: 0 }, false, rng(), context).speak).toBe(true);
-        expect(decideToSpeak(features(), { ...PERSONA, ignoreDirectAsks: 1 }, false, rng(), context).speak).toBe(false);
+    it.each(["direct", "personal"] as const)("still rolls for a %s ask without a ping or name", (turn) => {
+        expect(decideToSpeak(features(), { ...PERSONA, ignoreDirectAsks: 0 }, turn, rng())).toMatchObject({ speak: true, addressed: true });
+        expect(decideToSpeak(features(), { ...PERSONA, ignoreDirectAsks: 1 }, turn, rng()).speak).toBe(false);
     });
 
-    it("counts the model's judgment as being addressed too", () => {
-        expect(decideToSpeak(features({ addressedToMe: "yes" }), PERSONA, false, rng()).addressed).toBe(true);
+    it.each(["others", "unclear", "cooldown"] as const)("doesn't join even at maximum interest on %s", (turn) => {
+        const decision = decideToSpeak(features({ interest: 1 }), { ...PERSONA, talkativeness: 1 }, turn, rng(), {
+            ...NEUTRAL_CONTEXT,
+            forceAnswer: true,
+        });
+        expect(decision).toMatchObject({ probability: 0, speak: false, addressed: false, followUp: false });
     });
 
-    it("doesn't join in on messages meant for someone else", () => {
-        const context = { ...NEUTRAL_CONTEXT, aimedElsewhere: true };
-        expect(decideToSpeak(features({ interest: 1 }), { ...PERSONA, talkativeness: 1 }, false, rng(), context).probability).toBe(0);
-    });
-
-    it("still answers when it was really addressed, whoever else was mentioned", () => {
-        const context = { ...NEUTRAL_CONTEXT, aimedElsewhere: true };
-        expect(decideToSpeak(features(), { ...PERSONA, ignoreDirectAsks: 0 }, true, rng(), context).speak).toBe(true);
-    });
-
-    it("doesn't join in any more readily when unsure who was meant", () => {
-        const chance = (addressedToMe: "no" | "unclear") => decideToSpeak(features({ addressedToMe }), PERSONA, false, rng()).probability;
-        expect(chance("unclear")).toBe(chance("no"));
-    });
-
-    it("is more likely to join on an interesting topic", () => {
-        const dull = decideToSpeak(features({ interest: 0.1 }), PERSONA, false, rng()).probability;
-        const keen = decideToSpeak(features({ interest: 0.9 }), PERSONA, false, rng()).probability;
-        expect(keen).toBeGreaterThan(dull);
+    it("reserves spontaneous joins for topics she cares about", () => {
+        const chance = (interest: number) => decideToSpeak(features({ interest }), PERSONA, "room", rng()).probability;
+        expect(chance(0)).toBe(0);
+        expect(chance(0.3)).toBeLessThan(0.02);
+        expect(chance(0.9)).toBeGreaterThan(chance(0.6));
+        expect(chance(50)).toBeLessThanOrEqual(1);
+        expect(decideToSpeak(features({ interest: 1 }), { ...PERSONA, talkativeness: 0 }, "room", rng()).speak).toBe(false);
     });
 
     it("backs off when someone already answered", () => {
-        const open = decideToSpeak(features(), PERSONA, false, rng()).probability;
-        const answered = decideToSpeak(features({ someoneAlreadyAnswered: true }), PERSONA, false, rng()).probability;
+        const open = decideToSpeak(features(), PERSONA, "room", rng()).probability;
+        const answered = decideToSpeak(features({ someoneAlreadyAnswered: true }), PERSONA, "room", rng()).probability;
         expect(answered).toBeLessThan(open);
     });
 
-    it("never joins a conversation it can't follow, however interesting", () => {
-        const decision = decideToSpeak(features({ canFollow: false, interest: 1 }), { ...PERSONA, talkativeness: 1 }, false, rng());
-        expect(decision).toMatchObject({ speak: false, probability: 0 });
+    it.each(["room", "followUp"] as const)("respects comprehension and competence on %s", (turn) => {
+        const eager = { ...PERSONA, talkativeness: 1 };
+        expect(decideToSpeak(features({ canFollow: false, interest: 1 }), eager, turn, rng()).probability).toBe(0);
+        const deep = { ...NEUTRAL_CONTEXT, outOfDepth: true };
+        expect(decideToSpeak(features({ interest: 1 }), eager, turn, rng(), deep).probability).toBe(0);
     });
 
-    it("never joins a technical question beyond its skills", () => {
-        const decision = decideToSpeak(features({ interest: 1 }), { ...PERSONA, talkativeness: 1 }, false, rng(), {
-            ...NEUTRAL_CONTEXT,
-            outOfDepth: true,
-        });
-        expect(decision).toMatchObject({ speak: false, probability: 0 });
-    });
-
-    it("still answers when asked directly about something it can't follow", () => {
-        const decision = decideToSpeak(features({ canFollow: false }), { ...PERSONA, ignoreDirectAsks: 0 }, true, rng(), {
-            ...NEUTRAL_CONTEXT,
-            outOfDepth: true,
-        });
-        expect(decision.speak).toBe(true);
-    });
-
-    it("always answers a forced request, even one it would ignore and can't follow", () => {
+    it.each(["forced", "mention", "name"] as const)("always takes a %s to the reply model, however tired or late", (turn) => {
         const persona = { ...PERSONA, ignoreDirectAsks: 1, talkativeness: 0 };
-        const decision = decideToSpeak(features({ canFollow: false, addressedToMe: "no" }), persona, false, rng(), {
-            ...NEUTRAL_CONTEXT,
-            battery: 0,
-            outOfDepth: true,
-            forced: true,
-        });
-        expect(decision).toMatchObject({ speak: true, probability: 1, addressed: true });
-    });
-
-    it("never joins if talkativeness is zero", () => {
-        expect(decideToSpeak(features({ interest: 1 }), { ...PERSONA, talkativeness: 0 }, false, rng()).speak).toBe(false);
-    });
-
-    it("rarely joins chatter it barely cares about", () => {
-        expect(decideToSpeak(features({ interest: 0.2 }), PERSONA, false, rng()).probability).toBeLessThan(0.05);
-    });
-
-    it("always takes a ping or her name to the reply model, however tired or late", () => {
-        const persona = { ...PERSONA, ignoreDirectAsks: 1, talkativeness: 0 };
-        const context = { ...NEUTRAL_CONTEXT, battery: 0, staleMs: 86_400_000 };
-        const expected = { speak: true, probability: 1, addressed: true, followUp: false, requiresReplyModel: true };
-        expect(decideToSpeak(features(), persona, true, rng(), context)).toMatchObject(expected);
-        expect(decideToSpeak(features(), persona, false, rng(), { ...context, named: true })).toMatchObject(expected);
-    });
-
-    it("usually picks up someone answering it, but less surely than a direct ask", () => {
-        const persona = { ...PERSONA, ignoreDirectAsks: 0 };
-        const followUp = decideToSpeak(features({ interest: 0 }), persona, false, rng(), { ...NEUTRAL_CONTEXT, followUp: true });
-        expect(followUp).toMatchObject({ addressed: false, followUp: true });
-        expect(followUp.probability).toBeGreaterThan(0.5);
-        expect(followUp.probability).toBeLessThan(decideToSpeak(features(), persona, true, rng()).probability);
-    });
-
-    it("gives a line that only might be for it better odds than chatter, and doesn't call it being talked to", () => {
-        const persona = { ...PERSONA, ignoreDirectAsks: 0 };
-        const possible = decideToSpeak(features({ interest: 0 }), persona, false, rng(), { ...NEUTRAL_CONTEXT, possibleFollowUp: true });
-        expect(possible).toMatchObject({ addressed: false, followUp: false, possibleFollowUp: true });
-        expect(possible.probability).toBeGreaterThan(decideToSpeak(features({ interest: 0 }), persona, false, rng()).probability);
-        expect(possible.probability).toBeLessThan(0.3);
-    });
-
-    it("doesn't force a follow-up just because the last one went unanswered", () => {
-        const context = { ...NEUTRAL_CONTEXT, followUp: true, forceAnswer: true };
-        expect(decideToSpeak(features(), PERSONA, false, rng(), context).probability).toBeLessThan(1);
-    });
-
-    it("clamps out-of-range interest from the model", () => {
-        expect(decideToSpeak(features({ interest: 50 }), PERSONA, false, rng()).probability).toBeLessThanOrEqual(1);
-    });
-});
-
-describe("overruleMisaddress", () => {
-    const persona = { ...PERSONA, aliases: ["akane", "茜"] };
-    const said = (text: string, overrides: Partial<ChatMessage> = {}): ChatMessage => ({
-        platform: "cli",
-        channelId: "g",
-        messageId: "m",
-        sender: { id: "a", displayName: "alice", isBot: false },
-        text,
-        sentAt: 0,
-        mentionsSelf: false,
-        repliesToSelf: false,
-        isSelf: false,
-        isBacklog: false,
-        ...overrides,
-    });
-    const toBob = (text: string, overrides: Partial<ChatMessage> = {}) => said(text, { mentions: ["bob"], ...overrides });
-    const yes = features({ addressedToMe: "yes", affinityChange: -1 });
-
-    it.each(["yes", "unclear"] as const)("turns %s into no when the message @s someone else", (addressedToMe) => {
-        expect(overruleMisaddress(features({ addressedToMe, affinityChange: -1 }), [toBob("@bob 你咋还不睡")], persona)).toMatchObject({
-            addressedToMe: "no",
-            affinityChange: 0,
+        const context = { ...NEUTRAL_CONTEXT, battery: 0, staleMs: 86_400_000, outOfDepth: true };
+        expect(decideToSpeak(features({ canFollow: false }), persona, turn, rng(), context)).toMatchObject({
+            speak: true,
+            probability: 1,
+            addressed: true,
+            followUp: false,
+            requiresReplyModel: true,
         });
     });
 
-    it("leaves a no alone", () => {
-        const no = features({ affinityChange: -1 });
-        expect(overruleMisaddress(no, [toBob("@bob 你咋还不睡")], persona)).toBe(no);
-    });
-
-    it("believes the model when her name is used alongside someone else's @", () => {
-        expect(overruleMisaddress(yes, [toBob("@bob 小茜你怎么看")], persona)).toBe(yes);
-        expect(overruleMisaddress(yes, [toBob("@bob AKANE 你说呢")], persona)).toBe(yes);
-    });
-
-    it("doesn't mistake a mentioned member's name for her alias", () => {
-        const message = said("@茜茜 你咋还不睡", { mentions: ["茜茜"] });
-        expect(overruleMisaddress(yes, [message], persona).addressedToMe).toBe("no");
-    });
-
-    it("leaves real mentions and replies to her alone", () => {
-        expect(overruleMisaddress(yes, [toBob("@bob @小茜 你们", { mentionsSelf: true })], persona)).toBe(yes);
-        expect(overruleMisaddress(yes, [toBob("@bob 你呢", { repliesToSelf: true })], persona)).toBe(yes);
-    });
-
-    it("leaves a batch alone if any message isn't aimed at someone else", () => {
-        expect(overruleMisaddress(yes, [said("你吃了吗"), toBob("@bob 在吗")], persona)).toBe(yes);
-        expect(overruleMisaddress(yes, [toBob("@bob 在吗"), toBob("@bob 人呢")], persona).addressedToMe).toBe("no");
-    });
-
-    it("reports when a whole batch is meant for someone else", () => {
-        expect(allAimedElsewhere([toBob("@bob 在吗"), toBob("@bob 人呢")], persona)).toBe(true);
-        expect(allAimedElsewhere([toBob("@bob 小茜也来")], persona)).toBe(false);
-        expect(allAimedElsewhere([said("你吃了吗"), toBob("@bob 在吗")], persona)).toBe(false);
-        expect(allAimedElsewhere([], persona)).toBe(false);
-    });
-
-    it("doesn't apply with no mentions or no messages", () => {
-        expect(overruleMisaddress(yes, [said("你吃了吗")], persona)).toBe(yes);
-        expect(overruleMisaddress(yes, [], persona)).toBe(yes);
+    it("lets even a real follow-up peter out and never chases it as an ignored ask", () => {
+        const context = { ...NEUTRAL_CONTEXT, forceAnswer: true };
+        const decision = decideToSpeak(features(), PERSONA, "followUp", rng(), context);
+        expect(decision).toMatchObject({ addressed: false, followUp: true, probability: 0.4 });
+        expect(decideToSpeak(features({ someoneAlreadyAnswered: true }), PERSONA, "followUp", rng()).probability).toBe(0);
     });
 });
 
@@ -248,7 +129,8 @@ describe("noticing it's being talked to", () => {
             ...overrides,
         };
     };
-    const own = (text: string) => line("self", text, { isSelf: true });
+    const own = (text: string, answering?: ChatMessage) =>
+        line("self", text, { isSelf: true, ...(answering ? { answeredMessageId: answering.messageId } : {}) });
 
     it("notices its name or a long alias, but not one character inside another word", () => {
         expect(findNamer([line("a", "小茜你看这是什么")], persona)?.text).toBe("小茜你看这是什么");
@@ -262,71 +144,77 @@ describe("noticing it's being talked to", () => {
         expect(findNamer([line("bot", "小茜", { sender: { id: "bot", displayName: "bot", isBot: true } })], persona)).toBeUndefined();
     });
 
-    it("takes the next line from someone else as an answer to it", () => {
-        const window = [line("a", "图是假的"), own("庞佐错觉呗"), line("a", "不对吧")];
-        expect(findFollowUp(window, 2, persona)?.message.text).toBe("不对吧");
+    const turn = (window: ChatMessage[], audience: GateFeatures["audience"] = "followUp", count = 1, focusLine = count) =>
+        directTurn(window.slice(-count), persona) ?? inferTurn(window, window.slice(-count), persona, features({ audience, focusLine }));
+    const called = () => line("a", "@小茜 这个怎么样", { mentionsSelf: true });
+    const quote = { messageId: "x", byUser: "cli:b", by: "b", text: "hi", isSelf: false };
+
+    it("ignores her name inside someone else's mention, a picture or a page", () => {
+        for (const text of ["[image: 小茜]", "[animated image, first frame only: AKANE]", "[link: 小茜]", "[card: 小茜]"]) {
+            expect(findNamer([line("a", text)], persona)).toBeUndefined();
+            expect(findNamer([line("a", `小茜你看 ${text}`)], persona)).toBeDefined();
+        }
+        expect(turn([line("a", "@茜茜 在吗", { mentions: ["茜茜"] })], "personal").turn).toBe("others");
+        expect(turn([line("a", "@bob 小茜你呢", { mentions: ["bob"] })], "others").turn).toBe("name");
     });
 
-    it("looks past the same person's earlier lines and app notices", () => {
-        const window = [own("那你安分点"), line("a", "嘿嘿"), line("event", "[a was muted]", { groupEvent: { involves: [] } }), line("a", "好的")];
-        expect(findFollowUp(window, 3, persona)?.message.text).toBe("好的");
+    it("checks the inferred line itself even when another member speaks in the same read", () => {
+        const a = line("a", "你觉得呢");
+        const b = line("b", "@bob 那你呢", { mentions: ["bob"] });
+        expect(turn([a, b], "personal", 2, 1)).toEqual({ turn: "personal", asker: a });
+        expect(turn([a, b], "personal", 2, 2).turn).toBe("others");
+        expect(turn([b, line("b", "真的")], "personal", 2).turn).toBe("others");
+        expect(turn([line("a", "真的", { replyTo: quote }), line("b", "当然")], "personal").turn).toBe("others");
+        expect(turn([a, b], "personal", 2, 3).turn).toBe("unclear");
+        expect(turn([a, b], "personal", 2, 0).turn).toBe("unclear");
+        expect(turn([called(), b], "others", 2).turn).toBe("mention");
     });
 
-    it("isn't fooled when someone else spoke in between, or the line is aimed elsewhere", () => {
-        expect(findFollowUp([own("拉啊"), line("b", "我现在就把你拉到最低"), line("a", "呃呃呃")], 2, persona)).toBeUndefined();
-        expect(findFollowUp([own("拉啊"), line("a", "@bob 你看她", { mentions: ["bob"] })], 1, persona)).toBeUndefined();
-        expect(findFollowUp([own("我超"), line("a", "我超")], 1, persona)).toBeUndefined();
-        const quote = { messageId: "x", byUser: "cli:b", by: "b", text: "hi", isSelf: false };
-        expect(findFollowUp([own("拉啊"), line("a", "对", { replyTo: quote })], 1, persona)).toBeUndefined();
+    it("respects platform targets with and without a preview, and preserves a writer's self-quote", () => {
+        expect(turn([line("a", "在哪", { replyTo: quote })], "personal").turn).toBe("others");
+        expect(turn([line("a", "在哪", { replyToMessageId: "missing" })], "room").turn).toBe("others");
+        expect(turn([line("b", "看这个", { replyTo: quote })], "personal").turn).toBe("personal");
+        expect(turn([line("a", "在哪", { repliesToSelf: true, mentions: ["bob"] })], "others").turn).toBe("direct");
+        expect(turn([line("a", "在哪", { channelId: "private:a" })], "others").turn).toBe("direct");
     });
 
-    it("doesn't take a line after an echo or a reaction as an answer to it", () => {
-        expect(findFollowUp([line("a", "草"), line("b", "草"), own("草"), line("c", "笑死 这群人")], 3, persona)).toBeUndefined();
-        expect(findFollowUp([line("a", "图是假的"), own('[reacted 笑哭 to a: "图是假的"]'), line("b", "哈哈哈")], 2, persona)).toBeUndefined();
-        expect(findFollowUp([line("a", "图是假的"), own("[sent a picture: a cat shrugging]"), line("a", "哈哈哈")], 2, persona)?.message.text).toBe(
-            "哈哈哈",
-        );
+    it("requires both a specific answer and a recent exchange that the same person initiated", () => {
+        const first = called();
+        const answer = own("哪张图", first);
+        const exchange = [first, answer, line("a", "第一张")];
+        expect(turn(exchange).turn).toBe("followUp");
+        expect(turn(exchange.slice(1)).turn).toBe("unclear");
+        expect(turn([...exchange, line("a", "第二张也行")]).turn).toBe("unclear");
+        expect(turn([...exchange, line("a", "第二张也行")], "followUp", 2).turn).toBe("followUp");
+        expect(turn(exchange, "room").turn).toBe("cooldown");
+        expect(turn(exchange, "unclear").turn).toBe("unclear");
+        expect(turn([line("a", "在看图"), own("哪张图"), line("a", "第一张")]).turn).toBe("unclear");
+        expect(turn([line("b", "我也看看"), first, answer, line("b", "第一张")]).turn).toBe("unclear");
+        expect(turn([first, answer, line("b", "哈哈"), line("a", "第一张")]).turn).toBe("unclear");
+        expect(turn([first, answer, line("a", "@bob", { mentions: ["bob"] }), line("a", "第一张")]).turn).toBe("others");
+        expect(turn([first, answer, line("a", "[image: a cat]")]).turn).toBe("unclear");
     });
 
-    it("is sure of the person it was answering, whatever they send", () => {
-        expect(findFollowUp([line("a", "图是假的"), own("庞佐错觉呗"), line("a", "不对吧")], 2, persona)?.sure).toBe(true);
-        expect(findFollowUp([line("a", "图是假的"), own("庞佐错觉呗"), line("a", "[image: a cat shrugging]")], 2, persona)?.sure).toBe(true);
+    it("keeps app events out of the exchange and rejects echoes and reactions", () => {
+        const first = called();
+        const answer = own("哪张图", first);
+        const notice = line("event", "[muted]", { groupEvent: { involves: [] } });
+        expect(turn([first, answer, notice, line("a", "第一张")]).turn).toBe("followUp");
+        expect(turn([first, own("草", first), line("a", "草")]).turn).toBe("unclear");
+        expect(turn([called(), line("b", "草"), own("草"), line("a", "哈哈")]).turn).toBe("unclear");
+        const reaction = own('[reacted 笑哭 to a: "图是假的"]');
+        expect(turn([called(), reaction, line("a", "哈哈")]).turn).toBe("unclear");
+        expect(turn([reaction, line("a", "哈哈")], "room").turn).toBe("room");
     });
 
-    it("is sure of a short line from someone else who was already in the conversation", () => {
-        const window = [line("b", "这啥"), line("a", "塔2的"), own("这是塔2新角色吗"), line("b", "对")];
-        expect(findFollowUp(window, 3, persona)).toMatchObject({ message: { text: "对" }, sure: true });
-    });
-
-    it("is unsure of someone arriving cold, or sending only a picture or a face", () => {
-        expect(findFollowUp([line("a", "图是假的"), own("庞佐错觉呗"), line("c", "唐")], 2, persona)?.sure).toBe(false);
-        const window = [line("b", "这啥"), line("a", "塔2的"), own("这是塔2新角色吗")];
-        expect(findFollowUp([...window, line("b", "[animated image: a cat peeking sideways]")], 3, persona)?.sure).toBe(false);
-        expect(findFollowUp([...window, line("b", "/捂脸")], 3, persona)?.sure).toBe(false);
-    });
-
-    it("is unsure of a line other people are passing around", () => {
-        const before = [line("c", "爆了"), line("a", "哈哈"), line("b", "出生小茜"), own("造谣成本这么低是吧")];
-        expect(findFollowUp([...before, line("a", "不是吧")], 4, persona)).toMatchObject({ message: { text: "不是吧" }, sure: true });
-        expect(findFollowUp([...before, line("a", "爆了")], 4, persona)).toMatchObject({ message: { text: "爆了" }, sure: false });
-        const after = [line("b", "吃面"), line("a", "战个痛快"), own("这面看着好怪"), line("b", "羡慕"), line("c", "羡慕")];
-        expect(findFollowUp(after, 3, persona)).toMatchObject({ message: { text: "羡慕" }, sure: false });
-    });
-
-    it("is unsure of someone carrying on from their own line to somebody else", () => {
-        const window = [line("b", "看看"), line("a", "哈哈"), own("不理你了"), line("b", "@bob", { mentions: ["bob"] }), line("b", "好恶心")];
-        expect(findFollowUp(window, 3, persona)).toMatchObject({ message: { text: "好恶心" }, sure: false });
-    });
-
-    it("prefers an older line it's sure of to a newer one it isn't", () => {
-        const window = [line("a", "图是假的"), own("庞佐错觉呗"), line("a", "不对吧"), line("c", "[image: a game screenshot]")];
-        expect(findFollowUp(window, 2, persona)).toMatchObject({ message: { text: "不对吧" }, sure: true });
-    });
-
-    it("lets the moment pass after a few minutes", () => {
-        const slept = own("睡了");
-        const window = [slept, line("a", "晚安", { sentAt: slept.sentAt + 3 * 60_000 })];
-        expect(findFollowUp(window, 1, persona)).toBeUndefined();
+    it("lets the room move on and never renews an invitation with her own message", () => {
+        const first = called();
+        const last = own("哪张图", first);
+        const late = line("a", "第一张", { sentAt: last.sentAt + 120001 });
+        expect(turn([first, last, late]).turn).toBe("unclear");
+        expect(turn([first, last, late], "room").turn).toBe("room");
+        expect(turn([first, last, line("a", "第一张", { sentAt: first.sentAt + 120001 })]).turn).toBe("unclear");
+        expect(turn([first, last, line("a", "第一张", { sentAt: last.sentAt - 100 })]).turn).toBe("unclear");
     });
 });
 

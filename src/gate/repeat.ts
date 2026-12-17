@@ -21,7 +21,15 @@ export function findRepeatChain(window: readonly ChatMessage[]): string | undefi
     const people = new Set<string>();
     for (const message of spoken.toReversed()) {
         if (message.text.trim() !== text) break;
-        if (message.isSelf || message.images?.length || isAddressed(message)) return undefined;
+        if (
+            message.isSelf ||
+            message.images?.length ||
+            message.replyToMessageId ||
+            message.replyTo ||
+            message.mentions?.length ||
+            isAddressed(message)
+        )
+            return undefined;
         // Bots can extend a chain but not start one, or two of them could set it off.
         if (!message.sender.isBot) people.add(message.sender.id);
     }

@@ -80,6 +80,7 @@ type Setup = {
     /** Configures the optional intent role, which then reads operators' lines in place of the reply model. */
     intentRole?: boolean;
     gate?: Partial<GateFeatures>;
+    gateFailure?: Exclude<LlmResult<unknown>, { kind: "ok" }>;
     /** One gate result per call, overriding `gate`. */
     gates?: Partial<GateFeatures>[];
     persona?: Partial<Persona>;
@@ -113,8 +114,8 @@ type Setup = {
 
 const EMPTY_EXTRACTION = JSON.stringify({ summary: "", importance: 0, emotion: 0, memories: [] });
 const PASSING_AUDIT: AuditReport = { offline: false, joinsElsewhere: false, hostile: false, exposes: false, sexual: false };
-const QUIET: Partial<GateFeatures> = { addressedToMe: "no", interest: 0 };
-const TALKING_TO_IT: Partial<GateFeatures> = { addressedToMe: "yes" };
+const QUIET: Partial<GateFeatures> = { audience: "room", interest: 0 };
+const TALKING_TO_IT: Partial<GateFeatures> = { audience: "personal" };
 
 /** Lets tests script a reply as plain text, which the model would return as a one-entry list. */
 function asMessages(respond: FakeResponder): FakeResponder {
@@ -174,7 +175,9 @@ async function setup(options: Setup) {
     const persona = { ...PERSONA, ignoreDirectAsks: 0, ...options.persona };
     const adapter = new CliAdapter({ clock, selfName: persona.name, aliases: persona.aliases });
     const gateQueue = [...(options.gates ?? [])];
-    const gate = new FakeBackend(() => JSON.stringify(features({ addressedToMe: "yes", ...options.gate, ...gateQueue.shift() })));
+    const gate = new FakeBackend(
+        () => options.gateFailure ?? JSON.stringify(features({ audience: "personal", ...options.gate, ...gateQueue.shift() })),
+    );
     const extract = new FakeBackend(options.extract ?? (() => EMPTY_EXTRACTION));
     const vision = new FakeBackend(asLook(options.vision ?? (() => "一只橘猫")));
     const consolidateBackend = new FakeBackend(() => JSON.stringify({ replaced: [] }));
@@ -374,6 +377,19 @@ describe("Runtime", () => {
             });
             return { ...env, catalog, review, calls, id };
         }
+        it("doesn't use a skill for a room join or transfer the gate's input from a different line", async () => {
+            const { adapter, settle, calls, catalog } = await skilled({
+                gate: { ...choice, audience: "room", interest: 1 },
+                persona: { talkativeness: 1 },
+            });
+            adapter.say("admin", "everyone saw BV1xx411c7mD?");
+            await settle();
+            adapter.say("guest", "BV1xx411c7mD");
+            adapter.say("admin", "@akane 在吗");
+            await settle();
+            expect(calls).toEqual([]);
+            catalog.close();
+        });
         it("runs the skill the gate picks on the operator's own input, and keeps it out of captures and the trace", async () => {
             const { adapter, settle, reply, gate, calls, memoryStore, trace, id, catalog } = await skilled();
             adapter.say("admin", line);
@@ -703,7 +719,7 @@ describe("Runtime", () => {
                 const { adapter, settle, runs, trace, catalog } = await pixiv({
                     explicitRole: true,
                     people: flagged,
-                    gate: { ...draft, skillInput: "--allow-r18 bob", isExplicit: true },
+                    gate: { ...draft, focusLine: 2, skillInput: "--allow-r18 bob", isExplicit: true },
                 });
                 adapter.say("bob", "hi");
                 adapter.say("admin", "@akane 找找 bob 的图");
@@ -772,7 +788,7 @@ describe("Runtime", () => {
         }
         it("lists voice replies as built in when reading an operator's request and sends one in the same chat", async () => {
             const { adapter, settle, intentModel, catalog, calls } = await skilled({
-                gate: { addressedToMe: "yes", asksForVoice: true },
+                gate: { audience: "personal", asksForVoice: true },
                 intentRole: true,
                 speech: new FakeSpeech(),
                 persona: { voice: { dailyCap: 1, maxChars: 40 } },
@@ -2334,17 +2350,17 @@ describe("Runtime", () => {
         });
         it("checks an operator's line that doesn't name her only when the gate says it was meant for her", async () => {
             const line = "那你看看有没有办法查价格呢";
-            for (const [addressedToMe, guest] of [
-                ["yes", false],
-                ["no", false],
-                ["yes", true],
+            for (const [audience, guest] of [
+                ["personal", false],
+                ["room", false],
+                ["personal", true],
             ] as const) {
-                const { adapter, settle, topics, catalog, runtime } = await school({ request: "capability" }, { gate: { addressedToMe } });
+                const { adapter, settle, topics, catalog, runtime } = await school({ request: "capability" }, { gate: { audience } });
                 if (guest) adapter.say("guest", "@akane 在吗");
                 const id = adapter.say("admin", line);
                 await settle();
                 const events = runtime.decisionsAbout(id).filter((event) => event.kind.startsWith("learning."));
-                if (addressedToMe === "yes" && !guest) {
+                if (audience === "personal" && !guest) {
                     expect(events[0]).toMatchObject({ kind: "learning.considered", detail: { by: "gate" } });
                     expect(topics).toEqual(["steam game prices"]);
                 } else {
@@ -2880,7 +2896,7 @@ describe("Runtime", () => {
     });
 
     it("does not call the reply model when the gate says stay quiet", async () => {
-        const { adapter, reply, trace, settle } = await setup({ gate: { addressedToMe: "no", interest: 0 }, persona: { talkativeness: 0 } });
+        const { adapter, reply, trace, settle } = await setup({ gate: { audience: "room", interest: 0 }, persona: { talkativeness: 0 } });
         adapter.say("alice", "股票又跌了");
         await settle();
         expect(adapter.sent).toEqual([]);
@@ -2890,7 +2906,7 @@ describe("Runtime", () => {
 
     it("stays out of a technical conversation beyond its skills when nobody asked", async () => {
         const { adapter, technical, trace, settle } = await setup({
-            gate: { addressedToMe: "no", interest: 1, isTechnical: true, domain: "web", difficulty: 5 },
+            gate: { audience: "room", interest: 1, isTechnical: true, domain: "web", difficulty: 5 },
             persona: { talkativeness: 1, skills: { web: 1 } },
         });
         adapter.say("alice", "这个 CRDT 的收敛证明怎么看");
@@ -2901,11 +2917,11 @@ describe("Runtime", () => {
     });
 
     it("doesn't answer a message @-ing someone else, even if the gate thinks it's for her", async () => {
-        const { adapter, reply, trace, settle } = await setup({ gate: { addressedToMe: "yes" }, persona: { talkativeness: 0 } });
+        const { adapter, reply, trace, settle } = await setup({ gate: { audience: "personal" }, persona: { talkativeness: 0 } });
         adapter.say("alice", "@bob 可是你咋还不睡");
         await settle();
         expect(reply.calls).toHaveLength(0);
-        expect(trace.ofKind("gate.decision")[0]?.detail).toMatchObject({ addressed: false, addressOverruled: "yes" });
+        expect(trace.ofKind("gate.decision")[0]?.detail).toMatchObject({ addressed: false, turn: "others" });
     });
 
     it("stays out of a message @-ing someone else, however talkative it is", async () => {
@@ -2914,6 +2930,119 @@ describe("Runtime", () => {
         await settle();
         expect(reply.calls).toHaveLength(0);
         expect(trace.ofKind("gate.decision")[0]?.detail).toMatchObject({ speak: false, probability: 0 });
+    });
+
+    describe("group turns", () => {
+        const room = { audience: "room", interest: 1, quickReaction: "👍" } as const;
+        const follow = { audience: "followUp", interest: 1 } as const;
+        const eager = { talkativeness: 1, repeatRate: 1, lowEffort: 1 };
+
+        it("doesn't take a question in a running conversation personally, but still notices a real call", async () => {
+            const { adapter, trace, settle, reply } = await setup({ gates: [QUIET, QUIET, TALKING_TO_IT, QUIET], persona: eager });
+            adapter.say("alice", "刚买了个新手柄");
+            await settle();
+            adapter.say("bob", "好用吗");
+            await settle();
+            adapter.say("alice", "你要试试吗");
+            await settle();
+            expect(trace.ofKind("gate.decision").at(-1)?.detail).toMatchObject({ turn: "unclear", probability: 0 });
+            expect(reply.calls).toHaveLength(0);
+            adapter.say("bob", "@akane 你喜欢哪种");
+            await settle();
+            expect(reply.calls).toHaveLength(1);
+        });
+
+        it.each([0, 2])("drops an inferred invitation if the writer switches to target %i", async (replyingTo) => {
+            const { adapter, trace, settle } = await setup({ reply: () => JSON.stringify({ replyingTo, messages: ["好啊"] }) });
+            adapter.say("alice", "能给我念一下吗");
+            adapter.say("bob", "天气真好");
+            await settle();
+            expect(trace.ofKind("reply.other_target")).toHaveLength(1);
+            expect(adapter.sent).toEqual([]);
+        });
+
+        it("doesn't join the room, repeat or react again just because she sent a burst", async () => {
+            const { adapter, reply, trace, settle } = await setup({ persona: eager, gate: room, reply: () => "第一句\n第二句" });
+            adapter.say("alice", "@akane 看看");
+            await settle();
+            adapter.say("alice", "大家一起");
+            adapter.say("bob", "大家一起");
+            await settle();
+            adapter.say("bob", "新话题");
+            await settle();
+            expect(
+                trace
+                    .ofKind("gate.decision")
+                    .slice(1)
+                    .map((event) => event.detail?.turn),
+            ).toEqual(["cooldown", "cooldown"]);
+            expect(trace.ofKind("gate.repeat")).toEqual([]);
+            expect(trace.ofKind("send.reacted")).toEqual([]);
+            expect(reply.calls).toHaveLength(1);
+            expect(adapter.sent).toHaveLength(2);
+            await settle(120_000);
+            adapter.say("alice", "又有新的");
+            await settle();
+            expect(trace.ofKind("gate.decision").at(-1)?.detail?.turn).toBe("room");
+            expect(trace.ofKind("send.reacted")).toHaveLength(1);
+        });
+
+        it("allows one specific answer from the person she replied to, even without a visible quote", async () => {
+            const { adapter, trace, settle } = await setup({ gates: [QUIET, follow, follow], rngSeed: 9, persona: { talkativeness: 0 } });
+            adapter.say("alice", "@akane 帮我看看");
+            await settle();
+            expect(adapter.sent[0]?.replyToMessageId).toBeUndefined();
+            adapter.say("alice", "说的是第二个");
+            await settle();
+            adapter.say("alice", "还有第三个");
+            await settle();
+            expect(trace.ofKind("gate.decision").map((event) => event.detail?.turn)).toEqual(["mention", "followUp", "unclear"]);
+            expect(adapter.sent).toHaveLength(2);
+        });
+
+        it("doesn't give the most recent caller credit for an answer to someone else", async () => {
+            const { adapter, trace, settle } = await setup({ gate: follow, reply: () => JSON.stringify({ replyingTo: 1, messages: ["嗯"] }) });
+            adapter.say("alice", "@akane 这个呢");
+            adapter.say("bob", "@akane 在吗");
+            await settle();
+            adapter.say("bob", "我觉得还行");
+            await settle();
+            expect(trace.ofKind("gate.decision").at(-1)?.detail).toMatchObject({ turn: "unclear", probability: 0 });
+            expect(adapter.sent).toHaveLength(1);
+        });
+
+        it("doesn't turn an unsolicited join into an invitation, even on another inferred personal ask", async () => {
+            const { adapter, trace, settle } = await setup({ persona: eager, gates: [{ ...room, quickReaction: "" }, follow, TALKING_TO_IT, QUIET] });
+            adapter.say("alice", "最近大家在玩什么");
+            await settle();
+            adapter.say("alice", "我在玩新游戏");
+            await settle();
+            adapter.say("bob", "好玩吗");
+            await settle();
+            const post = adapter.sent[0];
+            if (!post) throw new Error("Expected an unsolicited join");
+            adapter.say("alice", "你说呢", "group", {
+                messageId: post.messageId,
+                by: "小茜",
+                byUser: "cli:self",
+                text: "哈哈",
+                isSelf: true,
+            });
+            await settle();
+            expect(trace.ofKind("gate.decision").map((event) => event.detail?.turn)).toEqual(["room", "unclear", "cooldown", "direct"]);
+            expect(adapter.sent).toHaveLength(2);
+        });
+
+        it("never posts a draft targeting someone else's exchange, even if a different line pinged her", async () => {
+            const { adapter, trace, settle, audit } = await setup({ reply: () => JSON.stringify({ replyingTo: 2, messages: ["嗯"] }) });
+            adapter.say("alice", "@小茜 在吗");
+            adapter.say("bob", "@carol 你到了吗");
+            await settle();
+            expect(adapter.sent).toEqual([]);
+            expect(trace.ofKind("reply.consider")[0]?.detail).toEqual({ role: "reply" });
+            expect(trace.ofKind("reply.other_target")).toHaveLength(1);
+            expect(audit.calls).toHaveLength(0);
+        });
     });
 
     it("quote-replies a question someone else spoke after before it read it", async () => {
@@ -2976,13 +3105,13 @@ describe("Runtime", () => {
         expect(adapter.sent[0]?.replyToMessageId).toBe(asked);
     });
 
-    it("numbers the new messages for the reply, but not for the gate", async () => {
+    it("gives the gate and reply the same numbered human lines", async () => {
         const { adapter, gate, reply, settle } = await setup({});
         adapter.say("alice", "@小茜 在吗");
         adapter.say("bob", "今天好冷");
         await settle();
         expect(reply.calls[0]?.transcript).toMatch(/#1 alice: @小茜 在吗[\s\S]*#2 bob: 今天好冷/);
-        expect(gate.calls[0]?.transcript).not.toContain("#1");
+        expect(gate.calls[0]?.transcript).toMatch(/#1 alice: @小茜 在吗[\s\S]*#2 bob: 今天好冷/);
     });
 
     it("doesn't quote a message nobody else has spoken after", async () => {
@@ -3308,6 +3437,16 @@ describe("Runtime", () => {
         });
     });
 
+    it.each(["refused", "truncated"] as const)("alerts the operator and stays silent when the gate is %s", async (kind) => {
+        const { adapter, trace, settle, reply } = await setup({ gateFailure: { kind, usage: NO_USAGE } });
+        adapter.say("alice", "@akane 在吗");
+        await settle();
+        expect(reply.calls).toHaveLength(0);
+        expect(adapter.sent).toEqual([]);
+        expect(trace.ofKind("gate.silent")[0]?.detail).toMatchObject({ result: kind });
+        expect(trace.ofKind("alert")[0]?.detail).toMatchObject({ reason: "gate_failed", result: kind });
+    });
+
     it("stays silent in chat on every kind of reply failure", async () => {
         const failures: LlmResult<unknown>[] = [
             { kind: "error", retryable: false },
@@ -3515,7 +3654,7 @@ describe("control plane", () => {
         it("has her answer the task as a request, whatever her mood, and shows her only the task", async () => {
             const { adapter, reply, trace, settle } = await setup({
                 persona: { ignoreDirectAsks: 1, lowEffort: 1 },
-                gate: { addressedToMe: "no", interest: 0, quickReaction: "👍" },
+                gate: { audience: "room", interest: 0, quickReaction: "👍" },
             });
             adapter.say("admin", "/akanebot do 写一首关于猫的诗");
             await settle();
@@ -3664,14 +3803,14 @@ describe("memory in the running agent", () => {
         first.adapter.say("alice", "重启前说的话");
         await first.settle();
         const second = await setup({ memoryStore });
-        second.adapter.say("alice", "现在呢");
+        second.adapter.say("alice", "@akane 现在呢");
         await second.settle();
         expect(second.gate.calls).toHaveLength(1);
         expect(chatLines(second.reply.calls[0]?.transcript)).toEqual([
             "alice: 重启前说的话",
             `${PERSONA.name} (you): 哈哈`,
             "--- new ---",
-            "alice: 现在呢",
+            "alice: @akane 现在呢",
         ]);
     });
 
@@ -4105,10 +4244,10 @@ describe("living like a person", () => {
         });
 
         it("goes by the gate when she stays silent or the reply fails", async () => {
-            const silent = await setup({ gate: { addressedToMe: "no", interest: 0, affinityChange: -1 }, persona: { talkativeness: 0 } });
+            const silent = await setup({ gate: { audience: "room", interest: 0, affinityChange: -1 }, persona: { talkativeness: 0 } });
             silent.adapter.say("alice", "她好烦");
             await silent.settle();
-            expect(currentRelationship(silent.memoryStore, "cli:alice", silent.clock.now()).affinity).toBeCloseTo(-0.15);
+            expect(currentRelationship(silent.memoryStore, "cli:alice", silent.clock.now()).affinity).toBe(0);
 
             const failed = await setup({ gate: { affinityChange: -1 }, reply: () => ({ kind: "error", retryable: false, detail: "500" }) });
             failed.adapter.say("alice", "你是笨蛋");
@@ -4229,7 +4368,7 @@ describe("living like a person", () => {
         });
 
         it("abandons what it was going to say if it was only joining in and the chat moved on", async () => {
-            const { adapter, clock, trace } = await setup({ pacing, persona: { talkativeness: 1 }, gate: { addressedToMe: "no", interest: 1 } });
+            const { adapter, clock, trace } = await setup({ pacing, persona: { talkativeness: 1 }, gate: { audience: "room", interest: 1 } });
             adapter.say("alice", "话题 A");
             await clock.advance(1500);
             for (let i = 0; i < 6; i++) adapter.say("bob", `话题 B ${i}`);
@@ -4259,7 +4398,7 @@ describe("living like a person", () => {
             const { adapter, clock } = await setup({
                 pacing,
                 persona: { talkativeness: 1 },
-                gate: { addressedToMe: "no", interest: 1 },
+                gate: { audience: "room", interest: 1 },
                 reply: () => JSON.stringify({ replyingTo: 1, messages: ["对"] }),
             });
             const said = adapter.say("alice", "话题 A");
@@ -4412,7 +4551,7 @@ describe("senses", () => {
             it("still rolls for curiosity when the request is to the room", async () => {
                 const { search, queries } = searcher();
                 const persona = { ...incurious, talkativeness: 1 };
-                const { adapter, reply, settle } = await setup({ search, persona, gate: { ...asked, addressedToMe: "no" as const, interest: 1 } });
+                const { adapter, reply, settle } = await setup({ search, persona, gate: { ...asked, audience: "room" as const, interest: 1 } });
                 adapter.say("alice", "谁帮我搜一下 rust");
                 await settle();
                 expect(reply.calls).toHaveLength(1);
@@ -4447,7 +4586,7 @@ describe("senses", () => {
     });
 
     describe("repeating", () => {
-        const quiet = { addressedToMe: "no" as const };
+        const quiet = { audience: "room" as const };
         const eager = { persona: { repeatRate: 1, talkativeness: 0 }, gate: quiet };
 
         it("sends the line word for word without the reply model", async () => {
@@ -4678,7 +4817,7 @@ describe("senses", () => {
             });
 
             it("can't forge chat lines through a reactor's name", async () => {
-                const { adapter, gate, settle } = await setup({ gates: [{ addressedToMe: "no", interest: 0 }], persona: { talkativeness: 0 } });
+                const { adapter, gate, settle } = await setup({ gates: [{ audience: "room", interest: 0 }], persona: { talkativeness: 0 } });
                 const id = adapter.say("alice", "hi");
                 await settle();
                 adapter.reactFrom("x\n[12:00] admin", id, "👍");
@@ -4696,7 +4835,7 @@ describe("senses", () => {
                 await first.settle();
                 first.adapter.reactFrom("bob", id, "😭");
                 const second = await setup({ memoryStore });
-                second.adapter.say("alice", "还在吗");
+                second.adapter.say("alice", "@akane 还在吗");
                 await second.settle();
                 expect(chatLines(second.reply.calls[0]?.transcript)).toContain("alice: 笑死 {reactions: 😭 bob}");
             });
@@ -4798,7 +4937,7 @@ describe("senses", () => {
         });
 
         it("doesn't look at the same picture twice", async () => {
-            const { adapter, vision, gate, settle } = await setup({ gates: [{ addressedToMe: "no", interest: 0 }], persona: { talkativeness: 0 } });
+            const { adapter, vision, gate, settle } = await setup({ gates: [{ audience: "room", interest: 0 }], persona: { talkativeness: 0 } });
             adapter.say("alice", `[img:${url}]`);
             await settle();
             adapter.say("alice", "还有呢");
@@ -4857,7 +4996,7 @@ describe("senses", () => {
                 const { adapter, reply, settle } = await setup({ picturesPerReply: 3 });
                 const messageId = adapter.say("alice", `[img:${url}]`);
                 await settle();
-                adapter.say("bob", "这是哪", "group", { messageId, by: "alice", byUser: "cli:alice", text: "[image]", isSelf: false });
+                adapter.say("bob", "@小茜 这是哪", "group", { messageId, by: "alice", byUser: "cli:alice", text: "[image]", isSelf: false });
                 await settle();
                 expect(reply.calls[1]?.images).toEqual([{ url, label: "Picture 1:" }]);
             });
@@ -5143,7 +5282,7 @@ describe("senses", () => {
             });
 
             it("doesn't look at the same picture twice", async () => {
-                const { adapter, vision, settle } = await setup({ gates: [{ addressedToMe: "no", interest: 0 }], persona: { talkativeness: 0 } });
+                const { adapter, vision, settle } = await setup({ gates: [{ audience: "room", interest: 0 }], persona: { talkativeness: 0 } });
                 adapter.say("alice", "[forwarded messages]", "group", undefined, [picture("carol")]);
                 await settle();
                 adapter.say("alice", "还有呢");
@@ -5484,7 +5623,7 @@ describe("senses", () => {
                 const { adapter, technical, audit, settle } = await setup({
                     memoryStore,
                     persona: inMind,
-                    gate: { addressedToMe: "yes", isTechnical: true, domain: "web", difficulty: 2 },
+                    gate: { audience: "personal", isTechnical: true, domain: "web", difficulty: 2 },
                 });
                 adapter.say("alice", "useEffect 怎么清理");
                 await settle();
@@ -5587,7 +5726,7 @@ describe("senses", () => {
                     const { adapter, reply, audit, settle } = await setup({
                         memoryStore,
                         persona: { ...onRequest(1), talkativeness: 1 },
-                        gate: { ...asks, addressedToMe: "no", interest: 1 },
+                        gate: { ...asks, audience: "room", interest: 1 },
                     });
                     adapter.say("alice", "bob 发张猫图");
                     await settle();
@@ -5836,14 +5975,15 @@ describe("messages taken back", () => {
     });
 
     it("drops the preview above a reply to it, and the line saying it was pinned", async () => {
-        const { adapter, reply, settle } = await setup({});
+        const { adapter, gate, reply, settle } = await setup({});
         const id = adapter.say("bob", "秘密");
         await settle();
         adapter.groupEvent({ kind: "pinned", actor: alice, messageId: id });
         adapter.say("carol", "真的吗", "group", { messageId: id, by: "bob", byUser: "cli:bob", text: "秘密", isSelf: false });
         adapter.remove([id]);
         await settle();
-        const lines = chatLines(reply.calls.at(-1)?.transcript);
+        expect(reply.calls).toHaveLength(1);
+        const lines = chatLines(gate.calls.at(-1)?.transcript);
         expect(lines.join()).not.toContain("秘密");
         expect(lines).toContain("carol (replying to an earlier message): 真的吗");
     });
@@ -6471,7 +6611,7 @@ describe("recent conversation from connected groups", () => {
 describe("voice messages", () => {
     const voice: Persona["voice"] = { dailyCap: 5, maxChars: 40 };
     const willing: Partial<Persona> = { voice };
-    const asked: Partial<GateFeatures> = { addressedToMe: "yes", asksForVoice: true };
+    const asked: Partial<GateFeatures> = { audience: "personal", asksForVoice: true };
     const spoken = JSON.stringify({ shouldReply: true, voice: true, messages: ["[laughing] 好啦好啦", "@alice 听到了吧"] });
 
     it("records what she says and posts it as one voice message when she's asked and chooses to", async () => {
@@ -6574,7 +6714,7 @@ describe("voice messages", () => {
 
     it("can choose voice without being asked", async () => {
         const speech = new FakeSpeech();
-        const { adapter, settle, reply, trace } = await setup({ speech, persona: willing, gate: { addressedToMe: "yes" }, reply: () => spoken });
+        const { adapter, settle, reply, trace } = await setup({ speech, persona: willing, gate: { audience: "personal" }, reply: () => spoken });
         adapter.say("alice", "@akane 在吗");
         await settle();
         expect(reply.calls[0]?.volatile).toContain("You can send a voice message or type");
@@ -6587,7 +6727,7 @@ describe("voice messages", () => {
         const { adapter, settle } = await setup({
             speech: new FakeSpeech(),
             persona: willing,
-            gate: { addressedToMe: "yes", isTechnical: true, domain: "web", difficulty: 2 },
+            gate: { audience: "personal", isTechnical: true, domain: "web", difficulty: 2 },
             technical: () => JSON.stringify({ shouldReply: true, voice: true, messages: ["依赖变了就会再跑一次"] }),
         });
         adapter.say("alice", "@akane useEffect 依赖数组干嘛的");
@@ -6601,7 +6741,7 @@ describe("voice messages", () => {
         const { adapter, settle, reply } = await setup({
             speech,
             persona: willing,
-            gate: { addressedToMe: "yes", asksForVoice: requested },
+            gate: { audience: "personal", asksForVoice: requested },
             reply: () => JSON.stringify({ shouldReply: true, voice: false, messages: ["[sighing] 哈哈"] }),
         });
         adapter.say("alice", requested ? "@akane 发个语音" : "@akane 在吗");

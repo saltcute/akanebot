@@ -1072,7 +1072,10 @@ describe("web console activity", () => {
                 probability: 1,
                 requiresReplyModel: true,
                 mode: "casual",
+                turn: "mention",
                 features: {
+                    audience: "personal",
+                    focusLine: 2,
                     interest: 0.7,
                     affinityChange: 0.4,
                     topic: Secret,
@@ -1095,6 +1098,9 @@ describe("web console activity", () => {
             probability: 1,
             requiresReplyModel: true,
             mode: "casual",
+            turn: "mention",
+            audience: "personal",
+            focusLine: 2,
             interest: 0.7,
             affinityChange: 0.4,
         });

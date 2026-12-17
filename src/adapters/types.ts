@@ -120,6 +120,8 @@ export type ChatMessage = ChannelRef & {
     cardLink?: string;
     /** What a forward carried, in the order it was sent. Absent if it couldn't be opened. Never saved, and not the sender's own words. */
     forwarded?: readonly ForwardedLine[];
+    /** For a direct answer she sent, the line she answered even without a visible quote. Only in the live window. */
+    answeredMessageId?: string;
     /** The agent's own account sent this. */
     isSelf: boolean;
     /** Delivered as history (for example after a reconnect) rather than live. */

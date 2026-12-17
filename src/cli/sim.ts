@@ -31,7 +31,8 @@ const SIM_VOICE_DIRECTORY = "data/sim-voice";
 const CANNED_REPLIES = ["哈哈", "真的假的", "不知道诶", "lol", "等下 我看看"];
 const PASSING_AUDIT = { offline: false, joinsElsewhere: false, hostile: false, exposes: false, sexual: false };
 const CANNED_GATE = JSON.stringify({
-    addressedToMe: "yes",
+    focusLine: 1,
+    audience: "personal",
     topic: "whatever",
     interest: 0.5,
     canFollow: true,

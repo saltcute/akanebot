@@ -789,9 +789,8 @@ describe("relationships", () => {
 describe("speaking under pressure", () => {
     const rng = () => new Rng(1);
     const join = (overrides = {}) =>
-        decideToSpeak(features({ interest: 0.6 }), PERSONA, false, rng(), { ...NEUTRAL_CONTEXT, ...overrides }).probability;
-    const answer = (overrides = {}) =>
-        decideToSpeak(features(), PERSONA, false, rng(), { ...NEUTRAL_CONTEXT, direct: true, ...overrides }).probability;
+        decideToSpeak(features({ interest: 0.6 }), PERSONA, "room", rng(), { ...NEUTRAL_CONTEXT, ...overrides }).probability;
+    const answer = (overrides = {}) => decideToSpeak(features(), PERSONA, "direct", rng(), { ...NEUTRAL_CONTEXT, ...overrides }).probability;
 
     it("joins in less when tired or the moment has passed", () => {
         expect(join({ battery: 0.1 })).toBeLessThan(join());

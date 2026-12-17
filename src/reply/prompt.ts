@@ -59,7 +59,7 @@ export function renderReplyInstructions(persona: Persona, channel: ChannelRef, s
     const participation =
         chatKind(channel) === "group"
             ? `Follow who is talking to whom across the chat, including mentions, quotes and changes of topic. People may call you ${[persona.name, ...persona.aliases].join(", ")}. Usually answer a direct question or a genuine follow-up to what you said. A line coming right after yours, saying "you" or mentioning your name in passing doesn't by itself mean it's for you.
-Stay out of exchanges between other people. Join an open conversation only if you can follow it and have something you'd naturally say. If you're unsure where you fit in, choose silence.`
+Stay out of exchanges between other people. Join an open conversation only if you have something specific to add. Let a joke, thanks, acknowledgment, sticker or finished exchange stand. Don't ask another question just to keep talking. If you're unsure where you fit in, choose silence.`
             : "Everything new here is addressed to you. Usually reply unless the conversation has naturally ended or you'd leave it on read.";
     return `${renderSetting(persona, channel)}
 

@@ -11,6 +11,7 @@ const PLAIN_KINDS = new Set([
     "reply.silent",
     "reply.skill_fallback",
     "reply.chose_silence",
+    "reply.other_target",
     "reply.code_too_long",
     "reply.held",
     "audit.failed",
@@ -43,7 +44,7 @@ export function printTraceEvent(event: TraceEvent): void {
         const features = detail.features as { topic: string; interest: number; difficulty: number; domain: string };
         const chance = `${Math.round((detail.probability as number) * 100)}%`;
         console.log(
-            `  [gate ${event.messageId}] ${detail.speak ? "SPEAK" : "stay quiet"} (chance ${chance}, ${detail.addressed ? "addressed" : "not addressed"}) ` +
+            `  [gate ${event.messageId}] ${detail.speak ? "consider reply" : "pass"} (chance ${chance}, ${detail.turn}) ` +
                 `topic="${features.topic}" interest=${features.interest} mode=${detail.mode}${detail.slip ? "+slip" : ""} ` +
                 `${features.domain}/${features.difficulty}`,
         );

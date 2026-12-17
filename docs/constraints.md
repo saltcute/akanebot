@@ -2,7 +2,7 @@
 
 Every setting in the persona file, and whether code acts on it yet. "Validated" means the value is checked when the file loads but nothing uses it so far.
 
-When she reads a new message from a person that @-mentions her or calls her by name, the reply model always decides whether to speak. This skips both the gate's random choice and the chance of just reacting with an emoji. The model can still choose silence. Only an admin's `/akanebot do` request requires an answer. Either way, the audit holds a reply whose content breaks a limit.
+When she reads a new message from a person that @-mentions her or calls her by name, the reply model always decides whether to speak. This skips both the gate's random choice and the chance of just reacting with an emoji. The model can still choose silence. Only an admin's `/akanebot do` request requires an answer. When configured, the audit can hold a reply whose content breaks a limit, including a forced reply.
 
 For other messages, `talkativeness` and `ignoreDirectAsks` affect the gate's first decision. Whenever the reply model gets a turn, it reads the conversation before deciding whether to draft anything.
 
@@ -34,6 +34,28 @@ For other messages, `talkativeness` and `ignoreDirectAsks` affect the gate's fir
 | `voice.dailyCap` | The reply model can mix voice and text in one reply, even when asked for voice. Each recording counts toward the daily limit. Extra messages are typed. Zero disables them | Active |
 | `voice.maxChars` | The most it says in one, cues not counted. A longer one, or one with code in it, is typed instead | Active |
 | `reactions` | The only reactions it uses, per platform. `discord` and `telegram` list emoji, and Telegram takes only those in its own reaction set; `qq` maps each name to a QQ `emoji_id`, either a face ID or a decimal code point | Active |
+
+## How a group turn works
+
+A read can contain several messages. Akane numbers only new human lines. The gate and the reply roles see the same numbers. In the decision trace, `gate.decision` shows the gate's `focusLine` and `audience`, the `turn` code accepted and the probability of proceeding. A successful roll is an opportunity to reply. Look for `reply.consider` to see which writer was called, `reply.chose_silence` for a deliberate pass and the send events for delivery. A send carries the outgoing message ID, so use the channel timeline to check delivery.
+
+| Turn | How code handles it |
+|---|---|
+| `forced`, `mention`, `name` | Take the request, ping or typed name to the writer. Mentions of other members and names in picture or page descriptions don't count as typed names. |
+| `direct`, `personal` | Platform replies and private messages are direct. The gate can also recognize an unmistakable personal request that makes sense on its own. Once at least two earlier lines and the current line involve multiple people talking without her within two minutes, an inferred personal request is too uncertain. Otherwise apply the direct-answer roll. |
+| `followUp` | The gate identifies a specific answer. Code checks the first read after a direct response, the actual line Akane answered and the sender. That person must have pinged, named or replied to her within two minutes. Give it at most half the usual answer probability. Her answer to a follow-up creates no new invitation. |
+| `room` | An open topic she understands can draw her in. Start with twice `talkativeness` times the cube of interest, then apply mood, battery, age and whether someone already answered. Only an open room can trigger a repeat chain. |
+| `others`, `unclear` | Leave other people's exchanges and ambiguous targets alone, including quotes of other people even if the preview is missing. No casual reaction or repeat. |
+| `cooldown` | While her last post is in view, wait two minutes before joining the room again. After a spontaneous post or unquoted follow-up, a model inference alone cannot restart the conversation during that wait. A fresh ping, name or platform reply still works. Emoji reactions don't start the wait. |
+
+### Model responsibilities
+
+1. Code applies the control rules, attention schedule, budget and working window. `vision` describes attended media. `gate` identifies the audience and reports interest, competence cues, requests and content flags. Code checks the target, rolls for participation and may use a quick reaction or repeat. A gate failure stays silent and alerts the operator.
+2. `intent` interprets operator requests for learning and skills, falling back to `reply` when absent. Code controls permission and execution. Recall, search and picture offers supply context. `extract` and `consolidate` work on memory separately.
+3. One writer chooses silence or a draft, its target, expression and voice. Code selects `explicit` only for eligible explicit chat, otherwise `technical` for computing or maths and `reply` for casual conversation. The writer judges the transcript independently. If the invitation was inferred and the writer picks a different target or the whole room, code drops the draft. A saved picture stays back on silence. A selected skill picture can still go out on its own.
+4. Optional `audit` screens skill pictures, selects a picture before writing and checks draft content afterward. It has no say in taking the turn. Without it, draft and skill picture screening are skipped. Code still checks the target, length, context and timing. Send guards enforce rate and share limits, loop prevention, shadow mode and at-most-once delivery.
+
+Command confirmations, repeat chains and operator research updates have separate send paths. A completed skill can supply a result if drafting fails. A missing reply, a deliberately empty reply and a blocked send have distinct trace events.
 
 ## Recent context between linked private chats
 

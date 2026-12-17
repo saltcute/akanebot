@@ -71,7 +71,8 @@ export const PERSONA: Persona = {
 
 export function features(overrides: Partial<GateFeatures> = {}): GateFeatures {
     return {
-        addressedToMe: "no",
+        focusLine: 1,
+        audience: "room",
         topic: "chat",
         interest: 0.5,
         canFollow: true,

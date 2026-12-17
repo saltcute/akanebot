@@ -24,7 +24,7 @@ export function renderSkillChoices(name: string, skills: readonly ActiveSkill[],
 ${list}
 </learned_abilities>
 Two more fields:
-- useSkill: the exact name of one ability to run now, if a new message asks ${name} for what it does or posts its input wanting ${name}'s take. Otherwise empty.
+- useSkill: the exact name of one ability to run now, if the message selected by focusLine asks ${name} for what it does or posts its input wanting ${name}'s take. Otherwise empty.
 - skillInput: the input for it. Copy it from the message when it's there. Otherwise give the input the ability expects for what they asked, translated if need be, like the tag 百合 for a request for yuri or 女同 pictures. Never a name or personal detail of anyone in the chat. Empty when useSkill is.`;
 }
 

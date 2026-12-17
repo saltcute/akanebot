@@ -61,6 +61,10 @@ describe("findRepeatChain", () => {
         expect(findRepeatChain([said("alice", "草", image), said("bob", "草", image)])).toBeUndefined();
     });
 
+    it("doesn't repeat a reply to someone else when the quote preview is missing", () => {
+        expect(findRepeatChain([said("alice", "草"), said("bob", "草", { replyToMessageId: "old" })])).toBeUndefined();
+    });
+
     it("leaves a line aimed at the agent to the normal path", () => {
         expect(findRepeatChain([said("alice", "草", { mentionsSelf: true }), said("bob", "草")])).toBeUndefined();
     });

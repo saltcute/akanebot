@@ -113,7 +113,7 @@ export class CliAdapter implements Adapter {
             sentAt: this.#clock.now(),
             mentionsSelf,
             ...(mentions.length > 0 ? { mentions } : {}),
-            repliesToSelf: false,
+            repliesToSelf: replyTo?.isSelf === true,
             ...(replyTo ? { replyTo, replyToMessageId: replyTo.messageId } : {}),
             ...(forwarded ? { forwarded } : {}),
             ...(cardLink ? { cardLink } : {}),

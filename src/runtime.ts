@@ -32,7 +32,7 @@ import { type ContextPoolDefault, type ContextPoolDefaults, NO_LINKS, type Peopl
 import { ControlState, type ControlStore, userKey } from "./control/state.ts";
 import { assessCompetence } from "./gate/competence.ts";
 import { contextGateSchema, type GateFeatures, gateFeaturesSchema, renderGateInstructions } from "./gate/features.ts";
-import { allAimedElsewhere, decideToRepeat, decideToSpeak, findFollowUp, findNamer, overruleMisaddress } from "./gate/policy.ts";
+import { aimedElsewhere, decideToRepeat, decideToSpeak, directTurn, inferTurn } from "./gate/policy.ts";
 import { findRepeatChain } from "./gate/repeat.ts";
 import { type DownloadResult, downloadImage, fetchedOnlyByBot, type ImageFetcher, linkedImage } from "./images/download.ts";
 import { fingerprint, fingerprintSavedImages, isSamePicture } from "./images/fingerprint.ts";
@@ -1687,9 +1687,11 @@ export class Runtime {
         const idField = messageId ? { messageId } : {};
         const shareContext = this.#recent.isSource(key);
         const replyNumbers = numberNewMessages(newMessages);
-        const transcript = renderTranscript(window, persona, firstNewIndex, undefined, shareContext ? replyNumbers : undefined);
+        const transcript = renderTranscript(window, persona, firstNewIndex, undefined, replyNumbers);
+        const direct = directTurn(newMessages, persona);
+        const focus = direct && replyNumbers.get(direct.asker.messageId);
         const writers = this.#peopleIn(newMessages, clock.now());
-        // Her learned skills are on offer only when the operator is one of the people talking to her.
+        // A skill can only run for an eligible speaker's own request.
         const offeredSkills = this.#offerableSkills(key, newMessages);
         const withSkills = offeredSkills.length > 0;
         // Explicit chat goes to its own model only if the operator flagged everyone talking here. One unflagged person in the window rules it out.
@@ -1697,7 +1699,10 @@ export class Runtime {
         const gate = await llm.generate<GateFeatures>("gate", {
             stable: renderGateInstructions(persona, channel.ref, shareContext),
             transcript: `${renderPeople(writers)}${transcript}`,
-            volatile: withSkills ? renderSkillChoices(persona.name, offeredSkills, explicitAllowed) : "",
+            volatile: [
+                ...(focus ? [`Use #${focus} as focusLine. Judge its meaning in context.`] : []),
+                ...(withSkills ? [renderSkillChoices(persona.name, offeredSkills, explicitAllowed)] : []),
+            ].join("\n"),
             schema: shareContext
                 ? withSkills
                     ? contextGateSchema.extend(skillChoiceSchema.shape)
@@ -1711,7 +1716,7 @@ export class Runtime {
         if (gate.kind !== "ok" || !gate.data) {
             if (!lease.signal.aborted) this.#lessons?.skipPending(key, newMessages, "gate_failed");
             trace.record("gate.silent", { channel: key, ...idField, detail: describeFailure(gate) });
-            if (gate.kind === "error" && !lease.signal.aborted) this.#alert("gate_failed", { channel: key, ...describeFailure(gate) });
+            if (!lease.signal.aborted) this.#alert("gate_failed", { channel: key, ...describeFailure(gate) });
             return;
         }
 
@@ -1719,18 +1724,13 @@ export class Runtime {
         this.memory.markAttended(key, [...perception.takeOverheard(window).filter(isHumanMessage), ...newMessages]);
         if (shareContext) this.#recent.record(window, newMessages, gate.data, persona.maxCharsRead);
         this.#considerKeeping(key, looked);
-        const features: GateFeatures = overruleMisaddress(gate.data, newMessages, persona);
+        const features = gate.data;
         const now = clock.now();
-        const newest = newMessages.at(-1);
-        const namer = findNamer(newMessages, persona);
-        const followedUp = findFollowUp(window, firstNewIndex, persona);
-        // Someone who only might be answering her is treated as anyone else in the room, apart from the better odds.
-        const forced = newMessages.findLast((message) => message.forced);
-        const direct = newMessages.findLast(isAddressed);
-        const asker = forced ?? direct ?? namer ?? (followedUp?.sure ? followedUp.message : undefined) ?? newest;
+        const { turn, asker } = direct ?? inferTurn(window, newMessages, persona, features);
+        const forced = asker?.forced ? asker : undefined;
+        const focused = asker !== undefined && answeredMessage(features.focusLine, newMessages) === asker;
         const askerKey = asker ? userKey(asker) : undefined;
         const store = this.memory.store;
-        const mentioned = newMessages.some((message) => message.mentionsSelf);
         const ignoreKey = `${key}|${askerKey}`;
         const day = dayState(persona, now, this.vitals.moodSet());
         const battery = this.vitals.battery();
@@ -1739,31 +1739,24 @@ export class Runtime {
             battery,
             joinFactor: day.joinFactor,
             affinity: askerKey ? currentRelationship(store, askerKey, now, this.#people).affinity : 0,
-            staleMs: newest ? now - newest.sentAt : 0,
+            staleMs: asker ? now - asker.sentAt : 0,
             forceAnswer: this.vitals.wasRecentlyIgnored(ignoreKey),
             outOfDepth: competence.mode === "out_of_depth",
-            aimedElsewhere: allAimedElsewhere(newMessages, persona),
-            direct: direct !== undefined,
-            named: namer !== undefined,
-            followUp: followedUp?.sure === true,
-            possibleFollowUp: followedUp?.sure === false,
-            forced: forced !== undefined,
         };
-        const decision = decideToSpeak(features, persona, mentioned, this.#gateRng, speakContext);
+        const decision = decideToSpeak(features, persona, turn, this.#gateRng, speakContext);
+        const talkedTo = decision.addressed || decision.followUp;
         const explicit = features.isExplicit && explicitAllowed;
         // Learning depends on what the operator asked in their own line. The room cannot supply arguments.
         if (cost.overBudget()) this.#lessons?.skipPending(key, newMessages, "budget");
         // A skill she already has answers the request, so it doesn't also start her learning one. Its adult flag stays only in
         // explicit chat.
         let skillRun =
-            withSkills && decision.speak && !cost.overBudget()
+            withSkills && focused && talkedTo && decision.speak && !cost.overBudget()
                 ? await this.#useSkill(key, offeredSkills, features, explicit, asker, window, perception, lease.signal)
                 : undefined;
         if (skillRun) this.#lessons?.skipPending(key, newMessages, "skill_used");
-        // An operator's follow-up rarely names her, but the gate can tell it was meant for her.
-        const meantForHer = new Set(
-            decision.addressed || decision.followUp ? newMessages.filter((m) => userKey(m) === askerKey).map((m) => m.messageId) : [],
-        );
+        // A turn belongs to one line. It cannot make the rest of the operator's messages into requests.
+        const meantForHer = new Set(talkedTo && asker ? [asker.messageId] : []);
         let lesson =
             !cost.overBudget() && !this.#shadowChannels.has(key)
                 ? await this.#lessons?.attend(key, newMessages, {
@@ -1796,7 +1789,7 @@ export class Runtime {
         // The stronger reading of an operator's line can pick a skill the gate missed, with the input it expects.
         const usedFor = lesson?.use && newMessages.find((message) => message.messageId === lesson?.id);
         if (lesson?.use && usedFor) {
-            if (!skillRun && decision.speak)
+            if (!skillRun && decision.speak && talkedTo && usedFor === asker)
                 skillRun = await this.#runSkill(key, lesson.use.skill, lesson.use.input, usedFor, perception, lease.signal);
             lesson = undefined;
         }
@@ -1806,16 +1799,14 @@ export class Runtime {
             return;
         }
         // Answering her counts as talking to her, but only a direct ask gets chased up when she ignores it.
-        const talkedTo = decision.addressed || decision.followUp;
-        const overruled = features === gate.data ? {} : { addressOverruled: gate.data.addressedToMe };
-        trace.record("gate.decision", { channel: key, ...idField, detail: { ...decision, ...competence, battery, features, ...overruled } });
+        trace.record("gate.decision", { channel: key, ...idField, detail: { ...decision, ...competence, battery, features } });
         for (const speaker of new Set(newMessages.map(userKey))) {
             updateRelationship(store, key, speaker, 0, talkedTo && speaker === askerKey, now, this.#people);
         }
-        if (askerKey) Object.assign(feeling, { user: askerKey, gate: features.affinityChange, ...idField });
+        if (askerKey) Object.assign(feeling, { user: askerKey, gate: focused && talkedTo ? features.affinityChange : 0, ...idField });
         if (decision.addressed) this.vitals.spend(ADDRESSED_BATTERY_COST);
         const reaction = reactionChoicesIn(persona, channel.ref).find(({ label }) => label === features.quickReaction);
-        const reactTarget = asker ?? newest;
+        const reactTarget = focused ? asker : undefined;
         const react = async () => {
             if (!reaction || !reactTarget) return;
             this.vitals.spend(REACTION_BATTERY_COST);
@@ -1833,7 +1824,7 @@ export class Runtime {
             perception.recordOwn(own);
             this.memory.recordOwn(own);
         };
-        const chain = talkedTo ? undefined : findRepeatChain(window);
+        const chain = turn === "room" ? findRepeatChain(window) : undefined;
         if (chain !== undefined) {
             const repeat = decideToRepeat(features, persona, this.#gateRng, speakContext);
             trace.record("gate.repeat", { channel: key, ...idField, detail: { ...repeat } });
@@ -1849,12 +1840,12 @@ export class Runtime {
             // Left on read, but a reaction shows it was seen, which reads as rude rather than broken.
             const deservesReaction = decision.addressed
                 ? this.#reactionRng.chance(LEFT_ON_READ_REACTION)
-                : features.interest >= 0.5 && this.#reactionRng.chance(persona.lowEffort);
+                : (turn === "room" || decision.followUp) && features.interest >= 0.5 && this.#reactionRng.chance(persona.lowEffort);
             if (deservesReaction) await react();
             return;
         }
-        this.vitals.noteAnswered(ignoreKey);
-        if (!decision.requiresReplyModel && reaction && this.#reactionRng.chance(persona.lowEffort)) {
+        if (decision.addressed) this.vitals.noteAnswered(ignoreKey);
+        if (!decision.requiresReplyModel && reactTarget && reaction && this.#reactionRng.chance(persona.lowEffort)) {
             perception.settle(seenSeq);
             trace.record("reply.reaction_only", { channel: key, ...idField, detail: { reaction: reaction.label } });
             await react();
@@ -1864,7 +1855,7 @@ export class Runtime {
         lease.setState("composing");
         const { block: memories, recalled } = await this.memory.recall(key, newMessages);
         // Only a request made to her counts, as with pictures. Asked, she skips the curiosity roll, but not the cap or the privacy check.
-        const searchAsked = features.asksToSearch && decision.addressed;
+        const searchAsked = focused && features.asksToSearch && decision.addressed;
         const source = forced?.sourceRequest ? forced : undefined;
         const grant = this.#sourceGrants.get(key);
         const sourceValid = () =>
@@ -1889,7 +1880,7 @@ export class Runtime {
               )
             : lesson?.evidence
               ? renderLookup(lesson.evidence)
-              : source || lesson || skillRun
+              : source || lesson || skillRun || !focused
                 ? ""
                 : await this.#maybeLookUp(key, features.lookUp, newMessages, searchAsked, lease.signal);
         const lookup = searchResult ?? "";
@@ -1920,11 +1911,11 @@ export class Runtime {
         const lowBattery = battery < LOW_BATTERY;
         const technical = !explicit && competence.mode !== "casual";
         // Only a request made to her counts. Someone asking the room, or another member, is ordinary chat.
-        const requested = features.asksForPicture && decision.addressed;
+        const requested = focused && features.asksForPicture && decision.addressed;
         const offerState = { requested, mood: day.mood, affinity: speakContext.affinity, battery };
         const { offered, declined } = technical || source ? NO_OFFER : await this.#offerImages(channel, newMessages, now, offerState);
         const speech = this.#options.speech;
-        const voiceRequested = features.asksForVoice && decision.addressed;
+        const voiceRequested = focused && features.asksForVoice && decision.addressed;
         const canSpeak = speech && channel.adapter.sendVoice && channel.adapter.voiceFormat && this.vitals.voicesToday() < persona.voice.dailyCap;
         if (canSpeak) trace.record("voice.offered", { channel: key, detail: { requested: voiceRequested } });
         else if (voiceRequested) trace.record("voice.declined", { channel: key, detail: { reason: "unable" } });
@@ -1943,7 +1934,7 @@ export class Runtime {
             !!askerKey &&
             this.#mayUseSkills(askerKey) &&
             // Anyone who asked her for a picture. An operator's request for what a skill does counts as asking for its picture.
-            (features.asksForPicture || (!!skillRun?.output && this.#isOperator(askerKey)));
+            (requested || (!!skillRun?.output && this.#isOperator(askerKey)));
         const { search, links, learning, workerStatus, control } = this.#options;
         const access = await capabilities({
             search,
@@ -1964,7 +1955,6 @@ export class Runtime {
             now,
         });
         if (lease.signal.aborted) return;
-        const replyTranscript = renderTranscript(window, persona, firstNewIndex, new Map(), replyNumbers);
         // The audit picks the picture, if any, before she writes, so she can write around it. She never picks from the lists herself.
         const candidates: Candidate[] = [
             ...(canPost
@@ -1974,15 +1964,7 @@ export class Runtime {
                 : []),
             ...offered.map((image) => ({ program: false as const, image, description: image.description, useFor: image.useFor })),
         ];
-        let going = await this.#pickPicture(
-            key,
-            messageId,
-            channel.ref,
-            `${renderPeople(people)}${replyTranscript}`,
-            candidates,
-            requested,
-            lease.signal,
-        );
+        let going = await this.#pickPicture(key, messageId, channel.ref, `${renderPeople(people)}${transcript}`, candidates, requested, lease.signal);
         if (lease.signal.aborted) return;
         const situation = [
             ...day.notes,
@@ -2091,7 +2073,7 @@ export class Runtime {
                     });
             return llm.generate(role, {
                 stable,
-                transcript: `${context}${shown.length > 0 ? renderTranscript(window, persona, firstNewIndex, numbers, replyNumbers) : replyTranscript}`,
+                transcript: `${context}${shown.length > 0 ? renderTranscript(window, persona, firstNewIndex, numbers, replyNumbers) : transcript}`,
                 volatile,
                 ...(images.length > 0 ? { images } : {}),
                 schema: replySchema,
@@ -2100,6 +2082,7 @@ export class Runtime {
             });
         };
         // She's typing while the reply is written and checked, and that time counts towards her typing it.
+        trace.record("reply.consider", { channel: key, ...idField, detail: { role } });
         const writingStart = clock.now();
         let result = await this.#typingWhile(channel, write(pictures));
         if (lostContext()) return;
@@ -2133,6 +2116,14 @@ export class Runtime {
         const { replyingTo } = draft;
         const chosen = replyingTo !== undefined;
         const answered = chosen ? answeredMessage(replyingTo, newMessages) : undefined;
+        // If the invitation was inferred, the writer must independently pick the same speaker when it names a target.
+        const inferred = turn === "personal" || decision.followUp;
+        const disagrees = inferred && chosen && (!answered || userKey(answered) !== askerKey);
+        if (!forced && draft.shouldReply && (disagrees || (answered && aimedElsewhere(answered, persona)))) {
+            perception.settle(seenSeq);
+            trace.record("reply.other_target", { channel: key, ...idField });
+            return;
+        }
         // The speaker's context was selected before the model picked a target. It cannot follow a reply to someone else.
         if (recent && draft.shouldReply && answered && !recent.samePerson(answered)) {
             perception.settle(seenSeq);
@@ -2149,7 +2140,7 @@ export class Runtime {
             this.#captureReply(key, messageId, window, {
                 role,
                 stable,
-                transcript: `${context}${replyTranscript}`,
+                transcript: `${context}${transcript}`,
                 volatile,
                 maxOutput: technical ? TECHNICAL_MAX_OUTPUT : REPLY_MAX_OUTPUT,
                 sawPictures,
@@ -2207,7 +2198,7 @@ export class Runtime {
                     messageId,
                     {
                         channel: channel.ref,
-                        transcript: `${renderPeople(people)}${memories}${recent?.block ?? ""}${replyTranscript}`,
+                        transcript: `${renderPeople(people)}${memories}${recent?.block ?? ""}${transcript}`,
                         draft: renderDraft(
                             plan.flatMap<string | { spoken: string }>(({ text, spoken }) => (spoken === undefined ? text : [{ spoken }])),
                             answered ? replyingTo : undefined,
@@ -2244,7 +2235,7 @@ export class Runtime {
             if (lesson?.session && (answering?.messageId === lesson.id || (!answering && newMessages.length === 1))) {
                 channel.checkIns.set(own.messageId, { ...lesson.session, stage: "conversation" });
             }
-            perception.recordOwn(own);
+            perception.recordOwn(decision.addressed && answering ? { ...own, answeredMessageId: answering.messageId } : own);
             this.memory.recordOwn(own);
         };
         lease.setState("sending");
@@ -2316,7 +2307,7 @@ export class Runtime {
         if (picked) {
             const skipShare = forced !== undefined || wordsOut;
             const quoted = wordsOut ? undefined : answering;
-            await this.#sendSavedImage(channel, picked, seenSeq, decision.addressed, lease, skipShare, lostContext, quoted, chosen);
+            await this.#sendSavedImage(channel, picked, seenSeq, decision.addressed, lease, skipShare, lostContext, recordReply, quoted, chosen);
         }
         if (posting) {
             const skipShare = forced !== undefined || wordsOut;
@@ -2330,6 +2321,7 @@ export class Runtime {
                 lease,
                 skipShare,
                 lostContext,
+                recordReply,
                 quoted,
                 chosen,
             );
@@ -2577,6 +2569,7 @@ export class Runtime {
         lease: Lease,
         skipShare: boolean,
         lostContext: () => boolean,
+        recordReply: (own: ChatMessage) => void,
         answering?: ChatMessage,
         chosen = false,
     ): Promise<void> {
@@ -2594,6 +2587,7 @@ export class Runtime {
             lease,
             skipShare,
             lostContext,
+            recordReply,
             answering,
             chosen,
         );
@@ -2612,6 +2606,7 @@ export class Runtime {
         lease: Lease,
         skipShare: boolean,
         lostContext: () => boolean,
+        recordReply: (own: ChatMessage) => void,
         answering?: ChatMessage,
         chosen = false,
     ): Promise<boolean> {
@@ -2648,8 +2643,7 @@ export class Runtime {
             this.#persona.name,
             quote ? quoteOf(quote) : undefined,
         );
-        perception.recordOwn(own);
-        this.memory.recordOwn(own);
+        recordReply(own);
         return true;
     }
 
