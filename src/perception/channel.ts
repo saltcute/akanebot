@@ -100,19 +100,19 @@ export class ChannelPerception {
         if (this.#window.length > this.#timing.windowSize) this.#window.shift();
     }
 
-    /** For a muted channel: context like {@link recordSeen}, but she hasn't read it yet. She does the next time she looks here. */
+    /** Bot posts and muted messages are context like {@link recordSeen}, but she hasn't read it yet. She does the next time she looks here. */
     recordOverheard(message: ChatMessage): void {
         this.recordSeen(message);
         const entry = this.#window.at(-1);
-        if (entry) entry.overheard = true;
+        if (entry?.message === message) entry.overheard = true;
     }
 
-    /** What went by while muted and hasn't been read yet. */
+    /** Passive posts waiting for the next read. */
     overheard(): ChatMessage[] {
         return this.#window.filter((entry) => entry.overheard).map((entry) => entry.message);
     }
 
-    /** What went by while muted and was in the transcript she just read. Reading it once is enough, so each message is handed over one time. */
+    /** Passive posts in the transcript she just read. Reading it once is enough, so each message is handed over one time. */
     takeOverheard(read: readonly ChatMessage[]): ChatMessage[] {
         const readIds = new Set(read.map((message) => message.messageId));
         const overheard = this.#window.filter((entry) => entry.overheard && readIds.has(entry.message.messageId));

@@ -55,7 +55,7 @@ This works with `shareMemory: false` and no `contextPool`. Private excerpts neve
 
 ## Other bots in groups
 
-Akane sees up to five recent bot posts in the working window, marked `[bot]`. She can discuss them when a person speaks. Even a direct mention from a bot leaves her attention and reply timing alone. Bot posts stay out of reply targets, reactions, relationship updates and memory extraction. The usual raw log retention applies.
+Akane sees up to five recent bot posts in the working window, marked `[bot]`. She can discuss them when a person speaks. Even a direct mention from a bot leaves her attention and reply timing alone. When she reads the chat, she can look at bot pictures, including pictures in forwards, and open links and cards under the usual limits. She never adds their pictures to her collection. Bot posts stay out of reply targets, reactions, relationship updates and memory extraction. The usual raw log retention applies.
 
 Discord and Telegram supply bot flags. Telegram posts sent as a channel or anonymous admin also count as bot posts. For QQ or other unmarked accounts, list platform account IDs under `control.bots` in `config.yaml`, for example `bots: ["qq:123456789"]`. Restart to apply the list across groups. Private chats keep their usual rules.
 

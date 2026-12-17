@@ -310,7 +310,8 @@ describe("Runtime", () => {
             expect(reply.calls[0]?.transcript).not.toContain("#2");
             expect(adapter.sent[0]?.replyToMessageId).toBe(human);
             expect(runtimeDecisions(trace, bot)).not.toContain("gate.decision");
-            expect(vision.calls).toHaveLength(0);
+            expect(vision.calls).toHaveLength(1);
+            expect(reply.calls[0]?.transcript).toContain("[image: 一只橘猫]");
         });
 
         it("keeps muted bot posts out of memory and respects withdrawal", async () => {
@@ -5156,6 +5157,31 @@ describe("senses", () => {
             const fetchImage: ImageFetcher = async () => gifBytes;
             const liked = () => JSON.stringify(look({ reactionImage: true, appeal: 0.9, useFor: "无语" }));
 
+            it("sees a bot's pictures on the next human turn without collecting them", async () => {
+                const { adapter, memoryStore, gate, reply, vision, settle, trace } = await setup({
+                    control: { bots: ["cli:helper"] },
+                    vision: liked,
+                    fetchImage,
+                    picturesPerReply: 2,
+                    gate: { aboutPicture: true },
+                });
+                adapter.say("helper", `[img:${url}]`);
+                adapter.say("helper", "[forwarded messages]", "group", undefined, [{ by: "bob", text: "[image]", images: [{ url }] }]);
+                await settle();
+                expect(vision.calls).toHaveLength(0);
+                adapter.say("alice", "@akane 图片里是什么");
+                await settle();
+                expect(gate.calls[0]?.transcript).toContain("[bot] helper: [image: 猫猫瞪眼]");
+                expect(gate.calls[0]?.transcript).toContain("bob: [image: 猫猫瞪眼]");
+                expect(reply.calls[0]?.images).toEqual([{ url, label: "Picture 1:" }]);
+                expect(trace.ofKind("image.judged")[0]?.detail?.verdict).toBe("not_theirs");
+                adapter.say("alice", "还有呢");
+                await settle();
+                expect(vision.calls).toHaveLength(2);
+                expect(memoryStore.savedImages()).toEqual([]);
+                expect(memoryStore.openSegment("cli:group").some((m) => m.sender.isBot)).toBe(false);
+            });
+
             it("saves a reaction image she likes, with what it's good for", async () => {
                 const { adapter, memoryStore, settle } = await setup({ vision: liked, fetchImage });
                 adapter.say("alice", `[img:${url}]`);
@@ -6006,6 +6032,18 @@ describe("opening links", () => {
         const events = trace.ofKind("link.read");
         expect(events.map((event) => event.detail)).toEqual([{ site: "web", layer: "reader" }]);
         expect(JSON.stringify(trace.all())).not.toContain("news.example");
+    });
+
+    it("considers a bot's card only when a person brings her back to the chat", async () => {
+        const { links, read } = opener();
+        const { adapter, gate, settle } = await setup({ links, persona: curious, control: { bots: ["cli:news"] } });
+        adapter.say("news", "[share:https://news.example/a 新闻]");
+        await settle();
+        expect(read).toEqual([]);
+        adapter.say("alice", "@akane 看新闻了吗");
+        await settle();
+        expect(read).toEqual(["https://news.example/a"]);
+        expect(gate.calls[0]?.transcript).toContain(`[bot] news: ${caption}`);
     });
 
     it("opens the link inside a shared card, and what she read takes the card's place", async () => {

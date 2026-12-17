@@ -1383,16 +1383,12 @@ export class Runtime {
         const muted = this.#state.isMuted(channelKey(channel.ref));
         const passive = isPassiveBot(message);
         this.memory.recordIncoming(message, muted || passive);
-        if (passive) {
-            channel.perception.recordSeen(message);
-            return;
-        }
-        if (muted) channel.perception.recordOverheard(message);
+        if (passive || muted) channel.perception.recordOverheard(message);
         else {
             channel.perception.ingest(message);
             if (isAddressed(message)) this.#routine?.noteMention();
         }
-        if (this.#lessons) {
+        if (!passive && this.#lessons) {
             const key = channelKey(message);
             const window = channel.perception.window();
             this.#lessons.prune(key, window);
@@ -1719,8 +1715,8 @@ export class Runtime {
             return;
         }
 
-        // What went by while she was muted sits above the new messages, so she has now read that too.
-        this.memory.markAttended(key, [...perception.takeOverheard(window), ...newMessages]);
+        // She saw the bot posts too, but only people contribute to memory extraction.
+        this.memory.markAttended(key, [...perception.takeOverheard(window).filter(isHumanMessage), ...newMessages]);
         if (shareContext) this.#recent.record(window, newMessages, gate.data, persona.maxCharsRead);
         this.#considerKeeping(key, looked);
         const features: GateFeatures = overruleMisaddress(gate.data, newMessages, persona);
@@ -2711,9 +2707,9 @@ export class Runtime {
         const firstNew = perception.firstNewIndex();
         if (firstNew === undefined) return [];
         const looked: LookedAt[] = [];
-        // What went by while she was muted is being read for the first time too, so its pictures count, under the same cap.
+        // Muted messages and passive bot posts share the usual picture budget on their first read.
         const overheard = new Set(perception.overheard());
-        const unread = perception.window().filter((message, index) => (index >= firstNew || overheard.has(message)) && isHumanMessage(message));
+        const unread = perception.window().filter((message, index) => (index >= firstNew && isHumanMessage(message)) || overheard.has(message));
         const withImages = unread
             .filter((message) => message.images?.length && message.text.includes(IMAGE_PLACEHOLDER))
             .slice(-MAX_IMAGES_PER_ATTEND);
@@ -3101,8 +3097,9 @@ export class Runtime {
         const now = clock.now();
         for (const [url, at] of this.#consideredLinks) if (now - at > LINK_MEMORY_MS) this.#consideredLinks.delete(url);
         const perPerson = Math.max(1, Math.ceil(dailyCap * LINK_SHARE_PER_PERSON));
+        const pendingBots = new Set(perception.overheard().filter(isPassiveBot));
         const candidate = pickLink(
-            perception.window().slice(firstNew).filter(isHumanMessage),
+            perception.window().filter((message, index) => (index >= firstNew && isHumanMessage(message)) || pendingBots.has(message)),
             persona.maxCharsRead,
             (url, message) => this.#consideredLinks.has(url) || this.vitals.linksFrom(this.#people.personOf(userKey(message))) >= perPerson,
         );
