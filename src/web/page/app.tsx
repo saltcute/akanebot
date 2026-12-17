@@ -81,6 +81,8 @@ async function refreshStatus(): Promise<void> {
 
 function Login({ error }: { error: string | undefined }) {
     const input = useRef<HTMLInputElement>(null);
+    const [visible, setVisible] = useState(false);
+    const toggleLabel = visible ? "Hide access token" : "Show access token";
     useEffect(() => input.current?.focus(), []);
     const submit = (event: Event) => {
         event.preventDefault();
@@ -92,15 +94,37 @@ function Login({ error }: { error: string | undefined }) {
                 <div class="card-body gap-3">
                     <h1 class="card-title">Akanebot Console</h1>
                     <p class="text-sm text-base-content/60">Paste the token printed when the bot started, or your AKANEBOT_WEB_TOKEN.</p>
-                    <input
-                        ref={input}
-                        class="input w-full"
-                        type="password"
-                        autocomplete="current-password"
-                        required
-                        aria-label="Access token"
-                        placeholder="Access token"
-                    />
+                    <div class="input w-full pr-1">
+                        <input
+                            ref={input}
+                            type={visible ? "text" : "password"}
+                            autocomplete="current-password"
+                            required
+                            aria-label="Access token"
+                            placeholder="Access token"
+                        />
+                        <button
+                            type="button"
+                            class="btn btn-ghost btn-circle btn-sm"
+                            aria-label={toggleLabel}
+                            title={toggleLabel}
+                            onClick={() => setVisible(!visible)}
+                        >
+                            <svg
+                                viewBox="0 0 24 24"
+                                class="size-5"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                aria-hidden="true"
+                            >
+                                <path d="M2 12Q6 5 12 5T22 12Q18 19 12 19T2 12Z" />
+                                <circle cx="12" cy="12" r="3" />
+                                {visible && <path d="M3 3L21 21" />}
+                            </svg>
+                        </button>
+                    </div>
                     {error ? (
                         <div role="alert" class="alert alert-error py-2 text-sm">
                             {error}
