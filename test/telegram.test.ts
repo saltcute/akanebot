@@ -186,6 +186,9 @@ describe("Telegram media", () => {
         expect(map({ text: undefined, document: { file_id: "d", mime_type: "image/png", file_size: 10 } })?.images).toEqual([
             { url: "telegram-file:d" },
         ]);
+        const voice = { file_id: "recording" };
+        expect(map({ text: undefined, voice })).toMatchObject({ text: "[voice message]", voiceFile: "telegram-file:recording" });
+        expect(map({ text: undefined, voice, forward_origin: { type: "user", sender_user: ALICE } })?.voiceFile).toBeUndefined();
         expect(map({ text: undefined, voice: {} })?.text).toBe("[voice message]");
         expect(map({ text: undefined, video: {}, caption: "lol" })?.text).toBe("[video] lol");
         expect(map({ text: undefined, location: {}, venue: { title: "Tim [Hortons]" } })?.text).toBe("[location: Tim Hortons]");

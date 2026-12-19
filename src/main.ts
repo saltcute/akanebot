@@ -100,7 +100,7 @@ if (groups.some((group) => group.platform === "telegram")) {
     telegram = new TelegramAdapter({ token, clock, selfName: persona.name, onStatus: reportStatus("telegram") });
     adapters.push(telegram);
 }
-// Telegram's pictures can only be fetched with the bot's token, which only its adapter holds.
+// Telegram's files can only be fetched with the bot's token, which only its adapter holds.
 const fetchImage: ImageFetcher = (url, maxBytes, signal) =>
     telegram && fetchedOnlyByBot(url) ? telegram.fetchFile(url, maxBytes, signal) : fetchOverHttp(url, maxBytes, signal);
 

@@ -495,6 +495,18 @@ describe("OneBotAdapter", () => {
         expect(await sending).toEqual({ messageId: "322" });
     });
 
+    it("asks the bridge for recording bytes and ignores local file paths", async () => {
+        const { adapter, socket } = await connected();
+        const file = "123.amr";
+        expect(map([{ type: "record", data: { file } }])?.voiceFile).toBe(file);
+        const signal = new AbortController().signal;
+        await expect(adapter.fetchVoice("../etc", 100, signal)).rejects.toThrow();
+        const fetch = adapter.fetchVoice(file, 100, signal);
+        expect(socket.sent.at(-1)).toMatchObject({ action: "get_record", params: { file, out_format: "mp3" } });
+        socket.reply({ base64: "AQID", file: "/ignored" });
+        expect(await fetch).toEqual(Buffer.of(1, 2, 3));
+    });
+
     it("sends a voice message on its own, since QQ won't quote with one", async () => {
         const { adapter, socket } = await connected();
         expect(adapter.voiceFormat).toBe("mp3");

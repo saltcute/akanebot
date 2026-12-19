@@ -95,7 +95,9 @@ export class CliAdapter implements Adapter {
         // "[share:https://... title]" stands in for a QQ card, which shows its title and site but keeps its address out of the text.
         const share = /\[share:(\S+?)(?: ([^\]]*))?\]/.exec(rawText);
         const cardLink = share?.[1] && URL.canParse(share[1]) ? share[1] : undefined;
+        const voiceFile = /\[voice:(\S+?)\]/.exec(rawText)?.[1];
         const text = rawText
+            .replace(/\[voice:\S+?\]/, "[voice message]")
             .replace(/\[(?:img|gif|still):\S+?\]/g, "[image]")
             .replace(/\[share:(\S+?)(?: ([^\]]*))?\]/g, (_match, url: string, title = "") =>
                 URL.canParse(url) ? `[card: ${[title.trim(), new URL(url).hostname].filter(Boolean).join(" · ")}]` : "[shared card]",
@@ -109,6 +111,7 @@ export class CliAdapter implements Adapter {
             messageId,
             sender: { id: speaker, displayName: this.#displayNames.get(speaker) ?? speaker, accountName: speaker, isBot: false },
             text,
+            ...(voiceFile ? { voiceFile } : {}),
             ...(images.length > 0 ? { images } : {}),
             sentAt: this.#clock.now(),
             mentionsSelf,

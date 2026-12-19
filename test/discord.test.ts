@@ -243,6 +243,14 @@ describe("toChatMessage", () => {
         expect(toChatMessage(discordMessage({ author: { id: "b", bot: true, displayName: "b" }, member: null }), SELF)?.sender.isBot).toBe(true);
     });
 
+    it("keeps the recording separate from a voice message's text", () => {
+        const url = "https://cdn.discordapp.com/voice.ogg";
+        const attachments = new Collection([["a", { url, contentType: "audio/ogg" }]]);
+        const flags = { has: (flag: number) => flag === MessageFlags.IsVoiceMessage };
+        expect(toChatMessage(discordMessage({ flags, attachments }), SELF)).toMatchObject({ text: "[voice message]", voiceFile: url });
+        expect(toChatMessage(discordMessage({ attachments }), SELF)?.voiceFile).toBeUndefined();
+    });
+
     it("describes attachments and stickers instead of dropping them", () => {
         const attachments = collection([{ contentType: "image/png" }, { contentType: "application/pdf" }, { contentType: null }]);
         const stickers = collection([{}]);

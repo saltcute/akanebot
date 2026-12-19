@@ -88,6 +88,21 @@ describe("LlmRegistry", () => {
         expect(backends.secondary.calls).toHaveLength(0);
     });
 
+    it("keeps recordings away from a fallback without its own opt-in", async () => {
+        const primary = new FakeBackend([{ kind: "error", retryable: true }], { audio: true });
+        const fallback = new FakeBackend(["answer"], { audio: true });
+        const roles = { reply: { backend: "a", model: "m", audio: true, fallback: { backend: "b", model: "m" } } };
+        const llm = new LlmRegistry(llmConfigSchema.parse({ backends: { a: { type: "a" }, b: { type: "b" } }, roles }), {
+            a: () => primary,
+            b: () => fallback,
+        });
+        expect(llm.canHear("reply")).toBe(true);
+        const audio = [{ label: "#1", format: "wav" as const, data: "QUJD" }];
+        await llm.generate("reply", { ...request, audio });
+        expect(primary.calls[0]?.audio).toEqual(audio);
+        expect(fallback.calls[0]?.audio).toBeUndefined();
+    });
+
     it("says a role can see only if every model that might answer can", () => {
         const blind = () => new FakeBackend(() => "x", { vision: false });
         const sighted = () => new FakeBackend(() => "x");
@@ -324,6 +339,23 @@ describe("OpenAiCompatibleBackend", () => {
         expect(messages.map((message) => message.role)).toEqual(["system", "user"]);
         expect(messages[0]?.content).toMatch(/^s\n\n.*JSON Schema.*\n\nv$/s);
         expect(sent[0]?.body.response_format).toBeUndefined();
+    });
+
+    it("includes native audio with its chat line alongside pictures and text", async () => {
+        const { llm, sent } = backend(completion("ok"));
+        await llm.generate({
+            ...request,
+            audio: [{ label: "#2", format: "wav", data: "QUJD" }],
+            images: [{ url: "https://cdn.test/a.png" }],
+            options: {},
+        });
+        const messages = sent[0]?.body.messages as { content: unknown }[];
+        expect(messages[1]?.content).toEqual([
+            { type: "image_url", image_url: { url: "https://cdn.test/a.png" } },
+            { type: "text", text: "#2" },
+            { type: "input_audio", input_audio: { format: "wav", data: "QUJD" } },
+            { type: "text", text: "t" },
+        ]);
     });
 
     it("sends pictures before the chat, inline ones as data URLs", async () => {

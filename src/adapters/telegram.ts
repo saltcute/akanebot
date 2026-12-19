@@ -104,7 +104,7 @@ const messageFields = {
     document: mediaFileSchema.optional(),
     video: present,
     video_note: present,
-    voice: present,
+    voice: fileSchema.partial().optional(),
     audio: present,
     contact: present,
     location: present,
@@ -440,6 +440,7 @@ export function toChatMessage(message: TelegramMessage, self: TelegramSelf, now:
         messageId: String(message.message_id),
         sender,
         text: origin ? "[forwarded messages]" : content.text,
+        ...(!origin && message.voice?.file_id ? { voiceFile: TELEGRAM_FILE_SCHEME + message.voice.file_id } : {}),
         ...(!origin && content.images.length > 0 ? { images: content.images } : {}),
         sentAt,
         // Only a mention of its own account counts, so an @ inside a forward can't address her.
@@ -753,7 +754,7 @@ export class TelegramAdapter implements Adapter {
         return `${title ?? chat} / ${this.#topicNames.get(channelId) ?? `topic ${topic}`}`;
     }
 
-    /** Fetches a picture named by its file ID. Only this adapter holds the token that Telegram's file addresses need. */
+    /** Fetches media named by its file ID. Only this adapter holds the token that Telegram's file addresses need. */
     async fetchFile(url: string, maxBytes: number, signal: AbortSignal): Promise<Uint8Array> {
         if (!url.startsWith(TELEGRAM_FILE_SCHEME)) throw new Error("Not a Telegram file");
         const file = fileInfoSchema.parse(await this.#transport.call("getFile", { file_id: url.slice(TELEGRAM_FILE_SCHEME.length) }, signal));

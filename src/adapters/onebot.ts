@@ -362,6 +362,7 @@ export function toChatMessage(
     const sentAt = event.time * 1000;
     const mentions = mentionedOthers(event.message, event.self_id, lookup.names);
     const forwarded = toForwardedLines(event.message.find(({ type }) => type === "forward")?.data.content, event.self_id, lookup);
+    const voiceFile = asText(event.message.find(({ type }) => type === "record")?.data.file);
     const cardLink = event.message.map(readCard).find((card) => card?.link)?.link;
     return {
         platform: "qq",
@@ -374,6 +375,7 @@ export function toChatMessage(
             isBot: false,
         },
         text,
+        ...(voiceFile ? { voiceFile } : {}),
         ...(images.length > 0 ? { images } : {}),
         sentAt,
         // Compares against its own ID, so @全体成员 doesn't count as being addressed.
@@ -538,6 +540,16 @@ export class OneBotAdapter implements Adapter {
     /** Sent inline, because the OneBot server may not be able to see this machine's disk. */
     async sendImage(channel: ChannelRef, image: OutgoingImage, options: SendOptions = {}): Promise<{ messageId: string }> {
         return this.#post(channel, [{ type: "image", data: { file: `base64://${Buffer.from(image.bytes).toString("base64")}` } }], options);
+    }
+
+    /** Ask the bridge to decode QQ's recording. Never open paths or URLs in a record segment or a bridge response. */
+    async fetchVoice(file: string, maxBytes: number, signal: AbortSignal): Promise<Uint8Array> {
+        signal.throwIfAborted();
+        if (!/^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,255}$/.test(file)) throw new Error("Invalid recording ID");
+        const result = await this.#call("get_record", { file, out_format: "mp3" });
+        signal.throwIfAborted();
+        const { base64 } = z.object({ base64: z.string().max(4 * Math.ceil(maxBytes / 3)) }).parse(result);
+        return Buffer.from(base64, "base64");
     }
 
     readonly voiceFormat = "mp3";

@@ -12,7 +12,10 @@ export type BackendCapabilities = {
     structured: "native" | "json_schema" | "none";
     trailingSystem: boolean;
     vision: boolean;
+    audio?: boolean;
 };
+
+export type AudioInput = { data: string; format: "wav"; label: string };
 
 export type LlmRequest<T> = {
     /** Persona and static examples: unchanged between calls, so it can be cached. */
@@ -26,6 +29,8 @@ export type LlmRequest<T> = {
      * `inline` is the picture's own bytes, base64 encoded, sent instead of the URL.
      */
     images?: readonly { url: string; label?: string; inline?: { data: string; mediaType: string } }[];
+    /** Inline recordings only, base64 encoded. */
+    audio?: readonly AudioInput[];
     schema?: ZodType<T>;
     maxOutput: number;
     /** Vendor-specific settings from config. Only the backend reads these. */

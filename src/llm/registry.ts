@@ -4,6 +4,8 @@ import type { LlmBackend, LlmRequest, LlmResult, Usage } from "./backend.ts";
 export const roleTargetSchema = z.strictObject({
     backend: z.string().min(1),
     model: z.string().min(1),
+    /** Explicit opt-in per model, including fallbacks. */
+    audio: z.boolean().optional(),
     options: z.record(z.string(), z.unknown()).default({}),
 });
 
@@ -35,7 +37,7 @@ function describeRoleOptions(options: Readonly<Record<string, unknown>>): Record
 }
 
 function describeRoleTarget(target: z.infer<typeof roleTargetSchema>) {
-    return { backend: target.backend, model: target.model, options: describeRoleOptions(target.options) };
+    return { backend: target.backend, model: target.model, ...(target.audio ? { audio: true } : {}), options: describeRoleOptions(target.options) };
 }
 
 /** LLM settings safe to show an operator. Backends accept arbitrary fields, and any of them might hold a credential, so only the type comes out. */
@@ -84,6 +86,12 @@ export class LlmRegistry {
         return this.#config.roles[role]?.model;
     }
 
+    canHear(role: string): boolean {
+        const target = this.#config.roles[role];
+        if (!target) return false;
+        return [target, ...(target.fallback ? [target.fallback] : [])].some((each) => each.audio && this.#backend(each).capabilities.audio);
+    }
+
     /** Whether a role can be shown pictures, whichever of its models ends up answering. */
     canSee(role: string): boolean {
         const target = this.#config.roles[role];
@@ -92,7 +100,13 @@ export class LlmRegistry {
     }
 
     async #call<T>(role: string, target: RoleTarget, request: RoleRequest<T>): Promise<LlmResult<T>> {
-        const result = await this.#backend(target).generate({ ...request, options: target.options });
+        const backend = this.#backend(target);
+        const { audio, ...rest } = request;
+        const result = await backend.generate({
+            ...rest,
+            ...(audio?.length && target.audio && backend.capabilities.audio ? { audio } : {}),
+            options: target.options,
+        });
         if (result.kind !== "error") this.#onUsage?.(result.usage, role, target.model);
         return result;
     }

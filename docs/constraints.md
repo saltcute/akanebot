@@ -50,12 +50,20 @@ A read can contain several messages. Akane numbers only new human lines. The gat
 
 ### Model responsibilities
 
-1. Code applies the control rules, attention schedule, budget and working window. `vision` describes attended media. `gate` identifies the audience and reports interest, competence cues, requests and content flags. Code checks the target, rolls for participation and may use a quick reaction or repeat. A gate failure stays silent and alerts the operator.
+1. Code applies the control rules, attention schedule, budget and working window. `vision` describes attended pictures. `gate` identifies the audience and reports interest, competence cues, requests and content flags. Code checks the target, rolls for participation and may use a quick reaction or repeat. A gate failure stays silent and alerts the operator.
 2. `intent` interprets operator requests for learning and skills, falling back to `reply` when absent. Code controls permission and execution. Recall, search and picture offers supply context. `extract` and `consolidate` work on memory separately.
 3. One writer chooses silence or a draft, its target, expression and voice. Code selects `explicit` only for eligible explicit chat, otherwise `technical` for computing or maths and `reply` for casual conversation. The writer judges the transcript independently. If the invitation was inferred and the writer picks a different target or the whole room, code drops the draft. A saved picture stays back on silence. A selected skill picture can still go out on its own.
 4. Optional `audit` screens skill pictures, selects a picture before writing and checks draft content afterward. It has no say in taking the turn. Without it, draft and skill picture screening are skipped. Code still checks the target, length, context and timing. Send guards enforce rate and share limits, loop prevention, shadow mode and at-most-once delivery.
 
 Command confirmations, repeat chains and operator research updates have separate send paths. A completed skill can supply a result if drafting fails. A missing reply, a deliberately empty reply and a blocked send have distinct trace events.
+
+### Incoming voice
+
+Set `audio: true` alongside `model` on each compatible `gate`, `reply`, `technical` or `explicit` target in config, including each fallback you want to hear audio. The endpoint must accept WAV `input_audio` in chat completions and return the role's structured text. A gate without audio sees only the placeholder and cannot use the recording to decide whether to speak or route the reply. Outgoing speech settings are independent.
+
+During a read, the two newest eligible voice messages from people can go directly to those models, labelled by chat line number. The bot skips forwards and backlog. It uses ffmpeg on PATH to decode up to 5 MB and two minutes per recording to 16 kHz mono WAV in memory. QQ needs a bridge returning base64 audio from `get_record`. Unavailable recordings stay as `[voice message]`. Try `[voice:https://example.com/clip.ogg]` with a recording you control in the simulator.
+
+There is no transcription step. Only the placeholder remains in chat history and memory input. The bot skips replay capture for replies with audio and discards the audio after that turn.
 
 ## Recent context between linked private chats
 

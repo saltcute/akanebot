@@ -191,6 +191,11 @@ backends:
 # Each job picks its own model. Change a model here and no code needs to change.
 # `options` are passed straight to that backend. refusalFallback: true retries a refused request on a model the API picks,
 # and a model name picks it here.
+# Incoming voice is optional. Install ffmpeg on PATH and set audio: true beside model on each
+# gate, reply, technical or explicit target that accepts WAV input_audio in chat completions.
+# Opt in each fallback separately. Enable both gate and writer so both can hear the speaker.
+# Example replacement for gate (use a backend and model that support audio and structured replies)
+#   gate: { backend: other, model: your-audio-model, audio: true }
 roles:
   gate:
     backend: anthropic

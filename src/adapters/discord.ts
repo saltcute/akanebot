@@ -107,6 +107,7 @@ function readableText(message: Message): string {
         const snapshot = forwardSnapshot(message);
         return snapshot && describableImages(snapshot).length > 0 ? "[forwarded messages] [image]" : "[forwarded messages]";
     }
+    if (message.flags?.has(MessageFlags.IsVoiceMessage)) return "[voice message]";
     if (isGifLink(message)) return "[image]";
     return [message.cleanContent, ...mediaPlaceholders(message), ...embedCards(message)].filter(Boolean).join(" ");
 }
@@ -161,6 +162,7 @@ export function toChatMessage(message: Message, selfId: string): ChatMessage | u
     if (text === "") return undefined;
 
     const snapshot = forwardSnapshot(message);
+    const voiceFile = !isForward(message) && message.flags?.has(MessageFlags.IsVoiceMessage) ? message.attachments.first()?.url : undefined;
     const gif = snapshot ? undefined : gifLinkImage(message);
     const images = gif ? [gif] : describableImages(snapshot ?? message);
     const forwarded = forwardedLines(message);
@@ -182,6 +184,7 @@ export function toChatMessage(message: Message, selfId: string): ChatMessage | u
             isBot: message.author.bot,
         },
         text,
+        ...(voiceFile ? { voiceFile } : {}),
         ...(images.length > 0 ? { images } : {}),
         sentAt: message.createdTimestamp,
         // Checks the user list directly, so @everyone doesn't count as being addressed.

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -101,6 +101,7 @@ type Setup = {
     picturesPerReply?: number;
     pictureMaxEdge?: number;
     replyIsBlind?: boolean;
+    audio?: string[];
     links?: LinkOpener;
     repoDir?: string;
     deploy?: Deploy;
@@ -177,6 +178,7 @@ async function setup(options: Setup) {
     const gateQueue = [...(options.gates ?? [])];
     const gate = new FakeBackend(
         () => options.gateFailure ?? JSON.stringify(features({ audience: "personal", ...options.gate, ...gateQueue.shift() })),
+        { audio: true },
     );
     const extract = new FakeBackend(options.extract ?? (() => EMPTY_EXTRACTION));
     const vision = new FakeBackend(asLook(options.vision ?? (() => "一只橘猫")));
@@ -190,7 +192,7 @@ async function setup(options: Setup) {
                 : req.schema === intentSchema && options.intent
                   ? normalizeIntent(options.intent(req))
                   : respond(req),
-        options.replyIsBlind ? { vision: false } : {},
+        { audio: true, vision: !options.replyIsBlind },
     );
     const technical = new FakeBackend(asMessages(options.technical ?? (() => "技术回复")));
     const intentModel = new FakeBackend((req) => (options.intent ? normalizeIntent(options.intent(req)) : respond(req)));
@@ -219,8 +221,8 @@ async function setup(options: Setup) {
                 v: { type: "vision" },
             },
             roles: {
-                gate: { backend: "g", model: "m" },
-                reply: { backend: "r", model: "m" },
+                gate: { backend: "g", model: "m", audio: options.audio?.includes("gate") },
+                reply: { backend: "r", model: "m", audio: options.audio?.includes("reply") },
                 technical: { backend: "t", model: "m" },
                 ...(options.explicitRole ? { explicit: { backend: "x", model: "m" } } : {}),
                 ...(options.noAudit ? {} : { audit: { backend: "a", model: "m" } }),
@@ -287,6 +289,92 @@ async function setup(options: Setup) {
 }
 
 describe("Runtime", () => {
+    describe("incoming voice", () => {
+        const voice = "@akane [voice:https://cdn.test/private.ogg]";
+        it("leaves the placeholder alone without opted-in models", async () => {
+            const fetchImage = vi.fn();
+            const { adapter, settle, gate, reply } = await setup({ fetchImage });
+            adapter.say("alice", voice);
+            await settle();
+            expect(fetchImage).not.toHaveBeenCalled();
+            for (const model of [gate, reply]) {
+                expect(model.calls[0]?.transcript).toContain("[voice message]");
+                expect(model.calls[0]?.audio).toBeUndefined();
+            }
+        });
+
+        it("drops unreadable recordings without passing file references or errors to models", async () => {
+            const { adapter, settle, gate, reply, trace } = await setup({ audio: ["gate", "reply"], fetchImage: async () => Buffer.from("bad") });
+            adapter.say("alice", voice);
+            await settle();
+            expect(trace.ofKind("voice.skipped")).toHaveLength(1);
+            for (const model of [gate, reply]) {
+                expect(model.calls[0]?.audio).toBeUndefined();
+                expect(model.calls[0]?.transcript).not.toContain("private.ogg");
+            }
+        });
+
+        it.each(["removed", "edited"])("abandons a voice message %s during download", async (action) => {
+            const { adapter, settle, gate } = await setup({
+                audio: ["gate"],
+                fetchImage: async () => {
+                    if (action === "removed") adapter.remove([id]);
+                    else adapter.revise(id, "changed");
+                    return Buffer.from("bad");
+                },
+            });
+            const id = adapter.say("alice", voice);
+            await settle();
+            expect(gate.calls).toHaveLength(0);
+        });
+
+        it.skipIf(spawnSync("ffmpeg", ["-version"]).status !== 0).each([["gate", "reply"], ["reply"], ["gate"]].map((audio) => ({ audio })))(
+            "passes real sound only to $audio",
+            async ({ audio }) => {
+                const recording = execFileSync("ffmpeg", [
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=0.1",
+                    "-c:a",
+                    "libopus",
+                    "-f",
+                    "ogg",
+                    "pipe:1",
+                ]);
+                const fetchImage = vi.fn(async () => {
+                    adapter.reactFrom("bob", id, "👍");
+                    return recording;
+                });
+                const { adapter, settle, gate, reply, memoryStore, trace } = await setup({ audio, fetchImage, captureReplies: true });
+                adapter.say("bob", "hey");
+                const id = adapter.say("alice", voice);
+                await settle();
+                expect(fetchImage).toHaveBeenCalledTimes(1);
+                for (const [name, model] of Object.entries({ gate, reply })) {
+                    const request = model.calls[0];
+                    expect(request?.transcript).toContain("#2 alice");
+                    expect(request?.transcript).not.toContain("private.ogg");
+                    if (!audio.includes(name)) expect(request?.audio).toBeUndefined();
+                    else {
+                        expect(request?.audio).toMatchObject([{ format: "wav", label: expect.stringContaining("#2") }]);
+                        const wav = Buffer.from(request?.audio?.[0]?.data ?? "", "base64");
+                        expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
+                        expect(wav.length).toBeGreaterThan(3000);
+                    }
+                }
+                if (audio.includes("reply")) expect(memoryStore.replyCaptures()).toHaveLength(0);
+                expect(JSON.stringify([memoryStore.openSegment("cli:group"), trace.all()])).not.toMatch(/private.ogg|UklGR/);
+                adapter.say("alice", "@akane hi");
+                await settle(6000);
+                expect(gate.calls.at(-1)?.audio).toBeUndefined();
+                expect(fetchImage).toHaveBeenCalledTimes(1);
+            },
+        );
+    });
+
     describe("passive group bots", () => {
         const control = { bots: ["cli:weather"] };
 

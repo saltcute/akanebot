@@ -58,6 +58,7 @@ export class OpenAiCompatibleBackend implements LlmBackend {
             promptCache: false,
             structured: this.#structured === "json_schema" ? "json_schema" : "none",
             trailingSystem: options.trailingSystem ?? true,
+            audio: true,
             vision: options.vision ?? true,
         };
     }
@@ -81,7 +82,11 @@ export class OpenAiCompatibleBackend implements LlmBackend {
             if (!response.ok) {
                 const status = response.status;
                 const retryable = status === 408 || status === 409 || status === 429 || status >= 500;
-                return { kind: "error", retryable, detail: `${status}: ${errorMessage(await response.text())}` };
+                return {
+                    kind: "error",
+                    retryable,
+                    detail: `${status}: ${request.audio?.length ? "audio request failed" : errorMessage(await response.text())}`,
+                };
             }
             return toResult((await response.json()) as Completion, request.schema, jsonSchema);
         } catch (error) {
@@ -99,15 +104,20 @@ export class OpenAiCompatibleBackend implements LlmBackend {
                 : "",
             this.capabilities.trailingSystem ? "" : request.volatile,
         ].filter(Boolean);
-        const content = request.images?.length
-            ? [
-                  ...request.images.flatMap(({ url, label, inline }) => [
-                      ...(label ? [{ type: "text", text: label }] : []),
-                      { type: "image_url", image_url: { url: inline ? `data:${inline.mediaType};base64,${inline.data}` : url } },
-                  ]),
-                  { type: "text", text: request.transcript },
-              ]
-            : request.transcript;
+        const content =
+            request.images?.length || request.audio?.length
+                ? [
+                      ...(request.images ?? []).flatMap(({ url, label, inline }) => [
+                          ...(label ? [{ type: "text", text: label }] : []),
+                          { type: "image_url", image_url: { url: inline ? `data:${inline.mediaType};base64,${inline.data}` : url } },
+                      ]),
+                      ...(request.audio ?? []).flatMap(({ label, data, format }) => [
+                          { type: "text", text: label },
+                          { type: "input_audio", input_audio: { data, format } },
+                      ]),
+                      { type: "text", text: request.transcript },
+                  ]
+                : request.transcript;
         const messages: unknown[] = [...(system.length > 0 ? [{ role: "system", content: system.join("\n\n") }] : []), { role: "user", content }];
         if (this.capabilities.trailingSystem && request.volatile) messages.push({ role: "system", content: request.volatile });
         const responseFormat =

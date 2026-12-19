@@ -103,6 +103,8 @@ export type ChatMessage = ChannelRef & {
     images?: readonly ChatImage[];
     /** The picture the agent looked at when it read this, so it can look again while the message is in view. Never set by an adapter. */
     seenImage?: ChatImage;
+    /** Live only. A platform file reference, never part of the transcript or the raw log. */
+    voiceFile?: string;
     /** Emoji reactions other people have put on this message. */
     reactions?: readonly MessageReaction[];
     sentAt: number;
@@ -176,6 +178,8 @@ export interface Adapter {
     sendImage?(channel: ChannelRef, image: OutgoingImage, options?: SendOptions): Promise<{ messageId: string }>;
     /** The format her voice is recorded in for this platform. Set whenever `sendVoice` is. */
     readonly voiceFormat?: VoiceFormat;
+    /** For platforms that must convert their own recordings before they can be heard. */
+    fetchVoice?(file: string, maxBytes: number, signal: AbortSignal): Promise<Uint8Array>;
     /** Posts one voice message, never a mention. A platform that can't point it at a message ignores `replyToMessageId`. */
     sendVoice?(channel: ChannelRef, voice: OutgoingVoice, options?: SendOptions): Promise<{ messageId: string }>;
     sendTyping(channel: ChannelRef): Promise<void>;
