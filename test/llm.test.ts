@@ -341,6 +341,79 @@ describe("OpenAiCompatibleBackend", () => {
         expect(sent[0]?.body.response_format).toBeUndefined();
     });
 
+    const astra = { model: "gpt-6.3-astra" };
+    const audio = [{ label: "#1", format: "wav" as const, data: "QUJD" }];
+
+    it("uses Responses for Astra recordings and keeps the structured answer and usage", async () => {
+        const { llm, sent } = backend(
+            {
+                status: "completed",
+                output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text: '{"messages":["beep"]}' }] }],
+                usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 45 }, output_tokens: 9 },
+            },
+            200,
+            astra,
+        );
+        const result = await llm.generate({
+            ...request,
+            audio,
+            images: [{ url: "unused", inline: { mediaType: "image/png", data: "YWJj" } }],
+            options: { effort: "low" },
+            schema,
+        });
+        expect(result).toMatchObject({
+            kind: "ok",
+            data: { messages: ["beep"] },
+            usage: { inputTokens: 55, cachedInputTokens: 45, outputTokens: 9 },
+        });
+        expect(sent[0]?.url).toBe("https://example.test/v1/responses");
+        expect(sent[0]?.body).toMatchObject({
+            instructions: "s\n\nv",
+            store: false,
+            reasoning: { effort: "low" },
+            max_output_tokens: 10,
+            text: { format: { type: "json_schema", strict: true } },
+            input: [
+                {
+                    role: "user",
+                    content: [
+                        { type: "input_image", image_url: "data:image/png;base64,YWJj" },
+                        { type: "input_text", text: "#1" },
+                        { type: "input_audio", audio_url: "data:audio/wav;base64,QUJD" },
+                        { type: "input_text", text: "t" },
+                    ],
+                },
+            ],
+        });
+        expect(sent[0]?.body.messages).toBeUndefined();
+        await llm.generate({ ...request, options: {} });
+        expect(sent[1]?.url).toBe("https://example.test/v1/chat/completions");
+    });
+
+    it("holds incomplete and refused Responses answers", async () => {
+        for (const [body, kind] of [
+            [{ status: "incomplete", output: [{ type: "message", content: [{ type: "output_text", text: "partial" }] }] }, "truncated"],
+            [{ status: "completed", output: [{ type: "message", content: [{ type: "refusal" }] }] }, "refused"],
+            [{ status: "failed" }, "error"],
+        ] as const) {
+            const { llm } = backend(body, 200, astra);
+            expect((await llm.generate({ ...request, audio, options: {} })).kind).toBe(kind);
+        }
+    });
+
+    it("reports audio error codes and field paths without echoed audio", async () => {
+        const { llm } = backend(
+            { error: { code: "invalid_audio_format", param: "input[0].content[1].format", message: "private audio QUJD" } },
+            400,
+            astra,
+        );
+        expect(await llm.generate({ ...request, audio, options: {} })).toEqual({
+            kind: "error",
+            retryable: false,
+            detail: "400: invalid_audio_format at input[0].content[1].format",
+        });
+    });
+
     it("includes native audio with its chat line alongside pictures and text", async () => {
         const { llm, sent } = backend(completion("ok"));
         await llm.generate({
