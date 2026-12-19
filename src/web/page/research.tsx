@@ -165,6 +165,97 @@ function describe(event: Entry) {
     }
 }
 
+type Note = ResearchSession["notes"][number];
+
+function RememberedNotes({ session, changed }: { session: ResearchSession; changed: () => void }) {
+    const [editing, edit] = useState<Note>();
+    const [draft, setDraft] = useState("");
+    const [busy, setBusy] = useState(false);
+    const { id, run, notes } = session;
+    const text = draft.trim();
+    async function save(note?: Note, value: string | null = text) {
+        if (busy) return;
+        if (value === null && !(await confirm({ title: "Delete remembered note?", message: note?.text ?? "", action: "Delete" }))) return;
+        setBusy(true);
+        const ok = await act(
+            () =>
+                note
+                    ? api("/learning/sessions/notes", { method: "PUT", body: { id, run, seq: note.seq, previous: note.text, text: value } })
+                    : api("/learning/sessions", { method: "POST", body: { id, run, action: "remember", text: value } }),
+            value === null ? "Note deleted" : "Note saved",
+        );
+        setBusy(false);
+        if (ok && value !== null) {
+            edit(undefined);
+            setDraft("");
+        }
+        changed();
+    }
+    return (
+        <section aria-label="Remembered notes" class="space-y-2">
+            <h3 class="font-semibold">Remembered notes ({notes.length})</h3>
+            <p class="text-xs text-base-content/70">
+                New notes also go to any running worker. Editing or deleting a note can't undo guidance already read. Future runs use the last 10
+                notes. Keep keys out of notes.
+            </p>
+            <ul class="divide-y divide-base-300">
+                {notes.map((note) => (
+                    <li key={note.seq} class="flex items-center gap-2 py-2">
+                        <bdi class="flex-1 min-w-0 wrap-anywhere">{note.text}</bdi>
+                        <button
+                            type="button"
+                            class="btn btn-xs"
+                            disabled={busy || !!editing || !!draft}
+                            onClick={() => {
+                                edit(note);
+                                setDraft(note.text);
+                            }}
+                        >
+                            Edit
+                        </button>
+                        <button type="button" class="btn btn-xs btn-ghost text-error" disabled={busy || !!editing} onClick={() => save(note, null)}>
+                            Delete
+                        </button>
+                    </li>
+                ))}
+            </ul>
+            <form
+                class="flex gap-2 flex-wrap"
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    if (text.length >= 2) void save(editing);
+                }}
+            >
+                <input
+                    class="input input-sm flex-1 min-w-40"
+                    aria-label={editing ? "Edit remembered note" : "New remembered note"}
+                    placeholder="Prefer keyword search"
+                    disabled={busy}
+                    maxLength={500}
+                    value={draft}
+                    onInput={(event) => setDraft(event.currentTarget.value)}
+                />
+                <button class="btn btn-sm" type="submit" disabled={busy || text.length < 2 || text === editing?.text}>
+                    {editing ? "Save changes" : "Add note"}
+                </button>
+                {editing && (
+                    <button
+                        type="button"
+                        class="btn btn-sm btn-ghost"
+                        disabled={busy}
+                        onClick={() => {
+                            edit(undefined);
+                            setDraft("");
+                        }}
+                    >
+                        Cancel
+                    </button>
+                )}
+            </form>
+        </section>
+    );
+}
+
 export function ResearchConversations({ refreshId, onResult }: { refreshId: number; onResult: () => Promise<void> }) {
     const poll = useStore(tick);
     const [sessions, setSessions] = useState<ResearchSession[]>([]);
@@ -286,6 +377,7 @@ export function ResearchConversations({ refreshId, onResult }: { refreshId: numb
                         );
                     })}
                 </div>
+                <RememberedNotes key={`${session.id}.${session.run}`} session={session} changed={() => bump((value) => value + 1)} />
                 {session.skill === "program" && <Keys session={session} changed={() => bump((value) => value + 1)} />}
                 <textarea
                     class="textarea w-full"

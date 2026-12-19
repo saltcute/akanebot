@@ -127,6 +127,8 @@ Name another topic to switch, or reply directly to a visible research update or 
 
 In **Learning → Research conversation**, choose the task and enter a public instruction. **Send guidance** updates the current job. **Remember** also saves the instruction for future work. **Stop** cancels the current run. **Resume research** starts a new run and can take additional direction. These actions never post from the console into a chat.
 
+Under **Remembered notes**, use **Add note**, **Edit** or **Delete** to manage preferences for the selected research conversation. New notes also go to an active worker. Changes cannot undo instructions already read or change copies in other conversations. When research resumes, the worker receives the last ten saved preferences. Keep secrets under **Keys**.
+
 ### Keys
 
 Some services need an API key or token, like an API you deployed yourself or a site's free developer key. When Codex finds that the best method needs one, it reports the run as blocked and lists each key by an environment variable name ending in `_KEY`, `_TOKEN` or `_SECRET`, with what it's for and where to get it. Akane tells you so in chat and points you to the console. She never asks for a key in chat, so don't paste one there.

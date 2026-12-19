@@ -1084,6 +1084,13 @@ export class Runtime {
         return done;
     }
 
+    updateResearchNote(key: SessionKey, seq: number, previous: string, text: string | null) {
+        const learning = this.#options.learning;
+        if (this.#state.killed || !learning?.review?.build || !learning.catalog.sessions.updateNote(key, seq, previous, text)) return false;
+        this.noteOperatorAction(text === null ? "research_note_delete" : "research_note_edit", { id: key.id, run: key.run, seq });
+        return true;
+    }
+
     steerResearch(key: SessionKey, action: Control, text: string) {
         if (this.#state.killed || !this.#options.learning?.review?.build) return false;
         const accepted = this.#lessons?.conversations.control(key, action, text);

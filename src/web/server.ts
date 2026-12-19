@@ -350,6 +350,23 @@ function buildRoutes(runtime: Runtime, configView: (() => unknown) | undefined):
             },
         },
         {
+            method: "PUT",
+            path: /^\/api\/learning\/sessions\/notes$/,
+            handle: ({ body }) => {
+                const { id, run, seq, previous, text } = z
+                    .strictObject({
+                        id: z.number().int().positive(),
+                        run: z.number().int().positive(),
+                        seq: z.number().int().positive(),
+                        previous: z.string().max(500),
+                        text: guidanceSchema.nullable(),
+                    })
+                    .parse(body);
+                if (!runtime.updateResearchNote({ id, run }, seq, previous, text))
+                    throw new HttpError(409, "The note changed or research is unavailable. Refresh and try again.");
+            },
+        },
+        {
             // A key goes in and is never sent back. Only whether one is set shows on the session.
             method: "PUT",
             path: /^\/api\/learning\/sessions\/keys$/,

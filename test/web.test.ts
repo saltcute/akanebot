@@ -183,6 +183,34 @@ describe("web console access", () => {
         expect(trace.ofKind("control.web")).toHaveLength(3);
         catalog.close();
     });
+    it("manages remembered notes without overwriting stale edits or changing other research entries", async () => {
+        const catalog = new Catalog(":memory:", new ManualClock(100));
+        const { id, run } = catalog.sessions.create(origin(CHANNEL, "cli:alice", "input"), "program", "artwork search");
+        catalog.sessions.finish({ id, run }, "completed", "Findings");
+        const learning: SourceLearning = { operators: ["cli:alice"], catalog, review: { install: true, build: async () => reportFixture } };
+        const { call, json, post, trace } = await setup({ learning });
+        const path = "/api/learning/sessions";
+        const notes = async () => (await json(path)).sessions[0].notes;
+        await post(path, { id, run, action: "remember", text: "Prefer tags" });
+        const [{ seq }] = await notes();
+        const update = (previous: string, text: string | null, target = seq) =>
+            call(`${path}/notes`, { method: "PUT", body: JSON.stringify({ id, run, seq: target, previous, text }) });
+        expect((await call(`${path}/notes`, { method: "PUT" }, null)).status).toBe(401);
+        expect((await update("", null, 1)).status).toBe(409);
+        expect((await update("Prefer tags", "two\nlines")).status).toBe(400);
+        expect((await update("Prefer tags", "Prefer keywords")).ok).toBe(true);
+        expect((await update("Prefer tags", null)).status).toBe(409);
+        expect(await notes()).toEqual([{ seq, text: "Prefer keywords" }]);
+        expect((await update("Prefer keywords", null)).ok).toBe(true);
+        expect(await notes()).toEqual([]);
+        const added = catalog.sessions.add({ id, run }, "guide", "Try another source");
+        expect(added?.entries.at(-1)?.seq).toBeGreaterThan(seq);
+        const next = catalog.sessions.create(origin(CHANNEL, "cli:alice", "next"), "program", "artwork search");
+        expect(next.entries.some((e) => e.kind === "remember")).toBe(false);
+        expect(trace.ofKind("control.web")).toHaveLength(3);
+        expect(JSON.stringify(trace.ofKind("control.web"))).not.toContain("Prefer");
+        catalog.close();
+    });
     it("takes a key for a program's research, never sends it back, and audits only the session ID", async () => {
         const catalog = new Catalog(":memory:", new ManualClock(100));
         const program = catalog.sessions.create(origin(CHANNEL, "cli:alice", "a"), "program", "pixiv search", { task: "Search Pixiv." });

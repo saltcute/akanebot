@@ -79,6 +79,7 @@ export type Session = SessionKey &
         state: Phase;
         updated: number;
         entries: Entry[];
+        lastSeq?: number;
         checkpoint: string;
         inheritedFrom?: string;
     };
@@ -129,7 +130,8 @@ export type LiveJob = {
 };
 export function publicSession(session: Session) {
     const { id, run, topic, skill, state, updated, entries } = session;
-    return { id, run, topic, skill, state, updated, entries: entries.slice(-100).map(({ source: _, ...entry }) => entry) };
+    const notes = entries.filter((e) => e.kind === "remember").map(({ seq, text }) => ({ seq, text }));
+    return { id, run, topic, skill, state, updated, notes, entries: entries.slice(-100).map(({ source: _, ...entry }) => entry) };
 }
 
 export class SessionStore {
@@ -226,15 +228,14 @@ export class SessionStore {
         return rows.map((row) => decode(row.body));
     }
     // The worker and bot can both append events. Serialize the short read/modify/write transaction.
-    #edit(key: SessionKey, change: (s: Session) => void) {
+    #edit(key: SessionKey, change: (s: Session) => undefined | false) {
         this.#db.exec("BEGIN IMMEDIATE");
         try {
             const s = this.get(key.id);
-            if (!s || s.run !== key.run) {
+            if (!s || s.run !== key.run || change(s) === false) {
                 this.#db.exec("ROLLBACK");
                 return;
             }
-            change(s);
             s.updated = this.#clock.now();
             this.#db.prepare("UPDATE learningSessions SET updated=?,body=? WHERE id=?").run(s.updated, JSON.stringify(s), key.id);
             this.#db.exec("COMMIT");
@@ -245,7 +246,9 @@ export class SessionStore {
         }
     }
     #append(s: Session, kind: Entry["kind"], text = "", source?: string) {
-        const seq = (s.entries.at(-1)?.seq ?? 0) + 1;
+        // A deleted note may still have a worker acknowledgement in flight.
+        const seq = (s.lastSeq ?? s.entries.at(-1)?.seq ?? 0) + 1;
+        s.lastSeq = seq;
         s.entries.push({ seq, run: s.run, at: this.#clock.now(), kind, text, ...(source ? { source } : {}) });
         // Retain guidance even if the worker executes many commands.
         if (s.entries.length > 200) {
@@ -295,6 +298,20 @@ export class SessionStore {
             this.#db.exec("ROLLBACK");
             throw e;
         }
+    }
+    updateNote(key: SessionKey, seq: number, previous: string, text: string | null) {
+        return this.#edit(key, (s) => {
+            const index = s.entries.findIndex((e) => e.kind === "remember" && e.seq === seq && e.text === previous);
+            const entry = s.entries[index];
+            if (!entry) return false;
+            if (text === null) {
+                s.lastSeq ??= s.entries.at(-1)?.seq ?? 0;
+                s.entries.splice(index, 1);
+            } else {
+                // Preserve the source and delivery state. A worker may already have read this instruction.
+                entry.text = guidanceSchema.parse(text);
+            }
+        });
     }
     add(key: SessionKey, kind: "guide" | "remember" | "resume", text: string, source?: string) {
         return this.#edit(key, (s) => {
