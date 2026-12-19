@@ -2922,7 +2922,7 @@ export class Runtime {
             const { pictures, unreadable } = await this.#skillPictures(output, signal);
             trace.record("learning.used", {
                 ...fields,
-                detail: { skill, status: output.status, pictures: pictures.length },
+                detail: { skill, input, status: output.status, pictures: pictures.length },
             });
             note(output.status, output);
             // Finding nothing, or being given something it can't use, is an answer. Only a broken skill is the operator's problem.

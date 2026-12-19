@@ -37,6 +37,7 @@ import type { SourceLearning } from "../src/skills/scene.ts";
 import { origin } from "../src/skills/sessions.ts";
 import { MILESTONE_HOLD_MS, updateSchema } from "../src/skills/updates.ts";
 import { skillChoiceSchema } from "../src/skills/use.ts";
+import { presentTraceEvent } from "../src/web/trace-view.ts";
 import { blockedFixture, features, PERSONA, providerFixture, reportFixture, skillFixture } from "./fixtures.ts";
 
 const USAGE: Usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
@@ -484,7 +485,7 @@ describe("Runtime", () => {
             expect(calls).toEqual([]);
             catalog.close();
         });
-        it("runs the skill the gate picks on the operator's own input, and keeps it out of captures and the trace", async () => {
+        it("runs the skill the gate picks on the operator's own input, and keeps it out of captures and bulk trace listings", async () => {
             const { adapter, settle, reply, gate, calls, memoryStore, trace, id, catalog } = await skilled();
             adapter.say("admin", line);
             await settle();
@@ -496,8 +497,14 @@ describe("Runtime", () => {
             expect(answer?.volatile).toContain("ran one of your learned programs");
             expect(answer?.volatile).not.toContain("only half get it");
             expect(memoryStore.replyCaptures()).toEqual([]);
-            expect(trace.ofKind("learning.used")[0]?.detail).toEqual({ skill: id, status: "found", pictures: 0 });
-            expect(JSON.stringify(trace.ofKind("learning.used"))).not.toContain("BV1xx411c7mD");
+            expect(trace.ofKind("learning.used")[0]?.detail).toEqual({
+                skill: id,
+                input: "BV1xx411c7mD",
+                status: "found",
+                pictures: 0,
+            });
+            // Its own decisions show the input. A bulk listing doesn't, since it can hold words from the chat.
+            expect(JSON.stringify(trace.ofKind("learning.used").map(presentTraceEvent))).not.toContain("BV1xx411c7mD");
             const used = catalog.sessions
                 .list()
                 .flatMap((s) => s.entries)
@@ -823,6 +830,7 @@ describe("Runtime", () => {
                 expect(answer?.transcript.includes("(looks sexual or gory)")).toBe(explicit);
                 expect(trace.ofKind("learning.used")[0]?.detail).toEqual({
                     skill: 1,
+                    input: "BV1xx411c7mD",
                     status: "found",
                     pictures: 1,
                 });
@@ -1054,7 +1062,7 @@ describe("Runtime", () => {
             expect(reply.calls.at(-1)?.volatile).toContain("The picture in <sending> will be sent automatically");
             expect(reply.calls.at(-1)?.volatile).not.toContain("couldn't be opened");
             expect(vision.calls).toHaveLength(0);
-            expect(trace.ofKind("learning.used")[0]?.detail).toEqual({ skill: id, status: "found", pictures: 1 });
+            expect(trace.ofKind("learning.used")[0]?.detail).toEqual({ skill: id, input: "BV1xx411c7mD", status: "found", pictures: 1 });
             catalog.close();
         });
         it("says when a picture couldn't be looked at", async () => {
@@ -1105,7 +1113,7 @@ describe("Runtime", () => {
             expect(runs).toEqual(["百合"]);
             expect(reply.calls.find((call) => call.schema === intentSchema)?.volatile).toContain("Pixiv popular artwork search");
             expect(adapter.sentImages).toHaveLength(1);
-            expect(trace.ofKind("learning.chose").map((event) => event.detail)).toEqual([{ skill: id }]);
+            expect(trace.ofKind("learning.chose").map((event) => event.detail)).toEqual([{ skill: id, input: "百合" }]);
             // Its input reaches the skill untouched, whoever it names and whether or not it fits the format.
             for (const other of ["admin", " 百合 & 猫 "]) {
                 choice = { useSkill: "Pixiv popular artwork search", skillInput: other };

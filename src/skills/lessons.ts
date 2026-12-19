@@ -371,7 +371,7 @@ export class Lessons {
                 // The model names the skill and writes its input, which the skill gets as it is.
                 const chosen = chooseSkill(skills, data);
                 if (!chosen) return skip("invalid_skill_choice");
-                trace.record("learning.chose", { ...fields, detail: { skill: chosen.id } });
+                trace.record("learning.chose", { ...fields, detail: { skill: chosen.id, input: chosen.input } });
                 return { id: input.id, note: "", use: { skill: chosen.id, input: chosen.input } };
             }
             const action = controlSchema.safeParse(request);
