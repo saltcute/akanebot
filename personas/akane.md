@@ -4,7 +4,7 @@ aliases: [akane, 茜, 茜茜] # other names people use for it; @-mentions of the
 timezone: America/Toronto # local time for schedule and chat; AKANEBOT_TIMEZONE in .env overrides it
 
 schedule:
-  sleep: { weekday: "06:00-06:30", weekend: "04:00-04:30" }
+  sleep: { weekday: "06:00-06:15", weekend: "06:00-06:15" }
   # busy:
     # mentionUrgency: share of the wait for her next phone check that each direct mention takes off. 0 = mentions change nothing
     # - { days: mon-fri, time: "10:00-16:30", checkPhoneEveryMin: [1, 5], mentionUrgency: 0.4 } # lectures; phones come out a lot
