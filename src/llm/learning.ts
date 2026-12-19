@@ -20,7 +20,7 @@ import {
 import { validateDiscovery } from "../skills/provider.ts";
 import { type Correction, type Proposal, proposalSchema } from "../skills/recipe.ts";
 import {
-    acceptsExample,
+    acceptsInput,
     type KeyValues,
     meetsExpectations,
     type Report,
@@ -256,16 +256,13 @@ export async function testSkill(
             signal.throwIfAborted();
             try {
                 const output = skillOutputSchema.parse(await execute(skill, example.input));
-                // The bot only ever hands a skill input its stated format accepts, so an example outside it can't count.
-                const accepted = acceptsExample(skill, example.input);
+                // The format is what the model goes by when it writes an input, so an example outside it can't count.
+                const accepted = acceptsInput(skill, example.input);
                 // It has to come to what the example says: a result, nothing, or an input it can't use.
                 const passed = accepted && output.status === example.status && meetsExpectations(output, example.expect);
                 const pictures = output.images.length ? ` · ${output.images.length} picture(s)` : "";
-                const flag = skill.input.adult
-                    ? " With an adult flag, it has to accept it with and without the flag, which looks like --allow-r18."
-                    : "";
                 const note = !accepted
-                    ? `The input pattern doesn't accept this example, or doesn't compile.${flag} `
+                    ? `The input pattern doesn't accept this example, or doesn't compile. `
                     : output.status === example.status
                       ? ""
                       : `Expected ${example.status} but it came to ${output.status}${output.reason ? `: ${output.reason}` : ""}. `;

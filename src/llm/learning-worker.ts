@@ -20,7 +20,6 @@ import {
     keyValues,
     MAX_SKILL_IMAGE_BYTES,
     MAX_SKILL_IMAGES,
-    MAX_SKILL_TEXT,
     redactAll,
     redactKeys,
     researchBriefSchema,
@@ -147,22 +146,31 @@ git --version && npm --version`);
             // whose last line is kept as the reason when it didn't find anything.
             // The keys it reads are in its environment for this run only, and never written to the workspace.
             const response = await shell("bash /work/skill.sh 2>/work/.stderr", `${task.input}\n`, 60, task.keys);
-            const status = response.exitCode === 124 ? "error" : statusFromExit(response.exitCode);
-            const tail = status === "found" ? undefined : await shell("tail -n 3 /work/.stderr | tail -c 400");
+            const exited = response.exitCode === 124 ? "error" : statusFromExit(response.exitCode);
+            const tail = exited === "found" ? undefined : await shell("tail -n 3 /work/.stderr | tail -c 400");
             const said = response.exitCode === 124 ? "It ran out of time." : (tail?.output.trim().split("\n").at(-1) ?? "");
-            const reason = redactKeys(said, task.keys).slice(0, 300);
             const images: SkillOutput["images"] = [];
-            if (status === "found") {
-                const listing = await shell("find /work/out -maxdepth 1 -type f -printf '%f\\n' | sort | head -n 8");
-                for (const name of listing.output.split("\n").filter((n) => /^\w[\w.-]{0,63}$/.test(n))) {
-                    if (images.length >= MAX_SKILL_IMAGES) break;
-                    const bytes = await readOutFile(name, MAX_SKILL_IMAGE_BYTES);
+            // What it printed goes on whole or not at all, never cut short. Files that can't be passed on are said to be missing.
+            let leftOut = 0;
+            if (exited === "found" && !response.truncated) {
+                const listing = await shell("find /work/out -maxdepth 1 -type f -printf '%f\\n' | sort");
+                for (const name of listing.output.split("\n").filter(Boolean)) {
+                    const bytes = images.length < MAX_SKILL_IMAGES ? await readOutFile(name, MAX_SKILL_IMAGE_BYTES) : undefined;
                     const mediaType = bytes && pictureType(bytes);
                     if (bytes && mediaType) images.push({ data: bytes.toString("base64"), mediaType });
+                    else leftOut++;
                 }
             }
-            const text = redactKeys(response.output.trim(), task.keys).slice(0, MAX_SKILL_TEXT);
-            console.log(JSON.stringify(skillOutputSchema.parse({ status, text, images, reason })));
+            const missing = leftOut ? `${leftOut} of the files it saved couldn't be passed on.` : "";
+            const result = response.truncated
+                ? { status: "error" as const, text: "", images: [], reason: "It printed more than a run can pass on." }
+                : {
+                      status: exited,
+                      text: redactKeys(response.output, task.keys),
+                      images,
+                      reason: exited === "found" ? missing : redactKeys(said, task.keys).slice(0, 300),
+                  };
+            console.log(JSON.stringify(skillOutputSchema.parse(result)));
         } finally {
             close();
         }

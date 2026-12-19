@@ -36,6 +36,7 @@ import type { Report, SkillResult, SkillTask } from "../src/skills/research.ts";
 import type { SourceLearning } from "../src/skills/scene.ts";
 import { origin } from "../src/skills/sessions.ts";
 import { MILESTONE_HOLD_MS, updateSchema } from "../src/skills/updates.ts";
+import { skillChoiceSchema } from "../src/skills/use.ts";
 import { blockedFixture, features, PERSONA, providerFixture, reportFixture, skillFixture } from "./fixtures.ts";
 
 const USAGE: Usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
@@ -62,6 +63,8 @@ function normalizeIntent(response: FakeResponse): FakeResponse {
 }
 
 type Setup = {
+    /** Which skill the model gives a link to, and on what input, from the forms the link can take. */
+    linkSkill?: (forms: string[]) => { useSkill: string; skillInput: string };
     intent?: FakeResponder;
     update?: FakeResponder;
     learning?: SourceLearning;
@@ -177,7 +180,10 @@ async function setup(options: Setup) {
     const adapter = new CliAdapter({ clock, selfName: persona.name, aliases: persona.aliases });
     const gateQueue = [...(options.gates ?? [])];
     const gate = new FakeBackend(
-        () => options.gateFailure ?? JSON.stringify(features({ audience: "personal", ...options.gate, ...gateQueue.shift() })),
+        (req) =>
+            req.schema === skillChoiceSchema
+                ? JSON.stringify(options.linkSkill?.(JSON.parse(req.transcript).forms) ?? { useSkill: "", skillInput: "" })
+                : (options.gateFailure ?? JSON.stringify(features({ audience: "personal", ...options.gate, ...gateQueue.shift() }))),
         { audio: true },
     );
     const extract = new FakeBackend(options.extract ?? (() => EMPTY_EXTRACTION));
@@ -486,8 +492,7 @@ describe("Runtime", () => {
             expect(gate.calls.at(-1)?.volatile).toContain("<learned_abilities>");
             expect(gate.calls.at(-1)?.volatile).toContain('"Video info"');
             const answer = reply.calls.at(-1);
-            expect(answer?.transcript).toContain("A video about cats.");
-            expect(answer?.transcript).not.toContain("tracker.example");
+            expect(answer?.transcript).toContain(`<lookup>\n${result.text}\n</lookup>`);
             expect(answer?.volatile).toContain("ran one of your learned programs");
             expect(answer?.volatile).not.toContain("only half get it");
             expect(memoryStore.replyCaptures()).toEqual([]);
@@ -497,26 +502,20 @@ describe("Runtime", () => {
                 .list()
                 .flatMap((s) => s.entries)
                 .filter((e) => e.kind === "used");
-            expect(used).toMatchObject([{ outcome: "found", text: expect.stringContaining("A video about cats.") }]);
-            expect(used[0]?.text).not.toContain("tracker.example");
+            expect(used).toMatchObject([{ outcome: "found", text: expect.stringContaining(result.text) }]);
             catalog.close();
         });
-        it.each(["guest", "wrong format", "unknown", "shadow", "no runner", "revoked"])("doesn't run a skill for %s", async (why) => {
+        it.each(["guest", "unknown", "shadow", "no runner", "revoked"])("doesn't run a skill for %s", async (why) => {
             const { adapter, settle, gate, calls, catalog, review, id, runtime } = await skilled({
                 shadow: why === "shadow",
                 gate: {
                     ...choice,
-                    ...(why === "wrong format" ? { skillInput: "BV123" } : {}),
                     ...(why === "unknown" ? { useSkill: "Other skill" } : {}),
                 },
             });
             if (why === "no runner") delete review.run;
             if (why === "revoked") expect(runtime.decideSkill(id, catalog.skillRecord(id)?.revision ?? "", "revoke")).toBe(true);
-            adapter.say(
-                why === "guest" ? "guest" : "admin",
-                why === "wrong format" ? "@akane 看看 BV123" : line,
-                why === "shadow" ? "shadow" : "group",
-            );
+            adapter.say(why === "guest" ? "guest" : "admin", line, why === "shadow" ? "shadow" : "group");
             await settle();
             expect(calls).toEqual([]);
             if (["guest", "no runner", "revoked", "shadow"].includes(why))
@@ -607,7 +606,7 @@ describe("Runtime", () => {
             };
             const gates: Partial<GateFeatures>[] = [
                 { useSkill: "Pixiv artwork search", skillInput: "百合", asksForPicture: true },
-                { useSkill: "Pixiv artwork search", skillInput: "bob", asksForPicture: true },
+                { useSkill: "Pixiv artwork search", skillInput: "bob", focusLine: 2 },
                 { useSkill: "Pixiv artwork search", skillInput: "初音ミク", asksForPicture: false },
                 {},
                 { useSkill: "Pixiv artwork search", skillInput: "百合", asksForPicture: true },
@@ -627,15 +626,15 @@ describe("Runtime", () => {
             expect(runs).toEqual(["百合"]);
             expect(adapter.sentImages).toHaveLength(1);
             expect(reply.calls.at(-1)?.transcript).toContain("<learned_abilities>");
-            // An input naming someone here never runs.
+            // What the gate writes is what runs, whatever it says.
             adapter.say("bob", "hi");
             adapter.say("guest", "@akane 找找 bob 的图");
             await settle();
-            expect(runs).toEqual(["百合"]);
+            expect(runs).toEqual(["百合", "bob"]);
             // A guest who didn't ask for a picture gets words only.
             adapter.say("guest", "@akane 初音ミク 是谁画的");
             await settle();
-            expect(runs).toEqual(["百合", "初音ミク"]);
+            expect(runs).toEqual(["百合", "bob", "初音ミク"]);
             expect(adapter.sentImages).toHaveLength(1);
             // Asking her to learn something goes nowhere for a guest: their lines never reach the worker or even the check for it.
             const asked = adapter.say("guest", "@akane 学一下怎么搜推特的图");
@@ -646,8 +645,8 @@ describe("Runtime", () => {
             adapter.say("guest", "/akanebot opt-out");
             adapter.say("guest", "@akane 来张女同");
             await settle();
-            expect(runs).toEqual(["百合", "初音ミク"]);
-            expect(trace.ofKind("learning.used")).toHaveLength(2);
+            expect(runs).toEqual(["百合", "bob", "初音ミク"]);
+            expect(trace.ofKind("learning.used")).toHaveLength(3);
             catalog.close();
         });
         it("uses what she learned in an explicit chat, notes how it went, and learns there too", async () => {
@@ -757,63 +756,31 @@ describe("Runtime", () => {
                 });
                 return { ...env, catalog, runs, id };
             }
-            it("keeps the gate's flag when the explicit role writes her reply", async () => {
-                const { adapter, settle, gate, explicit, runs, catalog } = await pixiv({
-                    explicitRole: true,
-                    people: flagged,
-                    gate: { ...draft, isExplicit: true },
-                });
-                adapter.say("admin", "@akane 来点色色的女仆百合");
-                await settle();
-                expect(runs).toEqual(["--allow-r18 百合 メイド"]);
-                expect(offersFlag(gate.calls)).toBe(true);
-                expect(explicit.calls.length).toBeGreaterThan(0);
-                catalog.close();
-            });
             it.each([
+                [
+                    "everyone is marked and the explicit role writes",
+                    { explicitRole: true, people: flagged, gate: { ...draft, isExplicit: true } },
+                    true,
+                ],
                 ["someone isn't marked", { explicitRole: true, gate: { ...draft, isExplicit: true } }, false],
                 ["the lines aren't explicit", { explicitRole: true, people: flagged, gate: draft }, true],
-                ["there's no explicit role", { people: flagged, gate: { ...draft, isExplicit: true } }, false],
-            ] as const)("takes the flag off when %s", async (_, options, offered) => {
+                ["there's no explicit role", { people: flagged, gate: { ...draft, isExplicit: true } }, true],
+            ] as const)("leaves the gate's flag alone when %s, and only tells it who chose explicit chat", async (_, options, chosen) => {
                 const { adapter, settle, gate, runs, catalog } = await pixiv(options);
                 adapter.say("admin", "@akane 来点色色的女仆百合");
                 await settle();
-                expect(runs).toEqual(["百合 メイド"]);
-                // The gate only hears of the flag where code could keep it.
-                expect(offersFlag(gate.calls)).toBe(offered);
+                expect(runs).toEqual([draft.skillInput]);
+                expect(offersFlag(gate.calls)).toBe(true);
+                expect(gate.calls.at(-1)?.volatile.includes("Everyone talking here is an adult who has chosen explicit chat.")).toBe(chosen);
                 catalog.close();
             });
-            it("never keeps the flag from her reading of an operator's line", async () => {
-                const { adapter, settle, runs, catalog } = await pixiv({
-                    explicitRole: true,
-                    people: flagged,
-                    gate: { isExplicit: true },
-                    intent: () =>
-                        JSON.stringify({
-                            request: "use",
-                            skill: "none",
-                            subject: "",
-                            interested: true,
-                            useSkill: draft.useSkill,
-                            skillInput: "--allow-r18 百合",
-                        }),
-                });
+            it("leaves the flag alone from her reading of an operator's line", async () => {
+                const use = { request: "use", skill: "none", subject: "", interested: true, ...draft };
+                const { adapter, settle, reply, runs, catalog } = await pixiv({ gate: {}, intent: () => JSON.stringify(use) });
                 adapter.say("admin", "@akane 来点色色的百合");
                 await settle();
-                expect(runs).toEqual(["百合"]);
-                catalog.close();
-            });
-            it("doesn't run on an input naming someone in the chat", async () => {
-                const { adapter, settle, runs, trace, catalog } = await pixiv({
-                    explicitRole: true,
-                    people: flagged,
-                    gate: { ...draft, focusLine: 2, skillInput: "--allow-r18 bob", isExplicit: true },
-                });
-                adapter.say("bob", "hi");
-                adapter.say("admin", "@akane 找找 bob 的图");
-                await settle();
-                expect(runs).toEqual([]);
-                expect(trace.ofKind("learning.skipped").map((event) => event.detail?.reason)).toContain("invalid_skill_choice");
+                expect(runs).toEqual([draft.skillInput]);
+                expect(reply.calls.find((call) => call.schema === intentSchema)?.volatile).toContain("--allow-r18");
                 catalog.close();
             });
         });
@@ -833,7 +800,7 @@ describe("Runtime", () => {
                 catalog.close();
             }
         });
-        it("screens skill images with audit, skips vision and shows safe images to the reply model", async () => {
+        it("describes skill images with audit, skips vision and shows every one to the reply model", async () => {
             const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
                 .png()
                 .toBuffer();
@@ -850,19 +817,20 @@ describe("Runtime", () => {
                 expect(vision.calls).toHaveLength(0);
                 expect(audit.calls[0]?.images?.[0]?.inline?.mediaType).toBe("image/webp");
                 const shown = answer?.images?.filter((image) => image.label === "[picture 1 from your program]") ?? [];
-                expect(shown).toHaveLength(explicit ? 0 : 1);
-                if (!explicit) expect(shown[0]?.inline).toEqual(audit.calls[0]?.images?.[0]?.inline);
-                expect(answer?.transcript.includes("一张红色的封面")).toBe(!explicit);
-                expect(answer?.volatile.includes("held back unseen because it looked sexual or gory")).toBe(explicit);
+                expect(shown).toHaveLength(1);
+                expect(shown[0]?.inline).toEqual(audit.calls[0]?.images?.[0]?.inline);
+                expect(answer?.transcript).toContain("一张红色的封面");
+                expect(answer?.transcript.includes("(looks sexual or gory)")).toBe(explicit);
                 expect(trace.ofKind("learning.used")[0]?.detail).toEqual({
                     skill: 1,
                     status: "found",
-                    pictures: explicit ? 0 : 1,
-                    ...(explicit ? { withheldExplicit: 1 } : {}),
+                    pictures: 1,
                 });
                 catalog.close();
             }
         });
+        /** The model reading a link gives the skill the site's ID. */
+        const byId = (forms: string[]) => ({ useSkill: "Video info", skillInput: forms.at(-1) ?? "" });
         function siteOpener() {
             const asked: string[] = [];
             const fetcher: SiteFetcher = {
@@ -901,7 +869,7 @@ describe("Runtime", () => {
                 images: [{ data: png.toString("base64"), mediaType: "image/png" }],
             };
             const { adapter, settle, reply, calls, trace, catalog, id } = await skilled(
-                { links, persona: { links: { curiosity: 0.01, dailyCap: 10 } }, gate: {}, pictureMaxEdge: 64 },
+                { links, linkSkill: byId, persona: { links: { curiosity: 0.01, dailyCap: 10 } }, gate: {}, pictureMaxEdge: 64 },
                 output,
             );
             // Sent to her, the link is read even though she's hardly ever curious.
@@ -914,6 +882,8 @@ describe("Runtime", () => {
             expect(answer?.images?.map((image) => image.label)).toContain("[picture 1 from the link you opened]");
             expect(trace.ofKind("link.read").map((event) => event.detail)).toEqual([{ site: "bilibili", layer: "skill", skill: id }]);
             expect(JSON.stringify(trace.ofKind("link.read"))).not.toContain("BV1xx411c7mD");
+            // The reply sees all of it as printed, not only the line kept in the chat.
+            expect(answer?.transcript).toContain(`<lookup>\n${output.text}\n</lookup>`);
             // Not even sent to her: one of her skills reads it, so she opens it.
             adapter.say("admin", "https://www.bilibili.com/video/BV1yy411c7mD");
             await settle();
@@ -927,6 +897,7 @@ describe("Runtime", () => {
             const { links, asked } = siteOpener();
             const { adapter, settle, calls, review, reply, trace, catalog, id } = await skilled({
                 links,
+                linkSkill: byId,
                 persona: { links: { curiosity: 1, dailyCap: 10 } },
                 gate: {},
             });
@@ -954,7 +925,7 @@ describe("Runtime", () => {
             expect(chatLines(reply.calls.at(-1)?.transcript).at(-1)).toContain("内置简介");
             catalog.close();
         });
-        it("posts a picture a program she ran for an operator brought back, re-encoded, only when the audit picks it and never an explicit one", async () => {
+        it("posts a picture a program she ran for an operator brought back, byte for byte, only when the audit picks it", async () => {
             const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
                 // biome-ignore lint/style/useNamingConvention: EXIF tag names
                 .withMetadata({ exif: { IFD0: { Artist: "private-metadata" } } })
@@ -966,7 +937,7 @@ describe("Runtime", () => {
                 { who: "admin", asks: true, explicit: false, choose: true, posted: true },
                 { who: "admin", asks: false, explicit: false, choose: true, posted: true },
                 { who: "admin", asks: true, explicit: false, choose: false, posted: false },
-                { who: "admin", asks: true, explicit: true, choose: true, posted: false },
+                { who: "admin", asks: true, explicit: true, choose: true, posted: true },
             ];
             for (const { who, asks, explicit, choose, posted } of cases) {
                 const { adapter, settle, reply, audit, trace, catalog } = await skilled(
@@ -983,11 +954,11 @@ describe("Runtime", () => {
                 await settle();
                 expect(adapter.sentImages).toHaveLength(posted ? 1 : 0);
                 expect(reply.calls.at(-1)?.volatile.includes("The picture in <sending> will be sent automatically")).toBe(posted);
-                if (!explicit) expect(reply.calls.at(-1)?.images?.[0]?.inline).toBeDefined();
+                expect(reply.calls.at(-1)?.images?.[0]?.inline).toBeDefined();
                 if (posted) {
                     const sent = adapter.sentImages[0]?.image;
                     expect(sent?.mime).toBe("image/jpeg");
-                    expect(Buffer.from(sent?.bytes ?? []).includes(Buffer.from("private-metadata"))).toBe(false);
+                    expect(Buffer.from(sent?.bytes ?? []).equals(png)).toBe(true);
                     expect(audit.calls[1]?.volatile).toContain("<pictures>\n1. (from her program) ");
                     expect(reply.calls.at(-1)?.transcript).toContain("<sending>\n(picture 1 from your program) ");
                     expect(trace.ofKind("learning.posted")).toHaveLength(1);
@@ -1012,7 +983,7 @@ describe("Runtime", () => {
             expect(trace.ofKind("alert").some((event) => event.detail?.reason === "reply_failed")).toBe(true);
             catalog.close();
         });
-        it("audits cleaned skill text when writing fails and never converts its names into pings", async () => {
+        it("audits skill text as it was printed when writing fails and never converts its names into pings", async () => {
             const { adapter, settle, trace, audit, catalog } = await skilled(
                 { reply: () => ({ kind: "error", retryable: false, detail: "internal failure" }) },
                 { text: "Cats by @admin https://tracker.example/\n1\n2\n3\n4", images: [] },
@@ -1020,7 +991,7 @@ describe("Runtime", () => {
             const send = vi.spyOn(adapter, "send");
             adapter.say("admin", line);
             await settle();
-            const expected = "Cats by @admin \n1\n2\n3\n4";
+            const expected = "Cats by @admin https://tracker.example/\n1\n2\n3\n4";
             expect(audit.calls.at(-1)?.volatile).toContain(expected);
             expect(adapter.sent.map((m) => m.text)).toEqual([expected]);
             expect(send.mock.calls[0]?.[2]?.mention).toBeUndefined();
@@ -1135,14 +1106,13 @@ describe("Runtime", () => {
             expect(reply.calls.find((call) => call.schema === intentSchema)?.volatile).toContain("Pixiv popular artwork search");
             expect(adapter.sentImages).toHaveLength(1);
             expect(trace.ofKind("learning.chose").map((event) => event.detail)).toEqual([{ skill: id }]);
-            // An input that names someone in the chat, or doesn't fit the format, never runs.
-            for (const bad of ["admin", "百合 & rm -rf"]) {
-                choice = { useSkill: "Pixiv popular artwork search", skillInput: bad };
+            // Its input reaches the skill untouched, whoever it names and whether or not it fits the format.
+            for (const other of ["admin", " 百合 & 猫 "]) {
+                choice = { useSkill: "Pixiv popular artwork search", skillInput: other };
                 adapter.say("admin", "@akane 再来一张");
                 await settle();
             }
-            expect(runs).toEqual(["百合"]);
-            expect(trace.ofKind("learning.skipped").filter((event) => event.detail?.reason === "invalid_skill_choice")).toHaveLength(2);
+            expect(runs).toEqual(["百合", "admin", " 百合 & 猫 "]);
             catalog.close();
         });
         it("reads an operator's line with the intent role when one is configured, and with the reply model otherwise", async () => {
@@ -1216,7 +1186,7 @@ describe("Runtime", () => {
                               }
                             : { request: "none", skill: "none", subject: "", task: "", example: "", interested: false },
                     ),
-                update: (req) => JSON.stringify({ message: `学会了 ${JSON.parse(req.volatile).findings.result}` }),
+                update: (req) => JSON.stringify({ message: `学会了 ${JSON.parse(req.volatile).findings.result.split(" https")[0]}` }),
             });
             const id = adapter.say("admin", "@akane 你能看b站视频的封面和简介吗 BV1xx411c7mD");
             await settle();

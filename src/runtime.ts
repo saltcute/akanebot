@@ -49,7 +49,7 @@ import {
     renderVisionInstructions,
 } from "./images/look.ts";
 import { canUseHere, chooseOffers, type OfferedImage, type OfferState, offerChance } from "./images/offer.ts";
-import { type InlineImage, isAnimated, postableCopy, shrinkImage } from "./images/shrink.ts";
+import { type InlineImage, isAnimated, shrinkImage } from "./images/shrink.ts";
 import { type Clock, sleep } from "./lib/clock.ts";
 import type { CostMeter } from "./lib/cost.ts";
 import type { Rng } from "./lib/rng.ts";
@@ -118,7 +118,7 @@ import type { Verification } from "./skills/change.ts";
 import { type LessonNote, Lessons } from "./skills/lessons.ts";
 import type { WorkerStatus } from "./skills/practice.ts";
 import { cropFor, selectScene } from "./skills/recipe.ts";
-import { acceptsInput, plainResult, type SkillOutput, skillOutputSchema } from "./skills/research.ts";
+import { type SkillOutput, skillOutputSchema } from "./skills/research.ts";
 import { blackBorders, type SourceLearning } from "./skills/scene.ts";
 import {
     activePhase,
@@ -132,7 +132,7 @@ import {
     type UseOutcome,
 } from "./skills/sessions.ts";
 import { type CheckIn, composeUpdate, type ResearchUpdate, type SkillPicture } from "./skills/updates.ts";
-import { chooseSkill, renderSkillChoices, skillChoiceSchema } from "./skills/use.ts";
+import { chooseSkill, renderLinkChoice, renderSkillChoices, type SkillChoice, skillChoiceSchema } from "./skills/use.ts";
 
 export type ControlOptions = {
     commandPrefix: string;
@@ -357,8 +357,8 @@ type FetchedImage = { animated: boolean; inline?: InlineImage; frames?: FrameShe
 type LookedAt = { message: ChatMessage; image: ChatImage; look: ImageLook };
 
 /** What she's told about a run of one of her programs, by how it went. */
-function skillNote(status: SkillOutput["status"] | undefined, withheld: Withheld | undefined): string {
-    const held = withheld && withheldNote(withheld);
+function skillNote(status: SkillOutput["status"] | undefined, unreadable: number): string {
+    const held = unreadableNote(unreadable);
     switch (status) {
         case "found":
             return `You just ran one of your learned programs on what they sent. Its result is in <lookup>: answer from it. If asked about a picture, go by what you see. Don't bring up the program unless they ask.${held ? ` ${held} Say so plainly rather than guessing why there's no picture.` : ""}`;
@@ -373,16 +373,21 @@ function skillNote(status: SkillOutput["status"] | undefined, withheld: Withheld
     }
 }
 
-/** Pictures a skill brought back that she never got to see, and why. */
-type Withheld = { explicit: number; unreadable: number };
+/** What a skill brought back from a link, for the reply to see whole. */
+type LinkRead = { pictures: SkillPicture[]; text: string };
+/** One use of a skill for someone's line. `unreadable` counts pictures no model could be shown, because the file couldn't be decoded. */
+type SkillRun = { output?: SkillOutput; pictures: SkillPicture[]; unreadable: number; valid: () => boolean };
 
 /** Said to her, so she knows why a picture is missing instead of guessing. */
-function withheldNote({ explicit, unreadable }: Withheld): string {
-    const notes = [
-        explicit ? "Its picture was held back unseen because it looked sexual or gory, so you can't post it." : "",
-        unreadable ? "A picture it brought back couldn't be opened." : "",
-    ];
-    return notes.filter(Boolean).join(" ");
+function unreadableNote(unreadable: number): string {
+    return unreadable ? "A picture it brought back couldn't be opened." : "";
+}
+
+/** What the models picking and writing are told a skill's picture shows, including that it looks explicit. It's theirs to weigh. */
+function skillPictureDescription(look: ImageLook | undefined): string {
+    if (!look) return "picture from your program";
+    if (look === REFUSED_LOOK) return "picture from your program that the model describing it refused to describe";
+    return look.explicit ? `${look.description} (looks sexual or gory)` : look.description;
 }
 
 function motionOf({ animated, frames }: FetchedImage): Motion {
@@ -1601,9 +1606,9 @@ export class Runtime {
                     const source = target();
                     if (!source || lease.signal.aborted) return;
                     lease.setState("composing");
-                    const { pictures, withheld } = await this.#skillPictures(update.output, lease.signal);
+                    const { pictures, unreadable } = await this.#skillPictures(update.output, lease.signal);
                     if (!target() || lease.signal.aborted) return;
-                    const held = withheldNote(withheld);
+                    const held = unreadableNote(unreadable);
                     const told = held ? { ...update, facts: { ...update.facts, pictures: held } } : update;
                     const said = saidAbout(channel, source, update.id);
                     const writingStart = clock.now();
@@ -1686,7 +1691,7 @@ export class Runtime {
         if (skipped > 0) trace.record("body.skimmed", { channel: key, detail: { skipped } });
         if (perception.firstNewIndex() === undefined) return;
         const looked = await this.#lookAtImages(key, perception, persona, lease.signal);
-        const linkPictures = await this.#maybeOpenLink(key, perception, persona, lease.signal);
+        const linkRead = await this.#maybeOpenLink(key, perception, persona, lease.signal);
         const firstNewIndex = perception.firstNewIndex();
         if (firstNewIndex === undefined) return;
         const seenSeq = perception.seq;
@@ -1739,7 +1744,7 @@ export class Runtime {
             ...(gateAudio.length ? { audio: gateAudio } : {}),
             volatile: [
                 ...(focus ? [`Use #${focus} as focusLine. Judge its meaning in context.`] : []),
-                ...(withSkills ? [renderSkillChoices(persona.name, offeredSkills, explicitAllowed)] : []),
+                ...(withSkills ? [renderSkillChoices(persona.name, offeredSkills, this.#everyoneAllowsExplicit(window))] : []),
             ].join("\n"),
             schema: shareContext
                 ? withSkills
@@ -1787,11 +1792,10 @@ export class Runtime {
         const explicit = features.isExplicit && explicitAllowed;
         // Learning depends on what the operator asked in their own line. The room cannot supply arguments.
         if (cost.overBudget()) this.#lessons?.skipPending(key, newMessages, "budget");
-        // A skill she already has answers the request, so it doesn't also start her learning one. Its adult flag stays only in
-        // explicit chat.
+        // A skill she already has answers the request, so it doesn't also start her learning one.
         let skillRun =
             withSkills && focused && talkedTo && decision.speak && !cost.overBudget()
-                ? await this.#useSkill(key, offeredSkills, features, explicit, asker, window, perception, lease.signal)
+                ? await this.#useSkill(key, offeredSkills, features, asker, perception, lease.signal)
                 : undefined;
         if (skillRun) this.#lessons?.skipPending(key, newMessages, "skill_used");
         // A turn belongs to one line. It cannot make the rest of the operator's messages into requests.
@@ -1910,11 +1914,7 @@ export class Runtime {
         }
         const searchResult = skillRun?.output
             ? renderSkillResult(
-                  plainResult(
-                      skillRun.output.status === "found"
-                          ? skillRun.output.text
-                          : [skillRun.output.text, skillRun.output.reason && `Reason: ${skillRun.output.reason}`].filter(Boolean).join("\n"),
-                  ),
+                  [skillRun.output.text, skillRun.output.reason && `Reason: ${skillRun.output.reason}`].filter(Boolean).join("\n"),
                   skillRun.pictures.map((picture) => picture.caption),
               )
             : lesson?.evidence
@@ -1963,7 +1963,7 @@ export class Runtime {
             .filter((message) => !message.forced && (message.mentionsSelf || message.repliesToSelf))
             .map((message) => `#${replyNumbers.get(message.messageId)}`);
         // Pictures her programs brought back, numbered as she sees them. She may post one only when an operator asked her for a picture.
-        const ownPictures = [...(skillRun?.pictures ?? []), ...linkPictures];
+        const ownPictures = [...(skillRun?.pictures ?? []), ...(linkRead?.pictures ?? [])];
         const programCount = skillRun?.pictures.length ?? 0;
         // A skill she ran for the operator's own request counts as being asked for what it brings back.
         const canPost =
@@ -2013,7 +2013,7 @@ export class Runtime {
             ...(lowBattery ? ["You've been chatting all day and are running out of energy for it. Keep it very short."] : []),
             ...lateReplyNote(asker && talkedTo ? now - asker.sentAt : 0),
             ...(lookup && !lesson?.evidence && !skillRun ? ["You just looked this up online and only half get it."] : []),
-            ...(skillRun ? [skillNote(skillRun.output?.status, skillRun.withheld)] : []),
+            ...(skillRun ? [skillNote(skillRun.output?.status, skillRun.unreadable)] : []),
             ...(source
                 ? [
                       evidence
@@ -2078,7 +2078,7 @@ export class Runtime {
                       : undefined,
               )
             : "";
-        const context = `${access.tools}${renderPeople(people)}${memories}${evidence ? renderLookup(evidence.note) : lookup}${sending}${recent?.block ?? ""}`;
+        const context = `${access.tools}${renderPeople(people)}${memories}${evidence ? renderLookup(evidence.note) : lookup}${linkRead ? renderSkillResult(linkRead.text, []) : ""}${sending}${recent?.block ?? ""}`;
         // A source can disappear while the request is in flight or while she types.
         const lostContext = () => {
             if (
@@ -2147,13 +2147,13 @@ export class Runtime {
             if (!lease.signal.aborted) this.#alert("reply_failed", { channel: key, ...failure });
             // A finished skill can stand on its own. Never substitute a saved reaction, a partial draft or a diagnostic.
             if (!going?.program || (going.index < programCount && skillRun?.output?.status !== "found")) going = undefined;
-            const text = !going && skillRun?.output?.status === "found" ? plainResult(skillRun.output.text) : "";
-            if (lease.signal.aborted || (!going && !text)) {
+            const text = !going && skillRun?.output?.status === "found" ? skillRun.output.text : "";
+            if (lease.signal.aborted || (!going && !text.trim())) {
                 trace.record("reply.silent", { channel: key, ...idField, detail: failure });
                 return;
             }
             trace.record("reply.skill_fallback", { channel: key, ...idField, detail: { ...failure, picture: !!going } });
-            draft = replySchema.parse({ shouldReply: !!text, messages: text ? [text] : [] });
+            draft = replySchema.parse({ shouldReply: !!text.trim(), messages: text.trim() ? [text] : [] });
         }
         const { replyingTo } = draft;
         const chosen = replyingTo !== undefined;
@@ -2852,32 +2852,23 @@ export class Runtime {
     }
 
     /**
-     * Runs the skill the gate picked, if its input fits the skill's format and says nothing about anyone in the chat. Its adult
-     * flag stays only with `adult`. The result is discarded if the skill is revoked, or the line is edited or deleted, while it runs.
+     * Runs the skill the gate picked on the input the gate wrote, untouched. The result is discarded if the skill is revoked, or
+     * the line is edited or deleted, while it runs.
      */
     async #useSkill(
         key: string,
         skills: readonly ActiveSkill[],
         features: GateFeatures,
-        adult: boolean,
         asker: ChatMessage | undefined,
-        window: readonly ChatMessage[],
         perception: ChannelPerception,
         signal: AbortSignal,
-    ): Promise<{ output?: SkillOutput; pictures: SkillPicture[]; withheld?: Withheld; valid: () => boolean } | undefined> {
+    ): Promise<SkillRun | undefined> {
         const { learning, trace } = this.#options;
         const run = learning?.review?.run;
         if (!run || !learning || !features.useSkill) return;
-        // It runs for the person she's answering, and only on input that says nothing about anyone in the chat.
+        // It runs for the person she's answering, if they may use what she learned.
         const source = asker && !asker.forwarded && !asker.sender.isBot && this.#mayUseSkills(userKey(asker)) ? asker : undefined;
-        const names = window
-            .flatMap((m) => [m.sender.displayName, ...(m.sender.accountName ? [m.sender.accountName] : [])])
-            .filter((n) => n.length > 1);
-        const accounts = this.#knownAccounts(window);
-        const safe = (input: string) =>
-            !names.some((name) => input.toLowerCase().includes(name.toLowerCase())) &&
-            !input.match(/\d{5,}/g)?.some((digits) => accounts.has(digits));
-        const choice = chooseSkill(skills, features, adult, safe);
+        const choice = chooseSkill(skills, features);
         if (!choice || !source) {
             trace.record("learning.skipped", { channel: key, detail: { reason: "invalid_skill_choice" } });
             return;
@@ -2896,7 +2887,7 @@ export class Runtime {
         source: ChatMessage,
         perception: ChannelPerception,
         signal: AbortSignal,
-    ): Promise<{ output?: SkillOutput; pictures: SkillPicture[]; withheld?: Withheld; valid: () => boolean } | undefined> {
+    ): Promise<SkillRun | undefined> {
         const { learning, trace, clock } = this.#options;
         const run = learning?.review?.run;
         if (!run || !learning) return;
@@ -2927,75 +2918,52 @@ export class Runtime {
         const stop = clock.setTimer(SKILL_TIMEOUT_MS, () => timeout.abort());
         try {
             const output = skillOutputSchema.parse(await run(skill, input, AbortSignal.any([signal, timeout.signal])));
-            if (signal.aborted || !valid()) return { pictures: [], valid: () => false };
-            const { pictures, withheld } = await this.#skillPictures(output, signal);
+            if (signal.aborted || !valid()) return { pictures: [], unreadable: 0, valid: () => false };
+            const { pictures, unreadable } = await this.#skillPictures(output, signal);
             trace.record("learning.used", {
                 ...fields,
-                detail: {
-                    skill,
-                    status: output.status,
-                    pictures: pictures.length,
-                    ...(withheld.explicit ? { withheldExplicit: withheld.explicit } : {}),
-                },
+                detail: { skill, status: output.status, pictures: pictures.length },
             });
             note(output.status, output);
             // Finding nothing, or being given something it can't use, is an answer. Only a broken skill is the operator's problem.
             if (output.status === "error") this.#alert("skill_failed", { ...fields, skill });
-            return { output, pictures, withheld, valid };
+            return { output, pictures, unreadable, valid };
         } catch {
-            if (signal.aborted) return { pictures: [], valid: () => false };
+            if (signal.aborted) return { pictures: [], unreadable: 0, valid: () => false };
             trace.record("learning.failed", { ...fields, detail: { reason: "skill_failed", skill } });
             this.#alert("skill_failed", { ...fields, skill });
             if (valid()) note(timeout.signal.aborted ? "timeout" : "crashed");
-            return { pictures: [], valid };
+            return { pictures: [], unreadable: 0, valid };
         } finally {
             stop();
         }
     }
 
-    /** With no audit role, pass decoded pictures straight to the reply model without a model-generated caption. */
-    async #skillPictures(output: SkillOutput | undefined, signal: AbortSignal): Promise<{ pictures: SkillPicture[]; withheld: Withheld }> {
-        const shown: SkillPicture[] = [];
-        const withheld: Withheld = { explicit: 0, unreadable: 0 };
-        const maxEdge = this.#options.pictureMaxEdge || DEFAULT_SHEET_EDGE;
-        const audit = this.#options.llm.modelOf("audit") !== undefined;
+    /**
+     * Every picture a skill brought back that can be decoded, with a copy small enough for a model to look at. The audit role, when
+     * there is one, only describes them, for the captions and for picking one to post. Whatever it says, none is held back or changed.
+     */
+    async #skillPictures(output: SkillOutput | undefined, signal: AbortSignal): Promise<{ pictures: SkillPicture[]; unreadable: number }> {
+        const pictures: SkillPicture[] = [];
+        let unreadable = 0;
+        const { llm, pictureMaxEdge } = this.#options;
+        const maxEdge = pictureMaxEdge || DEFAULT_SHEET_EDGE;
+        const describes = llm.modelOf("audit") !== undefined && llm.canSee("audit");
         for (const image of output?.images ?? []) {
             if (signal.aborted) break;
-            if (audit && !this.#options.llm.canSee("audit")) {
-                withheld.unreadable++;
-                continue;
-            }
             const bytes = Buffer.from(image.data, "base64");
             const frames = (await isAnimated(bytes)) ? await frameSheet(bytes, maxEdge) : undefined;
             const inline = frames?.sheet ?? (await shrinkImage(bytes, maxEdge));
             if (!inline) {
-                withheld.unreadable++;
+                unreadable++;
                 continue;
             }
             const fetched: FetchedImage = frames ? { animated: true, frames, inline } : { animated: false, inline };
-            let description = "picture from your program";
-            if (audit) {
-                const look = await this.#lookAt({ url: "" }, fetched, this.#persona, signal, "skill");
-                if (!look) {
-                    if (!signal.aborted) withheld.unreadable++;
-                    continue;
-                }
-                // An artist's signature can make a picture sensitive to keep without making it explicit.
-                if (look.explicit) {
-                    withheld.explicit++;
-                    continue;
-                }
-                description = look.description;
-            }
-            const post = await postableCopy(bytes, !!frames);
-            shown.push({
-                inline,
-                description,
-                caption: renderCaption(description, motionOf(fetched)),
-                ...(post ? { post } : {}),
-            });
+            const look = describes ? await this.#lookAt({ url: "" }, fetched, this.#persona, signal, "skill") : undefined;
+            const description = skillPictureDescription(look);
+            pictures.push({ inline, description, caption: renderCaption(description, motionOf(fetched)), post: { bytes, mime: image.mediaType } });
         }
-        return { pictures: shown, withheld };
+        return { pictures, unreadable };
     }
 
     /** An animation is judged on its frames, so one that turns explicit after a harmless start is never kept or shown again. */
@@ -3131,14 +3099,14 @@ export class Runtime {
     /**
      * At most one link per read, and only if curiosity strikes and today's share has room. Runs before the gate, so what she read
      * there is part of the chat she decides on. The result replaces the link, or the card it was behind, so deletion and opt-out cover it too.
-     * One of her learned skills reads an operator's link when it takes that link or the site's ID, ahead of the built-in readers.
-     * Returns the pictures it brought back, for the reply.
+     * A model decides whether one of her learned skills reads the link ahead of the built-in readers, and writes its input.
+     * Returns what that skill brought back, for the reply.
      */
-    async #maybeOpenLink(key: string, perception: ChannelPerception, persona: Persona, signal: AbortSignal): Promise<SkillPicture[]> {
+    async #maybeOpenLink(key: string, perception: ChannelPerception, persona: Persona, signal: AbortSignal): Promise<LinkRead | undefined> {
         const { links: opener, trace, clock } = this.#options;
         const { curiosity, dailyCap } = persona.links;
         const firstNew = perception.firstNewIndex();
-        if (!opener?.access || curiosity <= 0 || firstNew === undefined || this.vitals.linksToday() >= dailyCap) return [];
+        if (!opener?.access || curiosity <= 0 || firstNew === undefined || this.vitals.linksToday() >= dailyCap) return;
         const now = clock.now();
         for (const [url, at] of this.#consideredLinks) if (now - at > LINK_MEMORY_MS) this.#consideredLinks.delete(url);
         const perPerson = Math.max(1, Math.ceil(dailyCap * LINK_SHARE_PER_PERSON));
@@ -3148,43 +3116,61 @@ export class Runtime {
             persona.maxCharsRead,
             (url, message) => this.#consideredLinks.has(url) || this.vitals.linksFrom(this.#people.personOf(userKey(message))) >= perPerson,
         );
-        if (!candidate) return [];
+        if (!candidate) return;
         const { message, link } = candidate;
         const idFields = { channel: key, messageId: message.messageId };
         this.#consideredLinks.set(link.url, now);
         const skills = this.#offerableSkills(key, [message]);
         const target = skills.length ? await opener.inputsFor(link.url, signal) : undefined;
-        const match =
-            target && skills.flatMap((skill) => target.inputs.filter((input) => acceptsInput(skill, input)).map((input) => ({ skill, input })))[0];
+        const choose = async () => (target ? this.#chooseLinkSkill(skills, message, target.inputs, persona, signal) : undefined);
         // An operator's link that one of her skills reads is always opened: that's what they taught her the skill for.
         // Anyone else's is opened when it's sent to her, or when she's curious.
-        const asked = !!match && (this.#isOperator(userKey(message)) || isAddressed(message));
+        const certain = this.#isOperator(userKey(message)) || isAddressed(message);
+        let match = certain ? await choose() : undefined;
+        if (signal.aborted) return;
         const chance = openChance(curiosity, { addressed: isAddressed(message), lowBattery: this.vitals.battery() < LOW_BATTERY });
-        if (!asked && !this.#linkRng.chance(chance)) {
+        if (!match && !this.#linkRng.chance(chance)) {
             trace.record("link.skipped", { ...idFields, detail: { reason: "not_curious" } });
-            return [];
+            return;
         }
+        if (!certain) match = await choose();
+        if (signal.aborted) return;
         const user = userKey(message);
         this.vitals.noteLink(this.#people.personOf(user));
         if (match && target) {
-            const read = await this.#readLinkWithSkill(match.skill.id, match.input, target.host, idFields, signal);
+            const read = await this.#readLinkWithSkill(match.id, match.input, target.host, idFields, signal);
             if (read && this.#replaceLink(key, perception, message, link, read.caption)) {
-                trace.record("link.read", { ...idFields, detail: { site: target.site, layer: "skill", skill: match.skill.id } });
-                return read.pictures;
+                trace.record("link.read", { ...idFields, detail: { site: target.site, layer: "skill", skill: match.id } });
+                return read;
             }
-            if (signal.aborted) return [];
+            if (signal.aborted) return;
         }
         const controller = new AbortController();
         const cancelTimeout = clock.setTimer(LINK_TIMEOUT_MS, () => controller.abort());
         const outcome = await opener.open(link.url, AbortSignal.any([signal, controller.signal])).finally(cancelTimeout);
         if (outcome.kind === "skipped") {
             trace.record("link.skipped", { ...idFields, detail: { reason: outcome.reason, site: outcome.site } });
-            return [];
+            return;
         }
         if (this.#replaceLink(key, perception, message, link, outcome.caption))
             trace.record("link.read", { ...idFields, detail: { site: outcome.site, layer: outcome.layer } });
         else trace.record("link.skipped", { ...idFields, detail: { reason: "gone", site: outcome.site } });
-        return [];
+        return;
+    }
+
+    /** Asks a model which skill, if any, reads a link, and on what input. Undefined leaves the link to the built-in readers. */
+    async #chooseLinkSkill(skills: readonly ActiveSkill[], message: ChatMessage, forms: readonly string[], persona: Persona, signal: AbortSignal) {
+        const { llm, cost } = this.#options;
+        if (cost.overBudget()) return;
+        const result = await llm.generate<SkillChoice>("gate", {
+            stable: renderLinkChoice(persona.name, skills),
+            transcript: JSON.stringify({ message: message.text, forms }),
+            volatile: "",
+            schema: skillChoiceSchema,
+            maxOutput: GATE_MAX_OUTPUT,
+            signal,
+        });
+        return result.kind === "ok" && result.data ? chooseSkill(skills, result.data) : undefined;
     }
 
     /** Puts what she read in place of the link, unless it was taken back, edited, or its author opted out while it was loading. */
@@ -3206,7 +3192,7 @@ export class Runtime {
         host: string,
         idFields: { channel: string; messageId: string },
         signal: AbortSignal,
-    ): Promise<{ caption: string; pictures: SkillPicture[] } | undefined> {
+    ): Promise<(LinkRead & { caption: string }) | undefined> {
         const { learning, clock, trace } = this.#options;
         const run = learning?.review?.run;
         if (!run || !learning) return;
@@ -3219,14 +3205,15 @@ export class Runtime {
             if (output.status === "error") this.#alert("skill_failed", { ...idFields, skill });
             // Anything but a result leaves the link to the built-in readers.
             if (output.status !== "found") return;
-            const { pictures, withheld } = await this.#skillPictures(output, signal);
-            const text = plainResult(output.text);
-            if (!text && !pictures.length) return;
-            // The caption stays in the chat she remembers, so it says plainly what happened rather than speaking to her.
-            const held = [withheld.explicit ? "held back as sexual or gory" : "", withheld.unreadable ? "couldn't be opened" : ""].filter(Boolean);
+            const { pictures, unreadable } = await this.#skillPictures(output, signal);
+            const { text } = output;
+            if (!text.trim() && !pictures.length) return;
+            // The reply is shown `text` whole. The caption is only the one-line record of it in the chat she remembers.
+            const held = unreadable ? ["couldn't be opened"] : [];
             return {
                 caption: skillCaption(host, text, [...pictures.map((picture) => picture.description), ...held]),
                 pictures,
+                text,
             };
         } catch {
             if (signal.aborted) return;

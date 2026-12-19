@@ -5,7 +5,7 @@ import type { LlmRegistry } from "../llm/registry.ts";
 import type { Persona } from "../persona/schema.ts";
 import { type Catalog, evaluate } from "./catalog.ts";
 import { type Checkpoint, checkpoints, finding } from "./checkpoints.ts";
-import { plainResult, type SkillOutput } from "./research.ts";
+import type { SkillOutput } from "./research.ts";
 import { lastUse, type Origin, type Session, type SessionKey } from "./sessions.ts";
 
 // learned: the skill is in use. review: it works and waits for approval. blocked: no acceptable method without the operator's help.
@@ -32,9 +32,8 @@ export type Updates = { clock: Clock; offer: (update: ResearchUpdate) => void };
 
 export const updateSchema = z.strictObject({ message: z.string().trim().min(1).max(500) });
 
-/** A decoded picture from a skill, screened when audit is configured. */
-/** `post` is a clean copy to send, re-encoded so nothing from the file but its pixels goes out. */
-export type SkillPicture = { inline: InlineImage; description: string; caption: string; post?: { bytes: Uint8Array; mime: string } };
+/** A picture a skill brought back. `inline` is a copy small enough for a model to look at. `post` is the file itself, as the skill saved it. */
+export type SkillPicture = { inline: InlineImage; description: string; caption: string; post: { bytes: Uint8Array; mime: string } };
 
 export async function composeUpdate(
     llm: LlmRegistry,
@@ -226,9 +225,9 @@ export function watchUpdates(catalog: Catalog, updates: Updates, session: Sessio
                           output,
                           facts: {
                               ...notice.facts,
-                              result: plainResult(output.text, 1500) || undefined,
+                              result: output.text || undefined,
                               resultStatus: output.status,
-                              ...(output.reason ? { resultReason: plainResult(output.reason, 300) } : {}),
+                              ...(output.reason ? { resultReason: output.reason } : {}),
                           },
                       }
                     : undefined;

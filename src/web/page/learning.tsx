@@ -533,7 +533,7 @@ function SkillCard({ item, review, refresh, nav }: { item: Skill; review: Review
                                 {!!skill.input.adult && (
                                     <>
                                         {" "}
-                                        · adult results only in explicit chat, with <code class="break-all">{skill.input.adult}</code>
+                                        · adult results with <code class="break-all">{skill.input.adult}</code>
                                     </>
                                 )}
                             </span>,

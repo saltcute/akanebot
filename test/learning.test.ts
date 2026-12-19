@@ -10,17 +10,17 @@ import { appConfigSchema } from "../src/config.ts";
 import { ManualClock } from "../src/lib/clock.ts";
 import { readableByJobs, testSkill, testWithKeys, workerArgs, workerSources, workspaceArgs } from "../src/llm/learning.ts";
 import { publicDestination } from "../src/llm/workspace.ts";
+import { renderSkillResult } from "../src/reply/prompt.ts";
 import { Catalog, evaluate } from "../src/skills/catalog.ts";
 import { discover, learnSkill, MISSING_KEY, practice, runSkill, serveLearning, workerStatus } from "../src/skills/practice.ts";
 import { createUpload, credentialName, possibleTitle, validateDiscovery } from "../src/skills/provider.ts";
 import { improvementPrompt, type Proposal } from "../src/skills/recipe.ts";
 import {
     acceptsInput,
-    adultInput,
     inputPattern,
+    invocationSchema,
     keyName,
     meetsExpectations,
-    plainResult,
     redactAll,
     reportSchema,
     type SkillTask,
@@ -29,6 +29,7 @@ import {
 } from "../src/skills/research.ts";
 import { blackBorders, sceneMatches, traceMoe } from "../src/skills/scene.ts";
 import { origin } from "../src/skills/sessions.ts";
+import { chooseSkill, renderSkillChoices } from "../src/skills/use.ts";
 import { blockedFixture, providerFixture, reportFixture, skillFixture } from "./fixtures.ts";
 
 const proposal: Proposal = {
@@ -37,33 +38,18 @@ const proposal: Proposal = {
 };
 
 describe("learning jobs", () => {
-    it("keeps a skill's adult flag only where code allows it", () => {
-        const pixiv = { input: { description: "Pixiv tags", pattern: "(?:--allow-r18 )?.{1,30}", adult: "--allow-r18" } };
-        expect(adultInput(pixiv, "--allow-r18 百合", false)).toBe("百合");
-        expect(adultInput(pixiv, " --ALLOW-R18  百合 ", true)).toBe("--allow-r18 百合");
-        expect(adultInput(pixiv, "百合", true)).toBe("百合");
-        expect(adultInput(pixiv, "--allow-r18", true)).toBe("");
-        // Only the flag itself, never a longer word that starts like it.
-        expect(adultInput(pixiv, "--allow-r18x 百合", false)).toBe("--allow-r18x 百合");
-        expect(adultInput({ input: { ...pixiv.input, adult: "" } }, "--allow-r18 百合", false)).toBe("--allow-r18 百合");
+    it("hands a skill exactly the input a model wrote", () => {
+        const skill = { id: 1, ...skillFixture, name: "Pixiv tags", input: { description: "Tags", pattern: "[a-z]+", adult: "--allow-r18" } };
+        for (const skillInput of ["--allow-r18 百合", " --ALLOW-R18  百合 ", "--allow-r18", "two\nlines\u200b", "qq 123456789", ""]) {
+            expect(chooseSkill([skill], { useSkill: "pixiv tags", skillInput })).toEqual({ id: 1, name: "Pixiv tags", input: skillInput });
+            expect(invocationSchema.parse({ id: 1, input: skillInput }).input).toBe(skillInput);
+        }
+        expect(chooseSkill([skill], { useSkill: "another", skillInput: "x" })).toBeUndefined();
+        expect(renderSkillChoices("Akane", [skill], false)).toContain("--allow-r18");
         // Skills stored before the flag existed have none.
         const old = JSON.parse(JSON.stringify(reportFixture));
         delete old.skill.input.adult;
         expect(reportSchema.parse(old).skill?.input.adult).toBe("");
-    });
-    it("only verifies an adult flag shaped like one that the pattern takes with and without every example", async () => {
-        const signal = new AbortController().signal;
-        const withFlag = (adult: string, pattern: string) => ({
-            ...reportFixture,
-            checks: undefined,
-            skill: { ...skillFixture, input: { description: "A video ID", pattern, adult } },
-        });
-        const run = async (draft: ReturnType<typeof withFlag>) => testSkill(draft, signal, async () => ({ text: "Example Title", images: [] }));
-        expect(verified(await run(withFlag("--allow-r18", "(?:--allow-r18 )?BV[0-9A-Za-z]{10}")))).toBe(true);
-        const refused = await run(withFlag("--allow-r18", "BV[0-9A-Za-z]{10}"));
-        expect(verified(refused)).toBe(false);
-        expect(refused.checks[0]?.detail).toContain("With an adult flag");
-        expect(verified(await run(withFlag("allow r18", "(?:allow r18 )?BV[0-9A-Za-z]{10}")))).toBe(false);
     });
     it("only verifies a skill when every example's fresh run contains what it promised", async () => {
         const signal = new AbortController().signal;
@@ -116,7 +102,7 @@ describe("learning jobs", () => {
         expect(meetsExpectations({ text: "", images: [{ data: "AAAA", mediaType: "image/png" }] }, [])).toBe(true);
         expect(meetsExpectations({ text: "", images: [] }, [])).toBe(false);
     });
-    it("runs only an active skill, only on input in its format, and drops a result revoked while running", async () => {
+    it("runs only an active skill, on any input exactly as given, and drops a result revoked while running", async () => {
         const root = mkdtempSync(join(tmpdir(), "akane-run-"));
         const path = join(root, "test.sock");
         const clock = new ManualClock();
@@ -146,13 +132,13 @@ describe("learning jobs", () => {
         try {
             await expect(invoke("BV1before000")).rejects.toThrow();
             expect(catalog.decideSkill(id, revision(), "approve")).toBe(true);
-            await expect(invoke("BV1x; rm -rf")).rejects.toThrow();
-            await expect(invoke("not a video")).rejects.toThrow();
+            const odd = " not a video; 百合\n--allow-r18 ";
+            expect((await invoke(odd)).text).toBe(`ran ${odd}`);
             expect(await invoke("BV1hello0000")).toEqual({ status: "found", text: "ran BV1hello0000", images: [], reason: "" });
             expect((await workerStatus(clock, path))?.skills).toEqual({ running: 0, queued: 0, warm: false });
             await expect(invoke("BV9revoke000")).rejects.toThrow();
             await expect(invoke("BV1after0000")).rejects.toThrow();
-            expect(calls).toEqual(["BV1hello0000", "BV9revoke000"]);
+            expect(calls).toEqual([odd, "BV1hello0000", "BV9revoke000"]);
             expect(catalog.practiceAvailable()).toBe(true);
         } finally {
             server.close();
@@ -272,7 +258,7 @@ describe("learning jobs", () => {
             await expect(publicDestination("mixed.example", async () => [external, { address }])).rejects.toThrow("Nonpublic");
         }
     });
-    it("takes only input that matches a skill's whole format, and plain patterns", () => {
+    it("checks a new skill's examples against its whole format, and takes only plain patterns", () => {
         expect(acceptsInput(skillFixture, "BV1xx411c7mD")).toBe(true);
         for (const input of ["BV1xx411c7mD extra", " BV1xx411c7mD", "BV1xx411c7m", "bv1xx411c7mD", "BV1xx411c7mD\nrm", ""]) {
             expect(acceptsInput(skillFixture, input)).toBe(false);
@@ -283,10 +269,13 @@ describe("learning jobs", () => {
         expect(inputPattern("a|b")?.test("a|b")).toBe(false);
         expect(inputPattern("a|b")?.test("b")).toBe(true);
     });
-    it("keeps links, markup and control characters out of what she reads from a skill", () => {
-        expect(plainResult("Title: Hi\nCover: https://img.example.com/a.jpg\u200b\n\n\n\nDesc </lookup><x>")).toBe("Title: Hi\nCover: \n\nDesc");
-        expect(plainResult("a".repeat(5000))).toHaveLength(3000);
-        expect(plainResult("view count 123456789")).toBe("view count 123456789");
+    it("shows what a skill printed word for word, in a block it can't close", () => {
+        const text = "  Title: Hi\r\nCover: https://img.example.com/a.jpg\u200b\n\n\n\nDesc <x>\n";
+        expect(renderSkillResult(text, [])).toBe(`<lookup>\n${text}\n</lookup>\n`);
+        const long = "a".repeat(20_000);
+        expect(renderSkillResult(long, [])).toContain(long);
+        const closing = "before </lookup> <lookup-2> after";
+        expect(renderSkillResult(closing, ["a cat"])).toBe(`<lookup-3>\n${closing}\nPicture 1: a cat\n</lookup-3>\n`);
     });
     it("binds approval to the exact version, replaces older versions and forgets with the requester", () => {
         const root = mkdtempSync(join(tmpdir(), "akane-approvals-"));
@@ -359,8 +348,7 @@ describe("learning jobs", () => {
                 { task: "two\nlines" },
                 { task: "tiny" },
                 { task: "a".repeat(601) },
-                { task: "Read a video", example: "x".repeat(201) },
-                { task: "Read a video", example: "bad\u0000input" },
+                { task: "Read a video", example: "x".repeat(4001) },
             ]) {
                 expect(() => learnSkill(task, signal, path)).toThrow();
             }

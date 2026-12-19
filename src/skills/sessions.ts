@@ -5,7 +5,7 @@ import { privatePartnerKey } from "../adapters/types.ts";
 import { NO_LINKS, type People } from "../control/people.ts";
 import type { Clock } from "../lib/clock.ts";
 import { checkpoints, finding } from "./checkpoints.ts";
-import { type KeyValues, keyName, keyValue, MAX_KEYS, plainResult, type SkillStatus, type SkillTask, taskSchema, topicSchema } from "./research.ts";
+import { type KeyValues, keyName, keyValue, MAX_KEYS, type SkillStatus, type SkillTask, taskSchema, topicSchema } from "./research.ts";
 
 export function reference(...ids: string[]) {
     return createHash("sha256").update(JSON.stringify(ids)).digest("hex");
@@ -92,14 +92,12 @@ const OUTCOMES: Record<UseOutcome, string> = {
     crashed: "never reported back: the sandbox couldn't run it",
     timeout: "ran out of time",
 };
-/** A use as the worker reads it. Plain facts, then the untrusted reason and output. */
+/** A use as the worker reads it: the facts, then the untrusted reason and output, word for word. */
 export function describeUse(use: { input: string; outcome: UseOutcome; reason?: string | undefined; text?: string | undefined }) {
-    const reason = use.reason && plainResult(use.reason, 300);
-    const text = use.text && plainResult(use.text, 400);
     return [
         `Input ${JSON.stringify(use.input)}: ${OUTCOMES[use.outcome]}.`,
-        reason && `Its last line of stderr: ${reason}`,
-        text && `It printed: ${text}`,
+        use.reason && `${use.outcome === "found" ? "Note" : "Its last line of stderr"}: ${use.reason}`,
+        use.text && `It printed: ${use.text}`,
     ]
         .filter(Boolean)
         .join("\n");
@@ -331,7 +329,7 @@ export class SessionStore {
         const s = this.get(id);
         if (!s) return;
         return this.#edit(s, (row) => {
-            this.#append(row, "used", text.slice(0, 900), source);
+            this.#append(row, "used", text, source);
             const entry = row.entries.at(-1);
             if (entry) entry.outcome = outcome;
             const uses = row.entries.filter((e) => e.kind === "used");

@@ -9,10 +9,11 @@ import type { LlmRegistry } from "../llm/registry.ts";
 import { isAddressed } from "../perception/channel.ts";
 import type { Persona } from "../persona/schema.ts";
 import { Conversations } from "./conversations.ts";
-import { acceptsInput, adultInput, type SkillTask, skillInput, taskSchema, topicSchema } from "./research.ts";
+import { type SkillTask, skillInput, taskSchema, topicSchema } from "./research.ts";
 import type { SourceLearning } from "./scene.ts";
 import { activePhase, controlSchema, guidanceSchema, inScope, lastUse, origin as lessonOrigin, RECENT_USE_MS, type SessionKey } from "./sessions.ts";
 import { type CheckIn, statusEvidence, type Updates } from "./updates.ts";
+import { chooseSkill, describeInput } from "./use.ts";
 
 export const intentSchema = z.strictObject({
     request: z.enum(["none", "use", "teach", "capability", "missing", ...controlSchema.options]),
@@ -56,8 +57,6 @@ type Input = {
     text: string;
     /** Where a card in their line leads. It isn't in the text, so it's offered to the classifier on its own. */
     link?: string;
-    /** Account IDs that might appear in the line, which never go into a skill's input. */
-    accounts: ReadonlySet<string>;
     direct: boolean;
     /** They spoke to her: by name, an @, a reply, or in private. Neither a capability question nor the gate's judgement counts. */
     addressed: boolean;
@@ -180,7 +179,6 @@ export class Lessons {
             account,
             text,
             ...(message.cardLink ? { link: message.cardLink } : {}),
-            accounts,
             direct,
             addressed,
             forced,
@@ -306,7 +304,7 @@ export class Lessons {
                         chat: chatKind(channel),
                         direct: input.direct,
                         abilities: context.abilities,
-                        skills: skills.map(({ name, summary, input }) => ({ name, summary, input: input.description })),
+                        skills: skills.map(({ name, summary, input }) => ({ name, summary, input: describeInput(input) })),
                         researchUpdate: focus,
                         lastDiscussed: focused?.id,
                         quotedUpdate: !!input.checkIn,
@@ -370,19 +368,11 @@ export class Lessons {
             const mentionsMember = (text: string) => context.names.some((n) => n.length > 1 && text.toLowerCase().includes(n.toLowerCase()));
             if (guidance && !guidanceSchema.safeParse(guidance).success) return skip("invalid_guidance");
             if (request === "use") {
-                // The model names the skill and its input. Code checks both, and that the input says nothing about anyone here. Only
-                // the gate's input can keep a skill's adult flag.
-                const chosen = skills.find((skill) => skill.name.toLowerCase() === data.useSkill?.trim().toLowerCase());
-                const value = chosen ? adultInput(chosen, data.skillInput ?? "", false) : "";
-                if (
-                    !chosen ||
-                    !acceptsInput(chosen, value) ||
-                    mentionsMember(value) ||
-                    value.match(/\d{5,}/g)?.some((digits) => input.accounts.has(digits))
-                )
-                    return skip("invalid_skill_choice");
+                // The model names the skill and writes its input, which the skill gets as it is.
+                const chosen = chooseSkill(skills, data);
+                if (!chosen) return skip("invalid_skill_choice");
                 trace.record("learning.chose", { ...fields, detail: { skill: chosen.id } });
-                return { id: input.id, note: "", use: { skill: chosen.id, input: value } };
+                return { id: input.id, note: "", use: { skill: chosen.id, input: chosen.input } };
             }
             const action = controlSchema.safeParse(request);
             if (action.success) {

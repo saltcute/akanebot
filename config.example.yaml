@@ -224,8 +224,8 @@ roles:
   # and code holds what breaks a rule. Whether she speaks stays with the reply roles. It runs on every reply she writes, and
   # when it fails the reply stays unsent.
   # Its model must be willing to read the explicit chat you allow, or add a fallback that is.
-  # Audit also screens pictures returned by skills. Its backend and any fallback need image support for those pictures.
-  # Leave audit empty to skip checks on drafts and skill pictures. The first eligible skill picture then goes out.
+  # Audit also describes pictures returned by skills, and holds none back. Its backend and any fallback need image support for those pictures.
+  # Leave audit empty to skip checks on drafts and descriptions of skill pictures. The first eligible skill picture then goes out.
   audit:
     backend: anthropic
     model: claude-sonnet-5-5

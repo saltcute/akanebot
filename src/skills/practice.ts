@@ -9,7 +9,6 @@ import type { Discovery } from "./discovery.ts";
 import { validateDiscovery } from "./provider.ts";
 import { type Proposal, proposalSchema } from "./recipe.ts";
 import {
-    acceptsInput,
     invocationSchema,
     type KeyValues,
     type Report,
@@ -247,7 +246,7 @@ export function serveLearning(
             try {
                 // Resolve the immutable ID only once it's this run's turn. No script comes from the socket.
                 const skill = catalog.skill(task.id);
-                if (!skill || !acceptsInput(skill, task.input)) {
+                if (!skill) {
                     res.writeHead(409).end();
                     return;
                 }
