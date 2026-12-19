@@ -1,4 +1,4 @@
-// biome-ignore-all lint/style/useNamingConvention: these objects are OpenAI wire formats
+// biome-ignore-all lint/style/useNamingConvention: these objects are the OpenAI chat completions wire format
 import { type ZodType, z } from "zod";
 import type { BackendCapabilities, LlmBackend, LlmRequest, LlmResult, Usage } from "./backend.ts";
 import type { BackendFactory } from "./registry.ts";
@@ -7,7 +7,7 @@ const REQUEST_TIMEOUT_MS = 120_000;
 const ERROR_DETAIL_CHARS = 300;
 
 export const openAiCompatibleConfigSchema = z.looseObject({
-    /** Up to and including the version, like `https://example.com/v1`. The backend appends the endpoint path. */
+    /** Up to and including the version, like `https://example.com/v1`. `/chat/completions` is added to it. */
     baseUrl: z.url(),
     /** The name of the environment variable holding the key, so the key itself stays out of config. */
     apiKeyEnv: z.string().min(1),
@@ -72,14 +72,11 @@ export class OpenAiCompatibleBackend implements LlmBackend {
         }
         const jsonSchema = request.schema ? (z.toJSONSchema(request.schema) as JsonSchema) : undefined;
         const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-        // Astra takes native audio through Responses. Chat Completions uses a different audio format for other models.
-        const responses = Boolean(request.audio?.length && /^gpt-6\.3-astra(?:-|$)/.test(this.#model));
-        const path = responses ? "responses" : "chat/completions";
         try {
-            const response = await this.#fetch(`${connection.baseUrl.replace(/\/+$/, "")}/${path}`, {
+            const response = await this.#fetch(`${connection.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
                 method: "POST",
                 headers: { "content-type": "application/json", authorization: `Bearer ${connection.apiKey}` },
-                body: JSON.stringify(this.#body(request, jsonSchema && strictSchema(jsonSchema), responses)),
+                body: JSON.stringify(this.#body(request, jsonSchema && strictSchema(jsonSchema))),
                 signal: AbortSignal.any([request.signal, timeout]),
             });
             if (!response.ok) {
@@ -88,13 +85,10 @@ export class OpenAiCompatibleBackend implements LlmBackend {
                 return {
                     kind: "error",
                     retryable,
-                    detail: `${status}: ${request.audio?.length ? audioError(await response.text()) : errorMessage(await response.text())}`,
+                    detail: `${status}: ${request.audio?.length ? "audio request failed" : errorMessage(await response.text())}`,
                 };
             }
-            const body = await response.json();
-            return responses
-                ? responsesResult(body as ResponseBody, request.schema, jsonSchema)
-                : toResult(body as Completion, request.schema, jsonSchema);
+            return toResult((await response.json()) as Completion, request.schema, jsonSchema);
         } catch (error) {
             if (request.signal.aborted) return { kind: "error", retryable: false, detail: "aborted" };
             // Whatever else goes wrong here is the connection: a timeout, a dropped socket, or a body that isn't JSON.
@@ -102,7 +96,7 @@ export class OpenAiCompatibleBackend implements LlmBackend {
         }
     }
 
-    #body<T>(request: LlmRequest<T>, jsonSchema: JsonSchema | undefined, responses: boolean): Record<string, unknown> {
+    #body<T>(request: LlmRequest<T>, jsonSchema: JsonSchema | undefined): Record<string, unknown> {
         const system = [
             request.stable,
             jsonSchema && this.#structured !== "json_schema"
@@ -110,27 +104,20 @@ export class OpenAiCompatibleBackend implements LlmBackend {
                 : "",
             this.capabilities.trailingSystem ? "" : request.volatile,
         ].filter(Boolean);
-        if (responses) {
-            const format =
-                jsonSchema && this.#structured === "json_schema"
-                    ? { type: "json_schema", name: "response", schema: jsonSchema, strict: true }
-                    : jsonSchema && this.#structured === "json_object"
-                      ? { type: "json_object" }
-                      : undefined;
-            const { effort, reasoning_effort, ...options } = request.options;
-            const level = reasoning_effort ?? effort;
-            return {
-                model: this.#model,
-                max_output_tokens: request.maxOutput,
-                ...(level ? { reasoning: { effort: level } } : {}),
-                ...options,
-                store: false,
-                instructions: [...system, this.capabilities.trailingSystem ? request.volatile : ""].filter(Boolean).join("\n\n"),
-                input: [{ role: "user", content: userContent(request, true) }],
-                ...(format ? { text: { format } } : {}),
-            };
-        }
-        const content = userContent(request, false);
+        const content =
+            request.images?.length || request.audio?.length
+                ? [
+                      ...(request.images ?? []).flatMap(({ url, label, inline }) => [
+                          ...(label ? [{ type: "text", text: label }] : []),
+                          { type: "image_url", image_url: { url: inline ? `data:${inline.mediaType};base64,${inline.data}` : url } },
+                      ]),
+                      ...(request.audio ?? []).flatMap(({ label, data, format }) => [
+                          { type: "text", text: label },
+                          { type: "input_audio", input_audio: { data, format } },
+                      ]),
+                      { type: "text", text: request.transcript },
+                  ]
+                : request.transcript;
         const messages: unknown[] = [...(system.length > 0 ? [{ role: "system", content: system.join("\n\n") }] : []), { role: "user", content }];
         if (this.capabilities.trailingSystem && request.volatile) messages.push({ role: "system", content: request.volatile });
         const responseFormat =
@@ -147,27 +134,6 @@ export class OpenAiCompatibleBackend implements LlmBackend {
             messages,
         };
     }
-}
-
-function userContent<T>(request: LlmRequest<T>, responses: boolean) {
-    if (!request.images?.length && !request.audio?.length) return request.transcript;
-    const textPart = (text: string) => ({ type: responses ? "input_text" : "text", text });
-    const parts: unknown[] = [];
-    for (const { url, label, inline } of request.images ?? []) {
-        if (label) parts.push(textPart(label));
-        const address = inline ? `data:${inline.mediaType};base64,${inline.data}` : url;
-        parts.push(responses ? { type: "input_image", image_url: address } : { type: "image_url", image_url: { url: address } });
-    }
-    for (const { label, data, format } of request.audio ?? []) {
-        parts.push(textPart(label));
-        parts.push(
-            responses
-                ? { type: "input_audio", audio_url: `data:audio/${format};base64,${data}` }
-                : { type: "input_audio", input_audio: { data, format } },
-        );
-    }
-    parts.push(textPart(request.transcript));
-    return parts;
 }
 
 export const openAiCompatibleFactory: BackendFactory = (config, model) => {
@@ -252,35 +218,7 @@ function toResult<T>(completion: Completion, schema: ZodType<T> | undefined, jso
         };
     }
     if (choice.finish_reason === "length") return { kind: "truncated", usage };
-    return parseAnswer(textOf(choice.message?.content), usage, schema, jsonSchema);
-}
-
-type ResponseBody = {
-    status?: string;
-    incomplete_details?: { reason?: string };
-    output?: { type: string; content?: { type: string; text?: string }[] }[];
-    usage?: { input_tokens?: number; input_tokens_details?: { cached_tokens?: number }; output_tokens?: number };
-};
-
-function responsesResult<T>(body: ResponseBody, schema: ZodType<T> | undefined, jsonSchema: JsonSchema | undefined): LlmResult<T> {
-    const cached = body.usage?.input_tokens_details?.cached_tokens ?? 0;
-    const usage = {
-        inputTokens: Math.max(0, (body.usage?.input_tokens ?? 0) - cached),
-        cachedInputTokens: cached,
-        outputTokens: body.usage?.output_tokens ?? 0,
-    };
-    const parts = body.output?.flatMap((item) => (item.type === "message" ? (item.content ?? []) : [])) ?? [];
-    if (body.incomplete_details?.reason === "content_filter" || parts.some((part) => part.type === "refusal")) return { kind: "refused", usage };
-    if (body.status === "incomplete") return { kind: "truncated", usage };
-    const text = parts
-        .filter((part) => part.type === "output_text")
-        .map((part) => part.text)
-        .join("");
-    if (body.status !== "completed" || !text) return { kind: "error", retryable: false, detail: "audio response did not complete with text" };
-    return parseAnswer(text, usage, schema, jsonSchema);
-}
-
-function parseAnswer<T>(text: string, usage: Usage, schema: ZodType<T> | undefined, jsonSchema: JsonSchema | undefined): LlmResult<T> {
+    const text = textOf(choice.message?.content);
     if (!schema) return { kind: "ok", text, usage };
     let raw: unknown;
     try {
@@ -328,16 +266,4 @@ function errorMessage(body: string): string {
         if (typeof message === "string") return message.slice(0, ERROR_DETAIL_CHARS);
     } catch {}
     return body.slice(0, ERROR_DETAIL_CHARS);
-}
-
-/** Errors may echo payloads. Only report short machine codes and field paths. */
-function audioError(body: string): string {
-    try {
-        const { error } = JSON.parse(body);
-        const code = typeof error?.code === "string" && /^[a-z_]{1,48}$/.test(error.code) ? error.code : "audio request failed";
-        const param = typeof error?.param === "string" && /^[a-z0-9_.[\]]{1,100}$/.test(error.param) ? error.param : "";
-        return param ? `${code} at ${param}` : code;
-    } catch {
-        return "audio request failed";
-    }
 }
