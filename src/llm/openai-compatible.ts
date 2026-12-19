@@ -3,7 +3,7 @@ import { type ZodType, z } from "zod";
 import type { BackendCapabilities, LlmBackend, LlmRequest, LlmResult, Usage } from "./backend.ts";
 import type { BackendFactory } from "./registry.ts";
 
-const REQUEST_TIMEOUT_MS = 120_000;
+export const REQUEST_TIMEOUT_MS = 120_000;
 const ERROR_DETAIL_CHARS = 300;
 
 export const openAiCompatibleConfigSchema = z.looseObject({
@@ -80,12 +80,10 @@ export class OpenAiCompatibleBackend implements LlmBackend {
                 signal: AbortSignal.any([request.signal, timeout]),
             });
             if (!response.ok) {
-                const status = response.status;
-                const retryable = status === 408 || status === 409 || status === 429 || status >= 500;
                 return {
                     kind: "error",
-                    retryable,
-                    detail: `${status}: ${request.audio?.length ? "audio request failed" : errorMessage(await response.text())}`,
+                    retryable: isRetryable(response.status),
+                    detail: `${response.status}: ${request.audio?.length ? "audio request failed" : errorMessage(await response.text())}`,
                 };
             }
             return toResult((await response.json()) as Completion, request.schema, jsonSchema);
@@ -99,9 +97,7 @@ export class OpenAiCompatibleBackend implements LlmBackend {
     #body<T>(request: LlmRequest<T>, jsonSchema: JsonSchema | undefined): Record<string, unknown> {
         const system = [
             request.stable,
-            jsonSchema && this.#structured !== "json_schema"
-                ? `Answer with only a JSON object matching this JSON Schema, and nothing else:\n${JSON.stringify(jsonSchema)}`
-                : "",
+            jsonSchema && this.#structured !== "json_schema" ? schemaInstruction(jsonSchema) : "",
             this.capabilities.trailingSystem ? "" : request.volatile,
         ].filter(Boolean);
         const content =
@@ -143,7 +139,12 @@ export const openAiCompatibleFactory: BackendFactory = (config, model) => {
     return new OpenAiCompatibleBackend({ ...parsed, apiKey, model });
 };
 
-type JsonSchema = { [key: string]: unknown };
+export type JsonSchema = { [key: string]: unknown };
+
+/** Asks for a schema in words, for servers that can't enforce one. */
+export function schemaInstruction(schema: JsonSchema): string {
+    return `Answer with only a JSON object matching this JSON Schema, and nothing else:\n${JSON.stringify(schema)}`;
+}
 
 /**
  * OpenAI's strict mode, which some servers and proxies enforce whether or not `strict` is asked for, wants every property
@@ -218,7 +219,11 @@ function toResult<T>(completion: Completion, schema: ZodType<T> | undefined, jso
         };
     }
     if (choice.finish_reason === "length") return { kind: "truncated", usage };
-    const text = textOf(choice.message?.content);
+    return parseAnswer(textOf(choice.message?.content), usage, schema, jsonSchema);
+}
+
+/** The result for an answer's text, checked against the schema when there is one. */
+export function parseAnswer<T>(text: string, usage: Usage, schema: ZodType<T> | undefined, jsonSchema: JsonSchema | undefined): LlmResult<T> {
     if (!schema) return { kind: "ok", text, usage };
     let raw: unknown;
     try {
@@ -260,7 +265,11 @@ function toUsage(usage: Completion["usage"]): Usage {
     };
 }
 
-function errorMessage(body: string): string {
+export function isRetryable(status: number): boolean {
+    return status === 408 || status === 409 || status === 429 || status >= 500;
+}
+
+export function errorMessage(body: string): string {
     try {
         const message = (JSON.parse(body) as { error?: { message?: unknown } }).error?.message;
         if (typeof message === "string") return message.slice(0, ERROR_DETAIL_CHARS);

@@ -7,6 +7,7 @@ import { createSearchBackend, missingKeys, unsupportedOptions } from "../src/llm
 import { FakeBackend, type FakeResponse } from "../src/llm/fake.ts";
 import { LINK_INSTRUCTIONS, parseLinkReply } from "../src/llm/links.ts";
 import { OpenAiCompatibleBackend } from "../src/llm/openai-compatible.ts";
+import { OpenAiResponsesBackend } from "../src/llm/openai-responses.ts";
 import { LlmRegistry, llmConfigSchema } from "../src/llm/registry.ts";
 import { searchConfigSchema } from "../src/llm/search.ts";
 import { VERTEX_PLATFORM, vertexFactory, vertexOpenAiBaseUrl } from "../src/llm/vertex.ts";
@@ -266,6 +267,122 @@ describe("parseLinkReply", () => {
     });
 });
 
+describe("OpenAiResponsesBackend", () => {
+    const schema = z.object({ messages: z.array(z.string()), note: z.string().optional() });
+    const audio = [{ label: "#2", format: "wav" as const, data: "QUJD" }];
+
+    function backend(reply: unknown, status = 200, options: Partial<ConstructorParameters<typeof OpenAiResponsesBackend>[0]> = {}) {
+        const sent: { url: string; headers: Record<string, string>; body: Record<string, unknown> }[] = [];
+        const stub = (async (url: string, init: RequestInit) => {
+            sent.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(init.body as string) });
+            return new Response(typeof reply === "string" ? reply : JSON.stringify(reply), { status });
+        }) as typeof fetch;
+        return { sent, llm: new OpenAiResponsesBackend({ baseUrl: "https://example.test/v1/", apiKey: "key", model: "m", fetch: stub, ...options }) };
+    }
+
+    function answer(text: string) {
+        return {
+            status: "completed",
+            output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text }] }],
+            usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 60 }, output_tokens: 7 },
+        };
+    }
+
+    it("sends instructions, chat and changing state, and reads the structured answer and usage", async () => {
+        const { llm, sent } = backend(answer('{"messages":["hi"],"note":null}'));
+        const result = await llm.generate({
+            ...request,
+            schema,
+            options: { effort: "low", temperature: 1, text: { verbosity: "low" }, store: true },
+        });
+        expect(result).toMatchObject({
+            kind: "ok",
+            data: { messages: ["hi"] },
+            usage: { inputTokens: 40, cachedInputTokens: 60, outputTokens: 7 },
+        });
+        expect(sent[0]?.url).toBe("https://example.test/v1/responses");
+        expect(sent[0]?.headers.authorization).toBe("Bearer key");
+        expect(sent[0]?.body).toMatchObject({
+            model: "m",
+            max_output_tokens: 10,
+            temperature: 1,
+            reasoning: { effort: "low" },
+            store: false,
+            instructions: "s",
+            input: [
+                { role: "user", content: [{ type: "input_text", text: "t" }] },
+                { role: "system", content: "v" },
+            ],
+            text: { verbosity: "low", format: { type: "json_schema", strict: true, schema: { required: ["messages", "note"] } } },
+        });
+        expect(sent[0]?.body.effort).toBeUndefined();
+    });
+
+    it("sends pictures and recordings as data URLs before the chat", async () => {
+        const { llm, sent } = backend(answer("ok"));
+        const images = [
+            { url: "https://cdn.test/a.png", label: "[1]" },
+            { url: "unused", inline: { data: "QUJD", mediaType: "image/png" } },
+        ];
+        await llm.generate({ ...request, images, audio, options: {} });
+        const input = (sent[0]?.body.input ?? []) as { content: unknown }[];
+        expect(input[0]?.content).toEqual([
+            { type: "input_text", text: "[1]" },
+            { type: "input_image", image_url: "https://cdn.test/a.png" },
+            { type: "input_image", image_url: "data:image/png;base64,QUJD" },
+            { type: "input_text", text: "#2" },
+            { type: "input_audio", audio_url: "data:audio/wav;base64,QUJD" },
+            { type: "input_text", text: "t" },
+        ]);
+    });
+
+    it("writes the schema into the instructions when the server can't enforce it", async () => {
+        const { llm, sent } = backend(answer('{"messages":["hi"]}'), 200, { structured: "none" });
+        await expect(llm.generate({ ...request, schema, options: {} })).resolves.toMatchObject({ kind: "ok", data: { messages: ["hi"] } });
+        expect(sent[0]?.body.instructions).toMatch(/^s\n\n.*JSON Schema/s);
+        expect(sent[0]?.body.text).toBeUndefined();
+    });
+
+    it("tells refusals, truncation and failed responses from answers", async () => {
+        const run = (reply: unknown) => backend(reply).llm.generate({ ...request, options: {} });
+        await expect(
+            run({ status: "completed", output: [{ type: "message", content: [{ type: "refusal", refusal: "No." }] }] }),
+        ).resolves.toMatchObject({ kind: "refused", explanation: "No." });
+        await expect(run({ status: "incomplete", incomplete_details: { reason: "content_filter" } })).resolves.toMatchObject({
+            kind: "refused",
+            category: "content_filter",
+        });
+        await expect(run({ ...answer("half"), status: "incomplete", incomplete_details: { reason: "max_output_tokens" } })).resolves.toMatchObject({
+            kind: "truncated",
+        });
+        await expect(run({ status: "failed", error: { code: "server_error", message: "broke" } })).resolves.toEqual({
+            kind: "error",
+            retryable: true,
+            detail: "response failed: broke",
+        });
+        await expect(run({ status: "completed", output: [] })).resolves.toMatchObject({ kind: "error" });
+    });
+
+    it("reports what the server said, but only codes and field names when it was sent a recording", async () => {
+        const error = { code: "invalid_audio_format", param: "input[0].content[1].format", message: "bad clip QUJD" };
+        await expect(backend({ error }, 400).llm.generate({ ...request, options: {} })).resolves.toEqual({
+            kind: "error",
+            retryable: false,
+            detail: "400: bad clip QUJD",
+        });
+        await expect(backend({ error }, 400).llm.generate({ ...request, audio, options: {} })).resolves.toEqual({
+            kind: "error",
+            retryable: false,
+            detail: "400: invalid_audio_format at input[0].content[1].format",
+        });
+        await expect(backend("<html>QUJD</html>", 502).llm.generate({ ...request, audio, options: {} })).resolves.toEqual({
+            kind: "error",
+            retryable: true,
+            detail: "502: audio request failed",
+        });
+    });
+});
+
 describe("OpenAiCompatibleBackend", () => {
     const schema = z.object({ messages: z.array(z.string()) });
 
@@ -433,6 +550,14 @@ describe("missingKeys", () => {
     it("names the empty keys of the backends that roles use, fallbacks included", () => {
         expect(missingKeys(config, {})).toEqual(["ANTHROPIC_API_KEY", "OTHER_KEY"]);
         expect(missingKeys(config, { ANTHROPIC_API_KEY: "x", OTHER_KEY: "y" })).toEqual([]);
+    });
+
+    it("names the key of a Responses backend", () => {
+        const responses = llmConfigSchema.parse({
+            backends: { r: { type: "openai-responses", baseUrl: "https://example.test/v1", apiKeyEnv: "RESPONSES_KEY" } },
+            roles: { reply: { backend: "r", model: "m" } },
+        });
+        expect(missingKeys(responses, {})).toEqual(["RESPONSES_KEY"]);
     });
 
     it("asks for no key for Vertex AI, which uses Google's own credentials", () => {

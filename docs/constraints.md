@@ -59,7 +59,7 @@ Command confirmations, repeat chains and operator research updates have separate
 
 ### Incoming voice
 
-Set `audio: true` alongside `model` on each compatible `gate`, `reply`, `technical` or `explicit` target in config, including each fallback you want to hear audio. The endpoint must accept WAV `input_audio` in chat completions and return the role's structured text. A gate without audio sees only the placeholder and cannot use the recording to decide whether to speak or route the reply. Outgoing speech settings are independent.
+Set `audio: true` alongside `model` on each compatible `gate`, `reply`, `technical` or `explicit` target in config, including each fallback you want to hear audio. The model must accept WAV `input_audio` through its backend's API and return the role's structured text. `openai-compatible` and `vertex` send it in chat completions, and `openai-responses` in the Responses API. GPT-6.3 Astra takes recordings only through the Responses API, so it needs an `openai-responses` backend. The `anthropic` backend takes no audio. A gate without audio sees only the placeholder and cannot use the recording to decide whether to speak or route the reply. Outgoing speech settings are independent.
 
 During a read, the two newest eligible voice messages from people can go directly to those models, labelled by chat line number. The bot skips forwards and backlog. It uses ffmpeg on PATH to decode up to 5 MB and two minutes per recording to 16 kHz mono WAV in memory. QQ needs a bridge returning base64 audio from `get_record`. Unavailable recordings stay as `[voice message]`. Try `[voice:https://example.com/clip.ogg]` with a recording you control in the simulator.
 

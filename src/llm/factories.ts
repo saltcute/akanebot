@@ -2,6 +2,7 @@ import { anthropicFactory, createAnthropicLinkReader, createAnthropicSearch } fr
 import type { Usage } from "./backend.ts";
 import { type LinkReader, type LinkReaderConfig, NoLinkReader } from "./links.ts";
 import { openAiCompatibleConfigSchema, openAiCompatibleFactory } from "./openai-compatible.ts";
+import { openAiResponsesConfigSchema, openAiResponsesFactory } from "./openai-responses.ts";
 import type { BackendFactory, LlmConfig } from "./registry.ts";
 import { NoSearch, type SearchBackend, type SearchConfig } from "./search.ts";
 import { createVertexSearch, VERTEX_PLATFORM, vertexFactory } from "./vertex.ts";
@@ -11,6 +12,7 @@ import { isVertexClaude } from "./vertex-config.ts";
 export const BACKEND_FACTORIES: Readonly<Record<string, BackendFactory>> = {
     anthropic: anthropicFactory,
     "openai-compatible": openAiCompatibleFactory,
+    "openai-responses": openAiResponsesFactory,
     vertex: vertexFactory,
 };
 
@@ -20,7 +22,8 @@ export function missingKeys(config: LlmConfig, env: Readonly<Record<string, stri
     const names = [...used].flatMap((name) => {
         const backend = config.backends[name];
         if (backend?.type === "anthropic") return ["ANTHROPIC_API_KEY"];
-        const parsed = backend?.type === "openai-compatible" ? openAiCompatibleConfigSchema.safeParse(backend) : undefined;
+        const schema = { "openai-compatible": openAiCompatibleConfigSchema, "openai-responses": openAiResponsesConfigSchema }[backend?.type ?? ""];
+        const parsed = schema?.safeParse(backend);
         return parsed?.success ? [parsed.data.apiKeyEnv] : [];
     });
     return [...new Set(names)].filter((name) => !env[name]);

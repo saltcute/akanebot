@@ -178,6 +178,10 @@ backends:
   # A role's options are sent as extra fields of the request, such as temperature or reasoning_effort.
   # If the server rejects response_format, add structured: json_object or none. If it rejects a system message after the chat, add trailingSystem: false.
   # other: { type: openai-compatible, baseUrl: https://example.com/v1, apiKeyEnv: OTHER_API_KEY }
+  # The same kind of server through OpenAI's Responses API, which some models need for recordings (gpt-6.3-astra takes audio nowhere else).
+  # effort is sent as reasoning.effort, and the other options as extra fields of the request. Requests ask the server not to store them.
+  # If the server rejects text.format, add structured: none.
+  # responses: { type: openai-responses, baseUrl: https://example.com/v1, apiKeyEnv: OTHER_API_KEY }
   # Google Cloud's Vertex AI, signed in with Google's application default credentials rather than an API key.
   # projectId and region fall back to ANTHROPIC_VERTEX_PROJECT_ID and CLOUD_ML_REGION, and region then to global.
   # Claude models keep their own names (claude-opus-5-5) and use Anthropic's API, with the same options as the anthropic backend.
@@ -192,7 +196,8 @@ backends:
 # `options` are passed straight to that backend. refusalFallback: true retries a refused request on a model the API picks,
 # and a model name picks it here.
 # Incoming voice is optional. Install ffmpeg on PATH and set audio: true beside model on each
-# gate, reply, technical or explicit target that accepts WAV input_audio in chat completions.
+# gate, reply, technical or explicit target that accepts WAV input_audio,
+# in chat completions for openai-compatible and vertex backends or in the Responses API for openai-responses.
 # Opt in each fallback separately. Enable both gate and writer so both can hear the speaker.
 # Example replacement for gate (use a backend and model that support audio and structured replies)
 #   gate: { backend: other, model: your-audio-model, audio: true }
